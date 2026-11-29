@@ -152,11 +152,21 @@ export const MEDIA_RUNS = 20
  * ({@link MEDIA_RUNS} by default), the reach of an undo that keeps them
  * whole. A sweep of the media store keeps what every session's
  * `mediaInUse` names; past that, a run shows its smaller copies.
+ *
+ * Asked between turns: a run is stored when its turn ends, so the images
+ * a running turn has put aren't named yet. A turn open on another handle
+ * of the session (another tab) isn't seen here; the sweep's minimum age
+ * keeps what it put.
+ *
+ * @throws Error while a turn is open on `ws`.
  */
 export async function mediaInUse(
   ws: Workspace,
   opts: { runs?: number } = {},
 ): Promise<Set<string>> {
+  if (ws.currentTurn !== null) {
+    throw new Error('a turn is running on this workspace: ask what media is in use between turns')
+  }
   const runs = await readRuns(ws)
   const out = new Set<string>()
   const add = (messages: readonly Message[]) => {

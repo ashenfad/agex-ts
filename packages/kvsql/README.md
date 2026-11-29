@@ -1,7 +1,7 @@
 # @agex-ts/kvsql
 
 SQLite in the browser on an OPFS file, with every change recorded in a
-[kvgit](../kvgit-ts) log: checkpoints and restores, cheap test copies,
+[kvgit](https://github.com/ashenfad/kvgit/tree/main/ts) log: checkpoints and restores, cheap test copies,
 and sync between devices through any kvgit remote.
 
 > **Status:** pre-alpha. It runs SQLite on a file in OPFS (or in

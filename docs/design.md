@@ -156,7 +156,7 @@ brings a fine-grained token scoped to one private sync repo.
   The session list is one query, a pull one read per pack it lacks,
   and archiving and the trash one atomic `updateRefs`. Packs are read by
   their blob SHA, around the transcoding. See "Pack sync over GitHub" in
-  [kvgit's README](../packages/kvgit-ts/README.md).
+  [kvgit's README](https://github.com/ashenfad/kvgit/blob/main/ts/README.md).
 - **Rejected along the way:** re-pushing a whole bundle to a gist (about
   10 MB at most, and unchanged history every time), delta bundles in a
   gist (no compare-and-swap), and an OAuth app that creates the repo

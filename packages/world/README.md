@@ -1,7 +1,7 @@
 # @agex-ts/world
 
 A versioned world for agents: every session a branch of one
-[kvgit](../kvgit-ts) repository, holding its files, its cache and its
+[kvgit](https://github.com/ashenfad/kvgit/tree/main/ts) repository, holding its files, its cache and its
 working directory, with the history of all three. The TypeScript
 counterpart of [nontainer](https://github.com/ashenfad/nontainer)'s
 store and workspace, with the same semantics and its own storage

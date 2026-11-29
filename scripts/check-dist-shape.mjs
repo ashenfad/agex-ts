@@ -7,12 +7,12 @@
  *  - tsup inlining a transitive dep that uses `createRequire('module')`
  *    (we hit this with fflate via termish-ts)
  *  - a Node-only sub-path leaking into a chunk that browser bundlers
- *    statically analyze (we hit this with kvgit-ts/backends/sqlite)
+ *    statically analyze (a SQLite backend's `node:sqlite` import, say)
  *
  * Per-package allowlist below carves out the legitimately Node-only
  * entry files that are *expected* to import Node builtins. Browser
  * bundlers resolve those via the `"browser"` exports condition to a
- * stub instead — see e.g. kvgit-ts/src/backends/sqlite.browser.ts.
+ * stub instead, as @agex-ts/kvgit does for its SQLite backend.
  *
  * Run via `pnpm check:dist`. CI runs this after `pnpm build`.
  */
@@ -39,7 +39,6 @@ const FORBIDDEN = [
 // target-selected entry the browser graph simply never imports. Paths
 // are relative to the package root.
 const ALLOWLIST = {
-  'kvgit-ts': ['dist/backends/sqlite.js'],
   'termish-ts': ['dist/fs/real.js'],
   // The world's Node kernel worker, reached only on the Node target.
   world: ['dist/worker.node.js'],
@@ -47,7 +46,7 @@ const ALLOWLIST = {
 
 // Packages to scan. Anything not listed is skipped (e.g. the monorepo
 // root, examples).
-const PACKAGES = ['agex-ts', 'kvgit-ts', 'kvsql', 'termish-ts', 'world']
+const PACKAGES = ['agex-ts', 'kvsql', 'termish-ts', 'world']
 
 async function* walkJsFiles(dir) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {

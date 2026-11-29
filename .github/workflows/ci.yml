@@ -32,7 +32,7 @@ jobs:
 
       # Build first so cross-package type imports resolve via the
       # `dist/*.d.ts` paths declared in each package's `exports` map
-      # (e.g. `termish-ts` importing `kvgit-ts`).
+      # (e.g. `world` importing `termish-ts`).
       - name: Build
         run: pnpm build
 
@@ -77,10 +77,7 @@ jobs:
       # Filters name packages by their full names: a filter that
       # matches nothing exits 0 and runs nothing.
       - name: Install Playwright Chromium and Firefox (with system deps)
-        run: pnpm --filter @agex-ts/kvgit exec playwright install chromium firefox --with-deps
-
-      - name: kvgit-ts (Chromium + real IndexedDB)
-        run: pnpm --filter @agex-ts/kvgit test:browser
+        run: pnpm --filter @agex-ts/kvsql exec playwright install chromium firefox --with-deps
 
       - name: kvsql (Chromium, Firefox)
         run: |

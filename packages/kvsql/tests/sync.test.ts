@@ -52,10 +52,15 @@ describe('a logged database through pack sync', () => {
     gh.calls.length = 0
     const pushed = await pushBranch(aStore, aRemote, NEXT)
     expect(pushed.status).toBe('created')
-    // 16 MiB of values to a pack at most: the snapshot's three commits
-    // (two chunks, two chunks, one) and the entry after it take three
-    expect(gh.count('graphql-mutation')).toBe(3)
-    expect(gh.filesAt(NEXT).filter((p) => p.endsWith('.pack'))).toHaveLength(3)
+    // one commit, however large: its packs and large values go up as git
+    // blobs over REST, in parts that each fit a request, and the branch
+    // moves by a single mutation
+    expect(gh.count('graphql-mutation')).toBe(1)
+    // each snapshot chunk (8 MiB) is a value of its own outside the
+    // packs, stored once under its hash, in parts of 4 MiB at most
+    const values = gh.filesAt(NEXT).filter((p) => p.startsWith('kvgit/values/'))
+    expect(new Set(values.map((p) => p.replace(/\.\d+$/, ''))).size).toBe(epoch.chunks)
+    expect(values.length).toBeGreaterThan(epoch.chunks)
 
     // nothing was pushed to the old epoch since: it goes
     expect((await deleteRemoteBranch(aStore, aRemote, BRANCH)).status).toBe('deleted')

@@ -104,6 +104,23 @@ describe('images by reference', () => {
     expect(imagesIn(provider.seen.at(-1) ?? [])).toEqual([{ kind: 'image', ...THUMB }])
   })
 
+  it('sends the full image again once a tool puts it back, in the same turn', async () => {
+    const { provider, session: s } = session(
+      [calls('shot'), says('done'), calls('shot'), says('back')],
+      {
+        thumbnail,
+      },
+    )
+    await s.say('take one')
+    await store.media.delete([SHA])
+    // this turn's first request finds it swept; the call puts it back
+    await s.say('take it again')
+    expect(imagesIn(provider.seen.at(-1) ?? [])).toEqual([
+      { kind: 'image', data: FULL_B64, mediaType: 'image/png' },
+      { kind: 'image', data: FULL_B64, mediaType: 'image/png' },
+    ])
+  })
+
   it('reads the full image for a session that keeps images whole, too', async () => {
     // written by reference, then read by a session without the option
     const first = session([calls('shot'), says('done')], { thumbnail })

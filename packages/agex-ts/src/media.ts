@@ -83,28 +83,30 @@ export async function byReference(
 
 /**
  * `messages` as the model is sent them: each image's reference resolved
- * to the full image from `store`, `seen` holding what this turn has read
- * already (null: the store lacks it); the smaller copy for an image the
- * store no longer has. A message with no reference is returned as it
- * was.
+ * to the full image from `store`, `seen` holding the full images this
+ * turn has read already; the smaller copy for an image the store doesn't
+ * have. What the store lacks is asked again each time, since a tool can
+ * put the same image back. A message with no reference is returned as
+ * it was.
  */
 export async function withFullImages(
   messages: readonly Message[],
   store: MediaStore,
-  seen: Map<string, string | null>,
+  seen: Map<string, string>,
 ): Promise<Message[]> {
   const full = async (ref: NonNullable<Image['ref']>): Promise<string | null> => {
-    if (!seen.has(ref.sha256)) {
-      let data: string | null = null
-      try {
-        const bytes = await store.get(ref.sha256)
-        if (bytes !== null) data = toBase64(bytes)
-      } catch {
-        // unreadable: the smaller copy goes
-      }
+    const known = seen.get(ref.sha256)
+    if (known !== undefined) return known
+    try {
+      const bytes = await store.get(ref.sha256)
+      if (bytes === null) return null
+      const data = toBase64(bytes)
       seen.set(ref.sha256, data)
+      return data
+    } catch {
+      // unreadable: the smaller copy goes
+      return null
     }
-    return seen.get(ref.sha256) ?? null
   }
   const out: Message[] = []
   for (const message of messages) {

@@ -467,6 +467,23 @@ export async function measureContext(opts: {
 }
 
 /**
+ * The messages of `runs` (oldest first, as stored) that a request would
+ * still carry: all but those the fold in force keeps out of it.
+ */
+export async function stillSent(
+  ws: Workspace,
+  runs: readonly (readonly Message[])[],
+): Promise<Message[]> {
+  const seq = new Seq(runs, [])
+  const fold = inForce(
+    await ws.compaction.folds(),
+    seq.messages.map((m) => m.id),
+  )
+  const removed = seq.removed(fold)
+  return seq.messages.filter((_, i) => !removed.has(i))
+}
+
+/**
  * The request for the next model call. Over the budget, it folds first,
  * the summary written in at most `spare` model calls (none folds when
  * they don't suffice): the fold is recorded in `ws` (landing with the

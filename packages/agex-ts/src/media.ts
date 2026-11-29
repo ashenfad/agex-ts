@@ -8,8 +8,9 @@
  * when there is. The model is sent the full image while the store has
  * it, and the smaller copy once it doesn't.
  */
-import type { MediaStore } from '@agex-ts/world'
-import type { Image, Message, Part } from './record'
+import type { MediaStore, Workspace } from '@agex-ts/world'
+import { stillSent } from './compaction'
+import { type Image, type Message, type Part, readRuns } from './record'
 
 /** How a session keeps the images its tools return. */
 export interface MediaOptions {
@@ -137,5 +138,42 @@ export async function withFullImages(
     }
     out.push({ ...message, parts })
   }
+  return out
+}
+
+/** How many runs back, by default, an undo may reach with its full
+ *  images: what {@link mediaInUse} keeps beyond what the model is sent. */
+export const MEDIA_RUNS = 20
+
+/**
+ * The full images session `ws` still needs, by SHA-256: each one a
+ * message the fold in force doesn't cover refers to, which the model may
+ * still be sent, and each one its last `runs` runs refer to
+ * ({@link MEDIA_RUNS} by default), the reach of an undo that keeps them
+ * whole. A sweep of the media store keeps what every session's
+ * `mediaInUse` names; past that, a run shows its smaller copies.
+ */
+export async function mediaInUse(
+  ws: Workspace,
+  opts: { runs?: number } = {},
+): Promise<Set<string>> {
+  const runs = await readRuns(ws)
+  const out = new Set<string>()
+  const add = (messages: readonly Message[]) => {
+    for (const message of messages) {
+      for (const part of message.parts) {
+        if (part.kind !== 'tool_result') continue
+        for (const image of part.images ?? []) if (image.ref) out.add(image.ref.sha256)
+      }
+    }
+  }
+  add(
+    await stillSent(
+      ws,
+      runs.map((run) => run.messages),
+    ),
+  )
+  const recent = Math.max(0, Math.floor(opts.runs ?? MEDIA_RUNS))
+  for (const run of recent === 0 ? [] : runs.slice(-recent)) add(run.messages)
   return out
 }

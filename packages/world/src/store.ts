@@ -9,6 +9,7 @@ import {
 import { UnknownSessionError } from './errors'
 import { Patterns } from './ignore'
 import { WORLD_MERGE_FNS, WORLD_MERGE_PREFIXES } from './layout'
+import { MediaStore } from './media'
 import {
   STORE_TAG_SCOPE,
   checkSessionName,
@@ -54,11 +55,19 @@ export class Store {
   /** The trace sources, by harness name. Every session's conversation
    *  is readable store-wide through them. */
   readonly traces: ReadonlyMap<string, TraceSource>
+  /** Bytes kept once for every session, outside their histories: the
+   *  full images a run record refers to (see `media.ts`). */
+  readonly media: MediaStore
 
-  private constructor(repo: Repo<unknown>, traces: ReadonlyMap<string, TraceSource>) {
+  private constructor(
+    repo: Repo<unknown>,
+    traces: ReadonlyMap<string, TraceSource>,
+    media: MediaStore,
+  ) {
     this.repo = repo
     this.tags = new StoreTags(this)
     this.traces = traces
+    this.media = media
   }
 
   static async open(kv: KVStore, opts: StoreOptions = {}): Promise<Store> {
@@ -68,7 +77,8 @@ export class Store {
       mergePrefixes: WORLD_MERGE_PREFIXES,
       ...(opts.now !== undefined && { now: opts.now }),
     })
-    return new Store(repo, new Map(Object.entries(opts.traces ?? {})))
+    const media = new MediaStore(kv, opts.now)
+    return new Store(repo, new Map(Object.entries(opts.traces ?? {})), media)
   }
 
   /**

@@ -408,6 +408,27 @@ await ws.compaction.record({ through: lastFoldedId, summary, runs: 4 }) // lands
   `isOurs` for the ids of inserted messages.
 - **The event:** a new fold is streamed as `Compacted`.
 
+## Media
+
+Bytes worth keeping once and outside every session's history, the full
+images a run record refers to, go in the store's media store, by the
+SHA-256 of their bytes. It is one per store, shared by every session
+in it, and nothing in it is versioned: a checkout, an undo or a fork
+moves only references, and kvgit's sweep never touches it.
+
+```ts
+const { sha256, bytes } = await store.media.put(png) // the same bytes are kept once
+const back = await store.media.get(sha256) // null once swept
+const removed = await store.media.sweep(inUse) // past an hour, what `inUse` lacks
+```
+
+- **What's in use:** the harness says, since the references are in its
+  records; `sweep(keep, { minAge })` keeps everything in `keep`, and
+  anything put within `minAge` seconds (an hour by default), so an image
+  a turn put before committing its reference stays.
+- **Put again, kept again:** putting bytes already kept starts their
+  minimum age again, and a sweep doesn't remove bytes put while it runs.
+
 ## Traces
 
 A session's conversation, mounted beside its files as markdown a model
@@ -667,6 +688,7 @@ The same script syncs nontainer's ws-git scripts and trace cases into
 | `__plane__/<name>/…` | a harness's own records (`ws.plane(name)`) |
 | `__ws_git__` | the agent's git: index, head, merge, tags |
 | `__ws_view__` | a narrowed fork's view and seed |
+| `world:media:<sha256>`, `world:media-at:<sha256>` | the media store's bytes and when each was last put, outside every commit |
 
 Content and metadata are separate keys, so unchanged content keeps its
 stored blob.

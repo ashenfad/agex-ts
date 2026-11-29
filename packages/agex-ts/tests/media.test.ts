@@ -290,6 +290,14 @@ describe('what a session still needs', () => {
     ])
   })
 
+  it("refuses while a turn is running, whose images aren't recorded yet", async () => {
+    const turn = await ws.turn('r-open', { harness: 'agex' })
+    await expect(mediaInUse(ws)).rejects.toThrow(/a turn is running on this workspace/)
+    // ended with no body: no run is stored
+    await turn.end('cancelled')
+    await expect(mediaInUse(ws)).resolves.toEqual(new Set())
+  })
+
   it('names nothing for a session that keeps its images whole', async () => {
     const { session: s } = session([calls('shot'), says('done')])
     await s.say('take one')

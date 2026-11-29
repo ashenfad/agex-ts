@@ -114,7 +114,12 @@ chat.cancel('stopped by the user') // the turn ends cancelled, its work kept
   store (`store.media`, outside the history). The model is sent the
   full image while the store has it, the smaller copy after; a session
   without the option still reads references. An encoder that fails,
-  or a copy that isn't smaller, keeps the image whole.
+  or a copy that isn't smaller, keeps the image whole. `mediaInUse(ws,
+  { runs })` names the full images a session still needs (those the
+  fold in force doesn't cover, and those of its last `runs` runs, 20 by
+  default): sweep the media store with the union over every session
+  (`store.media.sweep(keep)`), and past it a run shows its smaller
+  copies.
 - **The record:** `chat.runs()` reads the stored runs, oldest first,
   each message with its parts and usage (`runUsage(run)` sums it);
   `readRuns(ws)` reads the same from a workspace alone, with no agent,

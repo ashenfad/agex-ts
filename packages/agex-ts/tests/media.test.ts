@@ -14,6 +14,7 @@ import {
   dumpRun,
   fromBase64,
   loadRun,
+  mediaInUse,
   toBase64,
 } from '../src/index'
 
@@ -209,5 +210,89 @@ describe("a record's image reference", () => {
 
   it('round-trips base64', () => {
     expect(fromBase64(FULL_B64)).toEqual(FULL)
+  })
+})
+
+describe('what a session still needs', () => {
+  /** The image the `n`th call returns: each one different. */
+  const nth = (n: number) => Uint8Array.from({ length: 3000 }, (_, i) => (i * 7 + n) % 256)
+  const shaOf = (n: number) => createHash('sha256').update(nth(n)).digest('hex')
+
+  /** A session whose `shot` tool returns a new image each call, kept by
+   *  reference. */
+  function shooting(steps: ModelStep[]) {
+    let n = 0
+    const tool: Tool = {
+      ...shot,
+      async call() {
+        n += 1
+        return {
+          text: `screenshot ${n}`,
+          images: [{ data: toBase64(nth(n)), format: 'png' }],
+          isError: false,
+        }
+      },
+    }
+    return new Agent({ model: new ScriptedProvider(steps) }).session(ws, {
+      tools: [tool],
+      toolOptions: { vision: true },
+      media: { thumbnail },
+    })
+  }
+
+  /** Three turns, each taking one screenshot. */
+  const threeTurns = [
+    calls('shot'),
+    says('one'),
+    calls('shot'),
+    says('two'),
+    calls('shot'),
+    says('three'),
+  ]
+
+  async function take3(s: ReturnType<typeof shooting>) {
+    await s.say('one')
+    await s.say('two')
+    await s.say('three')
+  }
+
+  it('names every image the model may still be sent, with no fold', async () => {
+    const s = shooting(threeTurns)
+    await take3(s)
+    expect(await mediaInUse(ws, { runs: 0 })).toEqual(new Set([shaOf(1), shaOf(2), shaOf(3)]))
+  })
+
+  it('after a fold, names those of its last runs, the reach of an undo', async () => {
+    const s = shooting([...threeTurns, says('SUMMARY')])
+    await take3(s)
+    expect(await s.fold()).not.toBeNull()
+    // the fold covers every screenshot: only the horizon keeps them
+    expect(await mediaInUse(ws, { runs: 0 })).toEqual(new Set())
+    expect(await mediaInUse(ws, { runs: 1 })).toEqual(new Set([shaOf(3)]))
+    expect(await mediaInUse(ws, { runs: 2 })).toEqual(new Set([shaOf(2), shaOf(3)]))
+    expect(await mediaInUse(ws)).toEqual(new Set([shaOf(1), shaOf(2), shaOf(3)]))
+  })
+
+  it("is what a sweep keeps; past it, a run's smaller copies remain", async () => {
+    const s = shooting([...threeTurns, says('SUMMARY')])
+    await take3(s)
+    await s.fold()
+    expect(await store.media.sweep(await mediaInUse(ws, { runs: 1 }), { minAge: 0 })).toBe(2)
+    expect(await store.media.has(shaOf(1))).toBe(false)
+    expect(await store.media.has(shaOf(2))).toBe(false)
+    expect(await store.media.has(shaOf(3))).toBe(true)
+    // the runs still load, each image its smaller copy with its reference
+    const runs = await s.runs()
+    expect(runs.flatMap((r) => imagesIn(r.messages)).map((i) => i.data)).toEqual([
+      THUMB.data,
+      THUMB.data,
+      THUMB.data,
+    ])
+  })
+
+  it('names nothing for a session that keeps its images whole', async () => {
+    const { session: s } = session([calls('shot'), says('done')])
+    await s.say('take one')
+    expect(await mediaInUse(ws)).toEqual(new Set())
   })
 })

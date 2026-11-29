@@ -117,9 +117,11 @@ export {
   typeText,
 } from './schema'
 export {
+  MEDIA_RUNS,
   type MediaOptions,
   byReference,
   fromBase64,
+  mediaInUse,
   toBase64,
   withFullImages,
 } from './media'

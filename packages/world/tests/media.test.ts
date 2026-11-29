@@ -38,6 +38,16 @@ describe('the media store', () => {
     expect(await keysUnder(kv, MEDIA_PREFIX)).toEqual([`${MEDIA_PREFIX}${put.sha256}`])
   })
 
+  it('keeps the bytes it was given, whatever the caller does to them meanwhile', async () => {
+    const media = new MediaStore(await newKV())
+    const given = enc.encode('original bytes')
+    const putting = media.put(given)
+    given.fill(0)
+    const put = await putting
+    expect(put.sha256).toBe(sha(enc.encode('original bytes')))
+    expect(await media.get(put.sha256)).toEqual(enc.encode('original bytes'))
+  })
+
   it("answers null and false for what it doesn't keep, and refuses a name that isn't a SHA-256", async () => {
     const media = new MediaStore(await newKV())
     const absent = sha(enc.encode('never put'))
@@ -113,9 +123,10 @@ describe('a sweep', () => {
     const t = clock()
     const media = new MediaStore(await newKV(), t.now)
     const put = await media.put(enc.encode('a turn in flight'))
-    t.advance(3599)
+    t.advance(3600)
+    // exactly the minimum age: still kept
     expect(await media.sweep(new Set())).toBe(0)
-    t.advance(2)
+    t.advance(1)
     expect(await media.sweep(new Set())).toBe(1)
     expect(await media.has(put.sha256)).toBe(false)
   })

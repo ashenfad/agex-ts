@@ -624,8 +624,8 @@ export class Session {
     let text = ''
     let calls: ToolCall[] = []
     let results: ToolResult[] = []
-    // the full images this turn has read, by SHA-256 (null: swept)
-    const fullImages = new Map<string, string | null>()
+    // the full images this turn has read, by SHA-256
+    const fullImages = new Map<string, string>()
     // the ToolEnded a call still owes the stream, while it runs
     let unended: Extract<TurnEvent, { kind: 'ToolEnded' }> | null = null
     // the call running now, whose result is cut off if the turn ends

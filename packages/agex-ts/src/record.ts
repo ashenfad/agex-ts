@@ -71,12 +71,26 @@ export interface ToolCall {
   readonly details?: Details | null
 }
 
+/** Where an image is kept in full when a record holds a smaller copy
+ *  of it: in the store's media store, by the SHA-256 of its bytes. */
+export interface ImageRef {
+  readonly sha256: string
+  /** The full image's type: `image/png` and the like. */
+  readonly mediaType: string
+  /** The full image's size, in bytes. */
+  readonly bytes: number
+}
+
 /** An image a tool returned for the model to see, base64-encoded. */
 export interface Image {
   readonly kind: 'image'
+  /** The image, or a smaller copy of it when `ref` names the full one. */
   readonly data: string
-  /** `image/png` and the like. */
+  /** `data`'s type: `image/png` and the like. */
   readonly mediaType: string
+  /** The full image, kept outside the record. A reader without the
+   *  media store, or after the image was swept, has `data`. */
+  readonly ref?: ImageRef
 }
 
 /** What a tool call returned, to the model. `images` are kept only
@@ -227,6 +241,16 @@ export function loadRun(data: unknown): Run {
       cacheWriteTokens: num(u.cacheWriteTokens ?? 0, `${path}.cacheWriteTokens`),
     }
   }
+  const imageRef = (v: unknown, path: string): ImageRef => {
+    const r = obj(v, path)
+    const sha256 = str(r.sha256, `${path}.sha256`)
+    if (!/^[0-9a-f]{64}$/.test(sha256)) at(`${path}.sha256`, 'not a SHA-256')
+    return {
+      sha256,
+      mediaType: str(r.mediaType, `${path}.mediaType`),
+      bytes: num(r.bytes, `${path}.bytes`),
+    }
+  }
   const image = (v: unknown, path: string): Image => {
     const i = obj(v, path)
     if (i.kind !== 'image') at(`${path}.kind`, `not 'image'`)
@@ -234,6 +258,7 @@ export function loadRun(data: unknown): Run {
       kind: 'image',
       data: str(i.data, `${path}.data`),
       mediaType: str(i.mediaType, `${path}.mediaType`),
+      ...(i.ref !== undefined && i.ref !== null && { ref: imageRef(i.ref, `${path}.ref`) }),
     }
   }
   const part = (v: unknown, path: string): Part => {

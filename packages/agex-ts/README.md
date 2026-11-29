@@ -108,6 +108,13 @@ chat.cancel('stopped by the user') // the turn ends cancelled, its work kept
   None of them throw.
 - **Limits:** `maxSteps` model calls per run, and `maxToolCalls`, past
   which the model is told to reply and further calls aren't run.
+- **Images by reference:** with `media: { thumbnail }`, a tool's image
+  is kept in the run record as the smaller copy your encoder makes,
+  with a reference (`ref`) to the full image in the store's media
+  store (`store.media`, outside the history). The model is sent the
+  full image while the store has it, the smaller copy after; a session
+  without the option still reads references. An encoder that fails,
+  or a copy that isn't smaller, keeps the image whole.
 - **The record:** `chat.runs()` reads the stored runs, oldest first,
   each message with its parts and usage (`runUsage(run)` sums it);
   `readRuns(ws)` reads the same from a workspace alone, with no agent,

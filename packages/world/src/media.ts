@@ -70,12 +70,14 @@ export class MediaStore {
    *  stores nothing more, and counts as putting them now: a sweep's
    *  minimum age starts again. */
   async put(bytes: Uint8Array): Promise<{ sha256: string; bytes: number }> {
-    const sha256 = await sha256Hex(bytes)
+    // a copy, so what is hashed is what is kept whatever the caller does next
+    const kept = bytes.slice()
+    const sha256 = await sha256Hex(kept)
     await this.#kv.setMany([
-      [`${MEDIA_PREFIX}${sha256}`, bytes],
+      [`${MEDIA_PREFIX}${sha256}`, kept],
       [`${MEDIA_AT_PREFIX}${sha256}`, encodeTime(this.#now())],
     ])
-    return { sha256, bytes: bytes.byteLength }
+    return { sha256, bytes: kept.byteLength }
   }
 
   /** The bytes kept under `sha256`, or null. */
@@ -107,7 +109,8 @@ export class MediaStore {
 
   /**
    * Stop keeping everything not in `keep` that was last put more than
-   * `minAge` seconds ago; how many went. Each removal expects the put
+   * `minAge` seconds ago (one put exactly `minAge` ago stays); how many
+   * went. Each removal expects the put
    * time the sweep read, so bytes put again meanwhile stay.
    */
   async sweep(keep: ReadonlySet<string>, opts: { minAge?: number } = {}): Promise<number> {
@@ -115,7 +118,7 @@ export class MediaStore {
     const stale: Array<{ sha256: string; at: Uint8Array }> = []
     for await (const [key, value] of this.#kv.items(MEDIA_AT_PREFIX)) {
       const sha256 = key.slice(MEDIA_AT_PREFIX.length)
-      if (keep.has(sha256) || decodeTime(value) > cutoff) continue
+      if (keep.has(sha256) || decodeTime(value) >= cutoff) continue
       stale.push({ sha256, at: value })
     }
     let removed = 0

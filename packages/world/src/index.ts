@@ -50,6 +50,13 @@ export { SESSION_ID_RE } from './names'
 export { Queue } from './queue'
 export { DEFAULT_MIN_AGE, Store, type StoreOptions, StoreTags } from './store'
 export {
+  MEDIA_AT_PREFIX,
+  MEDIA_MIN_AGE,
+  MEDIA_PREFIX,
+  MediaStore,
+  sha256Hex,
+} from './media'
+export {
   type AttachOptions,
   type Attachment,
   type CodeResult,

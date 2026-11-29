@@ -1,5 +1,11 @@
 # @agex-ts/termish
 
+## 0.4.0
+
+### Minor Changes
+
+- 6d477aa: **Breaking: `KvgitFS` takes a kvgit `Worktree`:** a worktree whose repository's codec is `fileRecordCodec`, or `polymorphicCodec` to keep other values beside the files; `.worktree` replaces `.staged`, since `Staged` left `@agex-ts/kvgit` with 0.5.
+
 ## 0.3.2
 
 ### Patch Changes

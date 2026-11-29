@@ -10,6 +10,7 @@ export {
   type Details,
   FORMAT,
   type Image,
+  type ImageRef,
   type Message,
   NO_USAGE,
   type Part,
@@ -115,6 +116,13 @@ export {
   refName,
   typeText,
 } from './schema'
+export {
+  type MediaOptions,
+  byReference,
+  fromBase64,
+  toBase64,
+  withFullImages,
+} from './media'
 export { SCRIPTED, ScriptOverloaded, ScriptedProvider, texts } from './scripted'
 export { AgexTraces } from './traces'
 export {

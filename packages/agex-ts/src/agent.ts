@@ -21,6 +21,7 @@ import {
   type Fold,
   HarnessMismatchError,
   Inbox,
+  type MediaStore,
   type Policy,
   type Profile,
   type RunStatus,
@@ -43,6 +44,7 @@ import { AiSdkProvider, isLanguageModel } from './ai-sdk'
 import { cancelTasks } from './code-tasks'
 import { measureContext, prepare } from './compaction'
 import { Runner } from './delegation'
+import { type MediaOptions, byReference, withFullImages } from './media'
 import { type Provider, type Settings, type ToolSpec, toolSpec } from './provider'
 import {
   type Image,
@@ -224,6 +226,14 @@ export interface SessionOptions {
   /** How the world's tools are offered (`vision` is off unless given). */
   readonly toolOptions?: ToolOptions
   /**
+   * Keep the images tools return by reference: each one's full image in
+   * the store's media store, a smaller copy the `thumbnail` encoder
+   * makes in the run record. Without it, images are kept whole in the
+   * record. Either way, an image a record refers to is sent to the model
+   * in full while the media store has it.
+   */
+  readonly media?: MediaOptions
+  /**
    * Let the agent delegate, through the `sessions` tool. `true` asks
    * through the workspace's helper (the open one `Sessions.of(ws)`
    * finds, or a new one), and each ask runs its delegate as a session
@@ -274,6 +284,10 @@ export class Session {
   last: Outcome | null = null
   readonly #tools: Map<string, Tool>
   readonly #vision: boolean
+  /** How the images tools return are kept, if by reference. */
+  readonly #media: MediaOptions | null
+  /** Where full images are read from, and put when kept by reference. */
+  readonly #mediaStore: MediaStore
   /** What each ask runs on, for `sessions: true`. */
   readonly #runner: Runner | null = null
   /** The names of the embedder's own tools, which no tool replaces. */
@@ -289,6 +303,8 @@ export class Session {
     this.ws = ws
     this.inbox = opts.inbox ?? new Inbox()
     this.#vision = opts.toolOptions?.vision ?? false
+    this.#media = opts.media ?? null
+    this.#mediaStore = opts.media?.store ?? ws.store.media
     this.#hooks = opts.hooks ?? {}
     if (opts.sessions === true) this.#runner = new Runner(agent, ws)
     else if (opts.sessions instanceof Sessions) this.#helper = opts.sessions
@@ -450,6 +466,14 @@ export class Session {
     }
   }
 
+  /** A tool's images as the run record keeps them: by reference when
+   *  the session keeps them so, else whole. */
+  #kept(images: Image[]): Promise<Image[]> | Image[] {
+    return this.#media === null
+      ? images
+      : byReference(images, this.#mediaStore, this.#media.thumbnail)
+  }
+
   /** A message as the model is sent it: without images, for a model
    *  that doesn't see them. */
   #sendable(m: Message): Message {
@@ -600,6 +624,8 @@ export class Session {
     let text = ''
     let calls: ToolCall[] = []
     let results: ToolResult[] = []
+    // the full images this turn has read, by SHA-256 (null: swept)
+    const fullImages = new Map<string, string | null>()
     // the ToolEnded a call still owes the stream, while it runs
     let unended: Extract<TurnEvent, { kind: 'ToolEnded' }> | null = null
     // the call running now, whose result is cut off if the turn ends
@@ -666,7 +692,9 @@ export class Session {
         if (prepared.usage !== null) {
           compaction = compaction === null ? prepared.usage : addUsage(compaction, prepared.usage)
         }
-        const request = prepared.messages
+        const request = this.#vision
+          ? await withFullImages(prepared.messages, this.#mediaStore, fullImages)
+          : prepared.messages
         const afterNotice = told
         for await (const event of this.agent.provider.stream(request, specs, this.agent.settings, {
           signal,
@@ -743,7 +771,7 @@ export class Session {
             name: call.name,
             content: called.text,
             isError: called.isError,
-            images: this.#vision ? imagesOf(called) : [],
+            images: this.#vision ? await this.#kept(imagesOf(called)) : [],
           })
           const delivered = await turn.deliver(called.text)
           if (delivered.notes.length > 0) {

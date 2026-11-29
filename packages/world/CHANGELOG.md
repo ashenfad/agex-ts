@@ -1,5 +1,11 @@
 # @agex-ts/world
 
+## 0.3.0
+
+### Minor Changes
+
+- 1b82a03: **A media store:** `store.media` keeps bytes once per store by their SHA-256 (`put`, `get`, `has`, `delete`, `list`), outside every session's history, and `sweep(keep, { minAge })` removes what `keep` lacks past a minimum age (an hour by default); for the full images a run record will refer to instead of holding them.
+
 ## 0.2.0
 
 ### Minor Changes

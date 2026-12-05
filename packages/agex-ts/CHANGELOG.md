@@ -1,5 +1,16 @@
 # agex-ts
 
+## 0.9.0
+
+### Minor Changes
+
+- 8876d14: **Asking a delegate still working:** a delegate's session reads from the inbox its helper keeps for it, so a resume sent while it works reaches it at its next tool result, and its answer covers it.
+
+### Patch Changes
+
+- Updated dependencies [f6f4564]
+  - @agex-ts/world@0.4.0
+
 ## 0.8.0
 
 ### Minor Changes

@@ -377,7 +377,10 @@ const { text, notes } = await turn.deliver(result)
   was) ends withdrawn, so its producer can tell unread from read.
   `inbox.state(id)` reads a note's state; a settled or withdrawn one is
   remembered for a day (`doneTtl`). A turn's `sources` add notes of
-  their own at each delivery; `onDelivered` hears of every delivery.
+  their own at each delivery; `onDelivered` hears of every delivery,
+  and so does each `inbox.listen(fn)` until the function it returns is
+  called (for an inbox someone else made, such as the one a delegate's
+  helper keeps).
 - **Named notes:** `put(text, {id})` returns the note already held
   under `id`, in whatever state, rather than queueing it twice.
 

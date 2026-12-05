@@ -159,6 +159,7 @@ export class Inbox {
   readonly #done = new Map<string, { note: Note; state: NoteState; at: number }>()
   readonly #doneTtl: number
   readonly #now: () => number
+  readonly #listeners = new Set<(notes: readonly Note[]) => unknown>()
   #minted = 0
 
   constructor(opts: InboxOptions = {}) {
@@ -282,13 +283,33 @@ export class Inbox {
     return render(notes, this.frame)
   }
 
-  /** Tell `onDelivered` these notes reached the model. */
+  /**
+   * Be told of notes as they reach the model, as `onDelivered` is, until
+   * the function returned is called: for whoever watches an inbox it
+   * didn't make (a delegate's runner, on the inbox its helper keeps).
+   * A promise `fn` returns is awaited; an error is reported and costs
+   * the delivery nothing.
+   */
+  listen(fn: (notes: readonly Note[]) => unknown): () => void {
+    // a wrapper per call, so one function listening twice is let go once each
+    const listener = (notes: readonly Note[]) => fn(notes)
+    this.#listeners.add(listener)
+    return () => {
+      this.#listeners.delete(listener)
+    }
+  }
+
+  /** Tell `onDelivered` and every listener these notes reached the
+   *  model, in that order. */
   async announce(notes: readonly Note[]): Promise<void> {
-    if (this.onDelivered === undefined || notes.length === 0) return
-    try {
-      await this.onDelivered(notes)
-    } catch (e) {
-      warn('inbox onDelivered threw', e)
+    if (notes.length === 0) return
+    const told = [...(this.onDelivered === undefined ? [] : [this.onDelivered]), ...this.#listeners]
+    for (const hear of told) {
+      try {
+        await hear(notes)
+      } catch (e) {
+        warn('inbox onDelivered threw', e)
+      }
     }
   }
 

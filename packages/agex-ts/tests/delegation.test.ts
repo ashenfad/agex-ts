@@ -193,6 +193,31 @@ describe('delegation', () => {
   })
 })
 
+describe('asking a delegate still working', () => {
+  it('reaches it at its next tool result, and its answer covers it', async () => {
+    const work = held(writes('/workspace/s.txt', 'S'))
+    const { agent } = routed({
+      LEAD: [ask('scout', 'SCOUT write s.txt'), says('asked')],
+      SCOUT: [work.step, says('wrote s.txt, with the footnote')],
+    })
+    const chat = delegating(agent)
+    await chat.say('LEAD get it written')
+    await work.started
+    await chat.sessions?.ask('add a footnote', { resume: 'scout' })
+    work.release()
+    expect(await chat.sessions?.wait(10_000)).toEqual(['lead.scout'])
+    const answer = chat.sessions?.result('lead.scout')
+    expect(answer?.text).toBe('wrote s.txt, with the footnote')
+    expect(answer?.provenance.asks).toEqual([{ task: 'add a footnote', state: 'read' }])
+    // the scout read it in the result of its file write
+    const scout = await store.open('lead.scout')
+    const runs = await agent.session(scout).runs()
+    const result = runs[0]?.messages[2]?.parts[0]
+    expect(result?.kind === 'tool_result' && result.content).toContain('add a footnote')
+    await scout.close()
+  })
+})
+
 describe('a cancel', () => {
   it('stops waiting on a delegate, which runs on and answers the next turn', async () => {
     const hold = held(says('found it'))

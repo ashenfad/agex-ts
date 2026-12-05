@@ -285,6 +285,11 @@ session of the asking agent.
 - **Answers come back like notes.** One that lands during a turn rides
   the next tool result; one that lands between turns waits for the
   next, and `wake()` runs a turn that opens with it.
+- **A delegate can be asked again while it works.** A resume of a
+  running delegate (`sessions ask` with `resume`, or
+  `chat.sessions?.ask(task, { resume })`) reaches it at its next tool
+  result, from the inbox its helper keeps for it; one it never reads
+  starts its next run. Either way its answer covers the follow-up.
 - **The jobs are the workspace's, not the agent's.** A new `Agent` for
   the next turn finds the same helper (`Sessions.of(ws)`, from
   `@agex-ts/world`): its new

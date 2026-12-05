@@ -46,6 +46,7 @@ export class AgexHarnessSession implements HarnessSession {
     })
     this.session = agent.session(ws, {
       ...(opts.sessions !== undefined && { sessions: opts.sessions }),
+      ...(opts.inbox !== undefined && { inbox: opts.inbox }),
     })
   }
 

@@ -70,6 +70,11 @@ function cancelRunning(helper: Sessions): void {
  * number, is the most woken turns the delegate gets, `maxWakes` by
  * default.
  *
+ * The delegate reads from the inbox the helper keeps for its child, so
+ * a follow-up its parent sends while it works (an ask resuming it)
+ * reaches it at its next tool result, and the answer it gives covers
+ * that too.
+ *
  * A delegate that answers with its own delegates still out (its wakes
  * spent) waits for them before its answer lands, since closing its
  * helper waits for their runs; a cancelled one cancels them.
@@ -91,12 +96,14 @@ export class Runner implements SessionRunner {
     return `<Runner of ${this.agent}>`
   }
 
-  async run(session: string, task: string, { budget, signal }: RunOptions): Promise<Reply> {
+  async run(session: string, task: string, { budget, signal, inbox }: RunOptions): Promise<Reply> {
     const wakes = typeof budget === 'number' ? budget : this.maxWakes
     const child = await this.#ws.store.open(session, this.settings)
     try {
       const helper = new Sessions(child, new Runner(this.agent, child, { maxWakes: this.maxWakes }))
-      const delegate = this.agent.session(child, { sessions: helper })
+      // the helper's inbox for this child: what the parent asks while
+      // this run works reaches it at its next tool result
+      const delegate = this.agent.session(child, { sessions: helper, inbox })
       // stopped: its turn stops, and its own delegates with it, rather
       // than be waited for by a run nobody is waiting for; a closed
       // helper ends the wait for them

@@ -305,6 +305,7 @@ export class Inbox {
   }
 
   #end(note: Note, state: NoteState): void {
+    this.#forget()
     this.#done.delete(note.id)
     this.#done.set(note.id, { note, state, at: this.#now() })
   }

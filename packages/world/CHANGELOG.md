@@ -1,5 +1,11 @@
 # @agex-ts/world
 
+## 0.4.1
+
+### Patch Changes
+
+- d34b9fc: **Listen to an inbox:** `inbox.listen(fn)` hears every delivery, as `onDelivered` does, until the function it returns is called; for watching an inbox someone else made, such as the one a delegate's helper keeps for it.
+
 ## 0.4.0
 
 ### Minor Changes

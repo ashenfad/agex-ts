@@ -1019,6 +1019,27 @@ describe('asking a delegate still working', () => {
     await sessions.close()
   })
 
+  it('a helper closing leaves the asks a carried run is answering as they are', async () => {
+    const runner = new Steered()
+    const heard: Answer[] = []
+    const sessions = new Sessions(parent, runner, {
+      onAnswer: (_name, answer) => {
+        heard.push(answer)
+      },
+    })
+    await sessions.ask('one', { name: 'editor' })
+    await until(() => runner.runs.length === 1)
+    await sessions.ask('two', { resume: 'editor' })
+    runner.answer(false)
+    await until(() => runner.runs.length === 2)
+    const closing = sessions.close()
+    runner.answer(false)
+    await closing
+    expect(heard).toHaveLength(1)
+    expect(heard[0]?.text).not.toContain('left unanswered')
+    expect(heard[0]?.provenance.asks).toEqual([{ task: 'two', state: 'carried' }])
+  })
+
   it('a helper closing starts no next run, and names the asks left unanswered', async () => {
     const runner = new Steered()
     const heard: string[] = []

@@ -299,6 +299,15 @@ describe('named notes and their states', () => {
     expect(inbox.state(old.id)).toBeNull()
   })
 
+  it('a minted id skips one a caller named', () => {
+    const inbox = new Inbox()
+    inbox.put('named', { id: 'n1' })
+    const minted = inbox.put('minted')
+    expect(minted.id).not.toBe('n1')
+    expect(inbox.retire(['n1']).size).toBe(1)
+    expect(inbox.pending()).toEqual([minted])
+  })
+
   it('deliverNow refuses an id already here', () => {
     const inbox = new Inbox()
     inbox.put('a', { id: 'x' })

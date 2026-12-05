@@ -372,8 +372,14 @@ const { text, notes } = await turn.deliver(result)
   delegate's answer), framed as evidence rather than instruction.
 - **States:** pending, then delivered (in an attempt that may yet be
   thrown away: `inbox.requeue()` puts its notes back), then settled
-  when the turn ends. A turn's `sources` add notes of their own at each
-  delivery; `onDelivered` hears of every delivery.
+  when the turn ends. A pending note taken back (`withdraw`, or
+  `retire(ids)`, which ends notes in any state and returns where each
+  was) ends withdrawn, so its producer can tell unread from read.
+  `inbox.state(id)` reads a note's state; a settled or withdrawn one is
+  remembered for a day (`doneTtl`). A turn's `sources` add notes of
+  their own at each delivery; `onDelivered` hears of every delivery.
+- **Named notes:** `put(text, {id})` returns the note already held
+  under `id`, in whatever state, rather than queueing it twice.
 
 The conversation lives in the branch (`__conversation__/`): an index
 (the harness, the session, the runs in order, the session it was forked
@@ -613,8 +619,8 @@ collects what it says back. The loop is the embedder's, a
 
 ```ts
 const sessions = new Sessions(ws, {
-  async run(session, task, { budget, forkedAt, signal }) {
-    // open `session`, run the delegate's turns until it settles
+  async run(session, task, { budget, forkedAt, signal, inbox }) {
+    // open `session` with `inbox`, run its turns until it settles
     return reply // a string, or {text, status, artifacts, provenance}
   },
 })
@@ -633,6 +639,19 @@ await ws.merge(answer.branch) // or checkout(answer.branch, {paths}), or leave i
   state's conversation unless `inherit: 'fresh'`; `resume` gives a child
   its next task on the same branch. A child runs one task at a time, and
   at most `maxWorkers` (4) run at once.
+- **Asking a delegate still working:** a `resume` while the child's run
+  is in flight goes into that run, as a `principal` note in the inbox
+  the helper keeps for the child (`sessions.inbox(name)`, handed to the
+  runner as `inbox`, which the delegate's turns must read from). The
+  ask returns the job, with the follow-up in `job.asks`. When the run
+  lands, a follow-up it delivered is `read`; one it never read is
+  `carried` into the next run of the same job, started at once, with
+  every such ask in its prompt. The job's answer covers them all: the
+  answers of every run the caller hasn't heard, oldest first, folded
+  into one. A resume of an answer that landed but wasn't collected goes
+  on the same way, so that answer isn't lost. Options that would shape
+  a new run (`paths`, `budget`, a `runner`...) are refused while one is
+  working.
 - **Everything a delegate wrote is its answer.** One that never used
   ws-git answers at its branch head; one that committed and then wrote
   more has the remainder committed for it, unless a merge of its own is
@@ -652,7 +671,10 @@ await ws.merge(answer.branch) // or checkout(answer.branch, {paths}), or leave i
   (`runTurn(null)`, which opens with `turn.opening()`) until nothing is
   outstanding, or its wakes run out.
 - **`cancel`** aborts the run's signal and discards its answer; the
-  branch stays. **`sweep(idle)`** deletes the branches of finished,
+  branch stays. Follow-ups the run was to answer are left `unanswered`
+  and their notes withdrawn. An earlier answer the caller never heard
+  is kept as the cancelled job's answer (`job.answerKept`), naming
+  what was left unanswered, and handed over as any answer. **`sweep(idle)`** deletes the branches of finished,
   unkept jobs left untouched that long (`keep` exempts one); the
   embedder schedules it. The job table is the helper's, in memory: what
   survives a restart is the branches.

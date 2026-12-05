@@ -22,11 +22,15 @@
  *   `mechanism` note is the machinery around the agent (a delegate's
  *   answer arriving), which carries less authority.
  *
- * A note moves through three states: **pending** (queued), **delivered**
- * (appended to a tool result the model has read, in an attempt that may
- * yet be thrown away), and **settled** (forgotten: the turn that carried
- * it ended). {@link Inbox.settle} and {@link Inbox.requeue} are the two
- * ways out of the middle.
+ * A note moves through **pending** (queued), **delivered** (appended to
+ * a tool result the model has read, in an attempt that may yet be
+ * thrown away), and **settled** (the turn that carried it ended).
+ * {@link Inbox.settle} and {@link Inbox.requeue} are the two ways out of
+ * the middle. A pending note taken back ({@link Inbox.withdraw},
+ * {@link Inbox.retire}) ends **withdrawn**, so whoever put it can tell
+ * "nobody read it" from "read". A settled or withdrawn note's id is
+ * remembered for `doneTtl` milliseconds: {@link Inbox.state} reads it,
+ * and a `put` that retries the id doesn't bring the note back.
  */
 
 import type { Answer } from './sessions'
@@ -34,6 +38,14 @@ import type { Answer } from './sessions'
 /** Who a note is from: whoever this session works for, or the
  *  machinery around the agent speaking for itself. */
 export type NoteKind = 'principal' | 'mechanism'
+
+/** Where a note is: queued, read in an attempt not yet over, read for
+ *  good, or taken back unread. */
+export type NoteState = 'pending' | 'delivered' | 'settled' | 'withdrawn'
+
+/** How long, in milliseconds, a settled or withdrawn note's id is
+ *  remembered: a day. */
+export const DONE_TTL = 24 * 60 * 60 * 1000
 
 /** One queued message. Pure data. */
 export interface Note {
@@ -56,6 +68,10 @@ export interface Note {
 
 /** What `put` and `deliverNow` take beside the text. */
 export interface NoteOptions {
+  /** Name the note, for a producer that may put it again: a `put` of
+   *  an id already here returns that note, in whatever state it is in,
+   *  rather than queueing it twice. Left out, an id is minted. */
+  readonly id?: string
   readonly kind?: NoteKind
   readonly label?: string
   readonly job?: string | null
@@ -126,6 +142,11 @@ export interface InboxOptions {
    *  marks a message read. A promise it returns is awaited; an error is
    *  reported and costs the delivery nothing. */
   readonly onDelivered?: (notes: readonly Note[]) => unknown
+  /** How long a settled or withdrawn note's id is remembered, in
+   *  milliseconds ({@link DONE_TTL} by default). */
+  readonly doneTtl?: number
+  /** The clock, in milliseconds since the epoch. */
+  readonly now?: () => number
 }
 
 /** A queue of notes, drained into the next tool result. */
@@ -134,18 +155,61 @@ export class Inbox {
   readonly onDelivered: ((notes: readonly Note[]) => unknown) | undefined
   #pending: Note[] = []
   #delivered: Note[] = []
+  /** Settled and withdrawn notes, by id: the note, how it ended, when. */
+  readonly #done = new Map<string, { note: Note; state: NoteState; at: number }>()
+  readonly #doneTtl: number
+  readonly #now: () => number
   #minted = 0
 
   constructor(opts: InboxOptions = {}) {
     this.frame = opts.frame
     this.onDelivered = opts.onDelivered
+    this.#doneTtl = opts.doneTtl ?? DONE_TTL
+    this.#now = opts.now ?? Date.now
   }
 
-  /** Queue a note for the next tool result. */
+  /** Queue a note for the next tool result. With `id`, a note already
+   *  here under it is returned instead, as it is. */
   put(text: string, opts: NoteOptions = {}): Note {
+    if (opts.id !== undefined) {
+      const held = this.#find(opts.id)
+      if (held !== null) return held[0]
+    }
     const note = this.#mint(text, opts)
     this.#pending.push(note)
     return note
+  }
+
+  /** Where note `id` is, or null for one this inbox never held or has
+   *  forgotten. */
+  state(id: string): NoteState | null {
+    return this.#find(id)?.[1] ?? null
+  }
+
+  /**
+   * End these notes whatever state they are in; each one's state before,
+   * by id. A pending note ends withdrawn, since nobody read it; a
+   * delivered one settled, since someone did; one already done stays as
+   * it is. An id the inbox doesn't hold is left out.
+   */
+  retire(ids: Iterable<string>): Map<string, NoteState> {
+    const before = new Map<string, NoteState>()
+    const wanted = new Set(ids)
+    if (wanted.size === 0) return before
+    for (const id of wanted) {
+      const held = this.#find(id)
+      if (held === null) continue
+      const [note, state] = held
+      before.set(id, state)
+      if (state === 'pending') {
+        this.#pending = this.#pending.filter((n) => n.id !== id)
+        this.#end(note, 'withdrawn')
+      } else if (state === 'delivered') {
+        this.#delivered = this.#delivered.filter((n) => n.id !== id)
+        this.#end(note, 'settled')
+      }
+    }
+    return before
   }
 
   /** Queued and not yet delivered, in arrival order. */
@@ -153,12 +217,14 @@ export class Inbox {
     return [...this.#pending]
   }
 
-  /** Drop a pending note: false when it is already on its way to the
-   *  model (delivery can't be taken back) or was never here. */
+  /** Take back a pending note, which ends withdrawn: false when it is
+   *  already on its way to the model (delivery can't be taken back) or
+   *  was never here. */
   withdraw(id: string): boolean {
     const i = this.#pending.findIndex((n) => n.id === id)
     if (i < 0) return false
-    this.#pending.splice(i, 1)
+    const [note] = this.#pending.splice(i, 1)
+    this.#end(note as Note, 'withdrawn')
     return true
   }
 
@@ -175,6 +241,9 @@ export class Inbox {
    *  time rather than queued (a delegate's answer), so a thrown-away
    *  attempt requeues it with the rest. */
   deliverNow(text: string, opts: NoteOptions = {}): Note {
+    if (opts.id !== undefined && this.#find(opts.id) !== null) {
+      throw new Error(`inbox note ${JSON.stringify(opts.id)} is already here`)
+    }
     const note = this.#mint(text, opts)
     this.#delivered.push(note)
     return note
@@ -185,8 +254,9 @@ export class Inbox {
     return [...this.#delivered]
   }
 
-  /** Forget the delivered notes: the turn that saw them is over. */
+  /** Settle the delivered notes: the turn that saw them is over. */
   settle(): void {
+    for (const note of this.#delivered) this.#end(note, 'settled')
     this.#delivered = []
   }
 
@@ -222,10 +292,37 @@ export class Inbox {
     }
   }
 
+  /** Note `id` and where it is; null for one never here or forgotten.
+   *  Done notes past their time are forgotten on the way. */
+  #find(id: string): [Note, NoteState] | null {
+    const pending = this.#pending.find((n) => n.id === id)
+    if (pending !== undefined) return [pending, 'pending']
+    const delivered = this.#delivered.find((n) => n.id === id)
+    if (delivered !== undefined) return [delivered, 'delivered']
+    this.#forget()
+    const done = this.#done.get(id)
+    return done === undefined ? null : [done.note, done.state]
+  }
+
+  #end(note: Note, state: NoteState): void {
+    this.#done.delete(note.id)
+    this.#done.set(note.id, { note, state, at: this.#now() })
+  }
+
+  /** Forget done notes older than `doneTtl`; the map is in the order
+   *  they ended, so the oldest come first. */
+  #forget(): void {
+    const cutoff = this.#now() - this.#doneTtl
+    for (const [id, done] of this.#done) {
+      if (done.at > cutoff) break
+      this.#done.delete(id)
+    }
+  }
+
   #mint(text: string, opts: NoteOptions): Note {
     this.#minted += 1
     return {
-      id: `n${this.#minted}`,
+      id: opts.id ?? `n${this.#minted}`,
       text,
       kind: opts.kind ?? 'principal',
       label: opts.label ?? '',

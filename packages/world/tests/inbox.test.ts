@@ -226,3 +226,67 @@ describe('delivery on a turn', () => {
     await ws.close()
   })
 })
+
+describe('named notes and their states', () => {
+  it('a put of an id already here returns that note, in whatever state', () => {
+    const inbox = new Inbox()
+    const note = inbox.put('first', { id: 'ask:1' })
+    expect(inbox.put('again', { id: 'ask:1' })).toBe(note)
+    expect(inbox.pending()).toEqual([note])
+    inbox.drain()
+    inbox.settle()
+    expect(inbox.put('again', { id: 'ask:1' })).toBe(note)
+    expect(inbox.pending()).toEqual([])
+  })
+
+  it('state follows a note from pending to settled, and a withdrawn one', () => {
+    const inbox = new Inbox()
+    const a = inbox.put('a')
+    const b = inbox.put('b')
+    expect(inbox.state(a.id)).toBe('pending')
+    expect(inbox.withdraw(b.id)).toBe(true)
+    expect(inbox.state(b.id)).toBe('withdrawn')
+    inbox.drain()
+    expect(inbox.state(a.id)).toBe('delivered')
+    inbox.settle()
+    expect(inbox.state(a.id)).toBe('settled')
+    expect(inbox.state('never')).toBeNull()
+  })
+
+  it('retire ends notes in any state and says where each was', () => {
+    const inbox = new Inbox()
+    const read = inbox.put('read')
+    inbox.drain()
+    const unread = inbox.put('unread')
+    const done = inbox.put('done')
+    inbox.withdraw(done.id)
+    const before = inbox.retire([read.id, unread.id, done.id, 'never'])
+    expect([...before]).toEqual([
+      [read.id, 'delivered'],
+      [unread.id, 'pending'],
+      [done.id, 'withdrawn'],
+    ])
+    expect(inbox.state(read.id)).toBe('settled')
+    expect(inbox.state(unread.id)).toBe('withdrawn')
+    expect(inbox.pending()).toEqual([])
+    expect(inbox.delivered()).toEqual([])
+  })
+
+  it('a done note is forgotten after doneTtl, and its id can be put again', () => {
+    let now = 0
+    const inbox = new Inbox({ doneTtl: 100, now: () => now })
+    const note = inbox.put('once', { id: 'x' })
+    inbox.withdraw(note.id)
+    now = 99
+    expect(inbox.state('x')).toBe('withdrawn')
+    now = 100
+    expect(inbox.state('x')).toBeNull()
+    expect(inbox.put('twice', { id: 'x' }).text).toBe('twice')
+  })
+
+  it('deliverNow refuses an id already here', () => {
+    const inbox = new Inbox()
+    inbox.put('a', { id: 'x' })
+    expect(() => inbox.deliverNow('b', { id: 'x' })).toThrow(/already here/)
+  })
+})

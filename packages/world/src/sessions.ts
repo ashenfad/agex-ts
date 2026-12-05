@@ -31,12 +31,19 @@
  * pushes ({@link answerNotes} hands answers to a turn's inbox), and
  * neither hands over the same answer twice.
  *
+ * A delegate still working can be asked again: the ask goes into the
+ * child's inbox ({@link Sessions.inbox}, which the runner is handed as
+ * `RunOptions.inbox`) and the run reads it at its next tool result. One
+ * the run never reads starts the next run of the job, and an answer the
+ * caller hasn't heard is carried into the job's next one rather than
+ * lost, so every ask gets an answer.
+ *
  * The job table lives as long as the helper: nothing about a job is
  * written to the store. What survives a restart is the child's branch.
  */
 
 import { SessionExistsError, WorldError } from './errors'
-import { type Inbox, type Note, warn } from './inbox'
+import { Inbox, type Note, type NoteState, warn } from './inbox'
 import { SESSION_ID_RE } from './names'
 import type { HostCall } from './profile'
 import { repr } from './repr'
@@ -76,12 +83,36 @@ export interface Changed {
   readonly elsewhere: readonly string[]
 }
 
+/** What became of a follow-up asked of a job: `sent` waits for the run
+ *  it was sent to; `read` was delivered to that run, whose answer covers
+ *  it; `carried` started the next run, whose answer covers it;
+ *  `unanswered` was left so because the run that was to answer it was
+ *  cancelled, or never started. */
+export type AskState = 'sent' | 'read' | 'carried' | 'unanswered'
+
+/** A follow-up asked of a job after its first task, and what became of
+ *  it. Pure data. */
+export interface Ask {
+  /** Unique within the job; also the id of the note that carried it to
+   *  a running delegate, when one did. */
+  readonly id: string
+  /** What was asked, verbatim. */
+  readonly task: string
+  readonly state: AskState
+  /** When it was asked, in milliseconds since the epoch. */
+  readonly asked: number
+  /** The run that is to answer it: the one it was sent to, or, once
+   *  carried, the run that carries it. */
+  readonly run: string
+}
+
 /** One delegation, as the caller sees it. Pure data: `name` names the
  *  child's branch and is what every later verb takes. Times are
  *  milliseconds since the epoch. */
 export interface Job {
   readonly name: string
-  /** The task the runner was given, verbatim. */
+  /** The task the job started with, verbatim. Everything asked of it
+   *  since, until its answer is heard, is in {@link Job.asks}. */
   readonly task: string
   readonly status: JobStatus
   /** `session@commit` the answer came from; null while it runs. */
@@ -103,6 +134,17 @@ export interface Job {
   /** Where the child was forked from when that wasn't the asking
    *  session: the fork point as spelled, and its commit. */
   readonly origin: readonly [string, string] | null
+  /** The follow-ups asked of the job after {@link Job.task}, in the
+   *  order they were asked, each with what became of it. One sent to a
+   *  delegate still working reaches it at its next tool result; one
+   *  asked once it has answered, before that answer was heard,
+   *  continues the job. Either way the answer the job ends with covers
+   *  it. */
+  readonly asks: readonly Ask[]
+  /** For a `cancelled` job: an earlier answer the caller hadn't heard
+   *  was kept rather than discarded, and is collected as any answer
+   *  is. */
+  readonly answerKept: boolean
 }
 
 /** What a delegate says back, and where to find what it did. Pure
@@ -150,6 +192,10 @@ export interface RunOptions {
   readonly forkedAt: string | null
   /** Aborted when the job is cancelled. */
   readonly signal: AbortSignal
+  /** The child's inbox ({@link Sessions.inbox}): where an ask to it
+   *  arrives while it works. The runner drives the child's turns with
+   *  it. */
+  readonly inbox: Inbox
 }
 
 /**
@@ -162,6 +208,12 @@ export interface RunOptions {
  * note from its caller unread, replies with that waiting. A runner runs
  * the child's turns through {@link untilSettled}, which wakes it until
  * nothing is outstanding.
+ *
+ * The child's turns take their notes from `opts.inbox`, the inbox the
+ * helper holds for the child: a follow-up asked while the child works
+ * is put there. A runner that gives the child an inbox of its own
+ * loses nothing (an ask it never reads starts the next run), but the
+ * child hears it only after it has answered.
  */
 export interface SessionRunner {
   run(session: string, task: string, opts: RunOptions): Promise<Reply> | Reply
@@ -367,6 +419,18 @@ export class Sessions {
    *  for a cancel, so a cancel finds the job answering. */
   readonly #landing = new Set<string>()
   readonly #waiters = new Set<() => void>()
+  /** Each child's inbox, made when first asked for. */
+  readonly #inboxes = new Map<string, Inbox>()
+  /** Each job's latest run (its token). */
+  readonly #current = new Map<string, number>()
+  /** Earlier answers of a job that went on before the caller heard
+   *  them, oldest first: folded into the answer the job ends with. */
+  readonly #priors = new Map<string, Answer[]>()
+  /** What each run in flight runs on, for the run its unread asks
+   *  start. */
+  readonly #runArgs = new Map<number, { runner: SessionRunner; budget: unknown }>()
+  /** Each job's latest run, settled once it has landed and announced. */
+  readonly #runOf = new Map<string, Promise<Answer>>()
   #running = 0
   readonly #slots: (() => void)[] = []
   #closed = false
@@ -440,6 +504,13 @@ export class Sessions {
         "inherit must be 'fresh' when resuming: a child resumed keeps the conversation it already has, and there is no second fork to seed. A brief is content the task carries",
       )
     }
+    if (opts.resume !== undefined) {
+      const sent = this.#send(task, opts.resume, opts)
+      if (sent !== null) {
+        if (opts.wait === true) return this.#waitJob(sent.name, opts.signal)
+        return sent
+      }
+    }
     let name: string
     let base: string | null
     let origin: readonly [string, string] | null
@@ -476,16 +547,29 @@ export class Sessions {
       kept: false,
       uncommitted: false,
       origin,
+      asks: [],
+      answerKept: false,
     }
-    const [installed, run] = this.#submit(job, base, opts.budget ?? this.#budget, {
+    const installed = this.#submit(job, base, opts.budget ?? this.#budget, {
       resuming: opts.resume !== undefined,
       runner,
     })
-    if (opts.wait === true) {
-      await untilAborted(run, opts.signal)
-      return this.result(name)
-    }
+    if (opts.wait === true) return this.#waitJob(name, opts.signal)
     return installed
+  }
+
+  /**
+   * Child `name`'s inbox: where an ask to it goes while it works, and
+   * what its runner is handed (`RunOptions.inbox`) to drive its turns
+   * with. An embedder may put into it too, for a person speaking to the
+   * delegate directly.
+   *
+   * @throws SessionsError for no such job.
+   */
+  inbox(asked: string): Inbox {
+    const name = this.#resolve(asked)
+    if (!this.#jobs.has(name)) throw new SessionsError(this.#unknown(name))
+    return this.#inboxOf(name)
   }
 
   /** Every job this session has asked for, oldest first. */
@@ -603,17 +687,44 @@ export class Sessions {
    * so does one whose answer is being landed, its remainder already
    * being committed: still `running`, about to answer. A cancel either
    * wins outright or finds the job answering.
+   *
+   * The follow-ups the run was to answer, sent to it or carried into
+   * it, are left unanswered ({@link Job.asks}), and their notes taken
+   * back. An earlier answer the job was carrying, one the caller never
+   * heard, is finished work and isn't discarded: it becomes the
+   * cancelled job's answer, with what was left unanswered after it
+   * ({@link Job.answerKept} says so), and `result`, `take` and
+   * `onAnswer` hand it over as any answer.
    */
   cancel(asked: string): Job {
     const name = this.#resolve(asked)
     let job = this.#jobs.get(name)
     if (job === undefined) throw new SessionsError(this.#unknown(name))
     if (job.status !== 'running' || this.#landing.has(name)) return job
-    job = { ...job, status: 'cancelled', finished: this.#now() }
+    const run = runId(this.#current.get(name) ?? 0)
+    const [asks, unanswered] = leaveUnanswered(job.asks, run)
+    const priors = this.#priors.get(name) ?? []
+    this.#priors.delete(name)
+    job = { ...job, status: 'cancelled', finished: this.#now(), asks }
+    let kept: Answer | null = null
+    if (priors.length > 0) {
+      kept = keptOnCancel(priors, asks, unanswered)
+      job = {
+        ...job,
+        ref: kept.ref,
+        changed: kept.changed,
+        uncommitted: kept.uncommitted,
+        answerKept: true,
+      }
+      this.#answers.set(name, kept)
+      this.#uncollected.add(name)
+    }
     this.#jobs.set(name, job)
+    this.#inboxes.get(name)?.retire(unanswered.map((a) => a.id))
     const token = this.#busy.get(name)
     if (token !== undefined) this.#aborts.get(token)?.abort()
     this.#notify()
+    if (kept !== null) void this.#tell(name, kept)
     return job
   }
 
@@ -838,41 +949,165 @@ export class Sessions {
    * both find it free. A resumed job keeps what belongs to the child
    * (its origin, its base, whether it's kept) and replaces what belongs
    * to the run.
+   *
+   * A resume of a job whose answer hasn't been heard (landed, not
+   * collected) doesn't discard that answer: the job goes on. Its first
+   * task stays, the new one is recorded as a carried ask, and the
+   * answer is kept, to be folded into the answer the job ends with.
    */
   #submit(
     asked: Job,
     forked: string | null,
     budget: unknown,
     opts: { resuming: boolean; runner: SessionRunner },
-  ): [Job, Promise<Answer>] {
+  ): Job {
     const name = asked.name
     this.#checkOpen()
     if (this.#busy.has(name)) throw new SessionsError(this.#stillRunning(name))
     let job = asked
     let base = forked
+    const token = this.#token + 1
     if (opts.resuming) {
       const current = this.#jobs.get(name)
-      if (current !== undefined) {
+      const unheard = this.#uncollected.has(name) ? this.#answers.get(name) : undefined
+      if (current !== undefined && unheard !== undefined) {
+        const now = this.#now()
+        job = {
+          ...current,
+          status: 'running',
+          ref: null,
+          finished: null,
+          changed: NOTHING_CHANGED,
+          uncommitted: false,
+          touched: now,
+          answerKept: false,
+          asks: [
+            ...current.asks,
+            {
+              id: askId(runId(token)),
+              task: asked.task,
+              state: 'carried',
+              asked: now,
+              run: runId(token),
+            },
+          ],
+        }
+        this.#priors.set(name, [...(this.#priors.get(name) ?? []), unheard])
+      } else if (current !== undefined) {
         job = { ...job, kept: current.kept, origin: job.origin ?? current.origin }
       }
       if (this.#base.has(name)) base = this.#base.get(name) ?? null
     }
-    const token = ++this.#token
-    this.#busy.set(name, token)
     this.#jobs.set(name, job)
     this.#answers.delete(name)
     this.#uncollected.delete(name)
     this.#base.set(name, base)
+    this.#start(name, asked.task, budget, token, opts.runner)
+    return job
+  }
+
+  /** Start run `token` of job `name`, holding its branch: no await, so
+   *  the caller's check that the branch was free still holds. */
+  #start(
+    name: string,
+    task: string,
+    budget: unknown,
+    token: number,
+    runner: SessionRunner,
+  ): Promise<Answer> {
+    this.#token = token
+    this.#busy.set(name, token)
+    this.#current.set(name, token)
+    this.#runArgs.set(token, { runner, budget })
     const abort = new AbortController()
     this.#aborts.set(token, abort)
-    const run = this.#work(name, job.task, budget, token, opts.runner, abort.signal)
+    const run = this.#work(name, task, budget, token, runner, abort.signal)
+    this.#runOf.set(name, run)
     this.#runs.add(run)
     void run.finally(() => this.#runs.delete(run))
-    return [job, run]
+    return run
+  }
+
+  /**
+   * Send `task` to the run in flight on `resume`, as a note in the
+   * child's inbox, and record it on the job; null when no run is in
+   * flight, and the ask starts one of its own. The note and the record
+   * are one step with no await, so the run's landing finds every ask
+   * sent to it.
+   */
+  #send(task: string, resume: string, opts: AskOptions): Job | null {
+    const name = this.#resolve(resume)
+    const job = this.#jobs.get(name)
+    const token = this.#busy.get(name)
+    if (job === undefined || token === undefined) return null
+    if (job.status === 'cancelled') {
+      throw new SessionsError(
+        `${name} was cancelled, and its run is still stopping: its answer will be discarded, so there is nothing to send this to. Ask again once it has stopped (sessions list shows when)`,
+      )
+    }
+    if (job.status !== 'running') return null
+    // `inherit: 'fresh'` is what every resume is, so only 'full' shapes
+    const shaping = (['paths', 'inherit', 'forkFrom', 'budget', 'runner'] as const).filter(
+      (key) =>
+        opts[key] !== undefined &&
+        opts[key] !== null &&
+        !(key === 'inherit' && opts[key] === 'fresh'),
+    )
+    if (shaping.length > 0) {
+      throw new SessionsError(
+        `${name} is still working, so this ask goes into its current run, and ${shaping.join(', ')} would shape a new run there is none of: leave it out, or ask again once it has answered`,
+      )
+    }
+    const run = runId(token)
+    const id = askId(run)
+    const now = this.#now()
+    this.#inboxOf(name).put(task, {
+      id,
+      kind: 'principal',
+      label: `session ${this.#ws.session}, which delegated this task to you`,
+    })
+    const sent: Job = {
+      ...job,
+      touched: now,
+      asks: [...job.asks, { id, task, state: 'sent', asked: now, run }],
+    }
+    this.#jobs.set(name, sent)
+    return sent
+  }
+
+  /** Wait for job `name`'s answer, through every run that goes on with
+   *  it: a run that carries asks into the next starts it before its own
+   *  promise settles, so the latest run is known by then. */
+  async #waitJob(name: string, signal: AbortSignal | undefined): Promise<Answer> {
+    for (;;) {
+      const run = this.#runOf.get(name)
+      if (run !== undefined) await untilAborted(run, signal)
+      const latest = this.#runOf.get(name)
+      if (this.#jobs.get(name)?.status !== 'running' || latest === run) return this.result(name)
+    }
+  }
+
+  #inboxOf(name: string): Inbox {
+    let inbox = this.#inboxes.get(name)
+    if (inbox === undefined) {
+      inbox = new Inbox({ now: this.#now })
+      this.#inboxes.set(name, inbox)
+    }
+    return inbox
+  }
+
+  /** Call `onAnswer`; one that throws is reported. */
+  async #tell(name: string, answer: Answer): Promise<void> {
+    if (this.onAnswer === undefined) return
+    try {
+      await this.onAnswer(name, answer)
+    } catch (e) {
+      warn(`sessions: onAnswer threw for ${name}`, e)
+    }
   }
 
   #stillRunning(name: string): string {
-    return `a run on ${repr(name)} is still finishing; ask again on a later turn. A delegate does one task at a time (sessions list shows what is outstanding)`
+    return `a run on ${repr(name)} is still finishing; ask again in a moment (sessions list shows what is outstanding)`
   }
 
   /** Free a branch, if this run is the one still holding it. */
@@ -990,7 +1225,8 @@ export class Sessions {
       } else {
         try {
           const forkedAt = this.#base.get(name) ?? null
-          answer = answerOf(await runner.run(name, task, { budget, forkedAt, signal }))
+          const inbox = this.#inboxOf(name)
+          answer = answerOf(await runner.run(name, task, { budget, forkedAt, signal, inbox }))
         } catch (e) {
           answer = signal.aborted ? stopped() : answerOf({ text: errorText(e), status: 'failed' })
         } finally {
@@ -1000,6 +1236,7 @@ export class Sessions {
       return await this.#settle(name, answer, token)
     } finally {
       this.#aborts.delete(token)
+      this.#runArgs.delete(token)
       // However it went, including ways that record no answer: freed
       // only while it's still this run's to free.
       this.#release(name, token)
@@ -1019,7 +1256,7 @@ export class Sessions {
         text: `${answer.text}\n\n[the delegate answered, and its work could not be landed: ${errorText(e)}]`,
         branch: name,
       }
-      this.#record(name, settled, token)
+      settled = this.#record(name, settled, token)
     }
     await this.#announce(name, settled, token)
     return settled
@@ -1027,12 +1264,7 @@ export class Sessions {
 
   async #announce(name: string, answer: Answer, token: number): Promise<void> {
     if (!this.#recorded.delete(token)) return
-    if (this.onAnswer === undefined) return
-    try {
-      await this.onAnswer(name, answer)
-    } catch (e) {
-      warn(`sessions: onAnswer threw for ${name}`, e)
-    }
+    await this.#tell(name, answer)
   }
 
   /**
@@ -1062,8 +1294,7 @@ export class Sessions {
           (await child.index.sourceState(child.session, child.head)).uncommitted.length > 0,
         provenance: await this.#provenance(answer, child, name, base, commit),
       }
-      this.#record(name, landed, token)
-      return landed
+      return this.#record(name, landed, token)
     } finally {
       await child.close()
     }
@@ -1172,27 +1403,227 @@ export class Sessions {
     }
   }
 
-  /** Store the answer and close the job out, unless it was cancelled
-   *  first: the check and the write are one step. */
-  #record(name: string, answer: Answer, token: number): void {
+  /**
+   * Store the answer and close the job out, or carry its unread asks
+   * into the next run; the answer as recorded. Nothing is written for a
+   * job cancelled first: the check and the write are one step.
+   *
+   * The runner has returned, so nothing reads the child's inbox for this
+   * run any more. Every ask sent to it is `read` if its note was
+   * delivered, and `carried` otherwise. With none carried the answer
+   * lands, carrying every earlier answer the caller hasn't heard. With
+   * some, it is kept as one of those, and the carried asks start the
+   * next run of the job together; on a helper closing, no run starts,
+   * and they are left unanswered and named in the answer.
+   */
+  #record(name: string, answer: Answer, token: number): Answer {
     const job = this.#jobs.get(name)
-    if (job === undefined || job.status === 'cancelled') return
+    if (job === undefined || job.status === 'cancelled') return answer
+    if (this.#current.get(name) !== token) return answer
+    const run = runId(token)
+    const inbox = this.#inboxes.get(name)
+    const ours = job.asks.filter((a) => a.run === run)
+    const seen = new Map<string, NoteState>()
+    for (const ask of ours) {
+      const state = inbox?.state(ask.id) ?? null
+      if (state !== null) seen.set(ask.id, state)
+    }
+    const next = this.#closed ? null : this.#token + 1
+    const [asks, carried, unanswered] = markAsks(
+      job.asks,
+      seen,
+      run,
+      next === null ? null : runId(next),
+    )
+    // Read ones settled, unread ones withdrawn: none is delivered again.
+    inbox?.retire(ours.map((a) => a.id))
+    if (carried.length > 0 && next !== null) {
+      const args = this.#runArgs.get(token) ?? { runner: this.#runner, budget: this.#budget }
+      this.#priors.set(name, [...(this.#priors.get(name) ?? []), answer])
+      this.#jobs.set(name, { ...job, asks })
+      this.#release(name, token)
+      this.#start(name, carriedPrompt(this.#ws.session, carried), args.budget, next, args.runner)
+      return answer
+    }
+    const said =
+      unanswered.length > 0 ? { ...answer, text: answer.text + unansweredText(unanswered) } : answer
+    const folded = fold(this.#priors.get(name) ?? [], said, asks)
+    this.#priors.delete(name)
     // Freed with the answer: a caller that reads a finished status can
     // give the child its next task at once.
     this.#release(name, token)
-    this.#answers.set(name, answer)
+    this.#answers.set(name, folded)
     this.#uncollected.add(name)
     this.#recorded.add(token)
     this.#jobs.set(name, {
       ...job,
-      status: answer.status,
-      ref: answer.ref,
+      status: folded.status,
+      ref: folded.ref,
       finished: this.#now(),
-      changed: answer.changed,
-      uncommitted: answer.uncommitted,
+      changed: folded.changed,
+      uncommitted: folded.uncommitted,
+      asks,
     })
     this.#notify()
+    return folded
   }
+}
+
+// ---------------------------------------------------------------------------
+// Follow-ups: asks to a delegate, and the answers a job carries
+// ---------------------------------------------------------------------------
+
+/** A run's id within its helper. */
+function runId(token: number): string {
+  return `r${token}`
+}
+
+/** A fresh id for an ask sent to run `run`; also its note's id. */
+function askId(run: string): string {
+  return `ask:${run}:${Math.random().toString(16).slice(2, 10).padEnd(8, '0')}`
+}
+
+/**
+ * Settle every ask run `run` was to answer, now it has returned: one
+ * sent to it is `read` when its note was delivered, else `carried` into
+ * `next`. With no next run (null: none will start), those and the asks
+ * `run` was itself carrying are left `unanswered`. Returns the asks, the
+ * ones newly carried, and the ones newly unanswered.
+ */
+function markAsks(
+  asks: readonly Ask[],
+  seen: ReadonlyMap<string, NoteState>,
+  run: string,
+  next: string | null,
+): [Ask[], Ask[], Ask[]] {
+  const marked: Ask[] = []
+  const carried: Ask[] = []
+  const unanswered: Ask[] = []
+  for (let ask of asks) {
+    if (ask.state === 'sent' && ask.run === run) {
+      const state = seen.get(ask.id)
+      if (state === 'delivered' || state === 'settled') ask = { ...ask, state: 'read' }
+      else if (next !== null) {
+        ask = { ...ask, state: 'carried', run: next }
+        carried.push(ask)
+      } else {
+        ask = { ...ask, state: 'unanswered' }
+        unanswered.push(ask)
+      }
+    } else if (ask.state === 'carried' && ask.run === run && next === null) {
+      ask = { ...ask, state: 'unanswered' }
+      unanswered.push(ask)
+    }
+    marked.push(ask)
+  }
+  return [marked, carried, unanswered]
+}
+
+/** Every ask run `run` was to answer, left unanswered: the run was
+ *  cancelled. Returns the asks and the ones newly left. */
+function leaveUnanswered(asks: readonly Ask[], run: string): [Ask[], Ask[]] {
+  const left: Ask[] = []
+  const marked = asks.map((ask) => {
+    if (ask.run !== run || (ask.state !== 'sent' && ask.state !== 'carried')) return ask
+    const now: Ask = { ...ask, state: 'unanswered' }
+    left.push(now)
+    return now
+  })
+  return [marked, left]
+}
+
+/** The asks as an answer's provenance lists them. */
+function askRecord(asks: readonly Ask[]): { task: string; state: AskState }[] {
+  return asks.map((a) => ({ task: a.task, state: a.state }))
+}
+
+/** Artifacts of several answers, in order, each pair once. */
+function artifactsOf(answers: readonly Answer[]): (readonly [string, string])[] {
+  const seen = new Set<string>()
+  const out: (readonly [string, string])[] = []
+  for (const answer of answers) {
+    for (const pair of answer.artifacts) {
+      const key = JSON.stringify(pair)
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(pair)
+    }
+  }
+  return out
+}
+
+/** The line between an earlier answer and what came after it. */
+const ASKED_AGAIN = '[and then, asked again before that answer was read:]'
+
+/** An earlier answer's text, said to be a failure when it was one. */
+function earlierText(earlier: Answer): string[] {
+  const parts: string[] = []
+  if (earlier.status !== 'answered') parts.push(`[an earlier run, which ended ${earlier.status}:]`)
+  parts.push(earlier.text.trimEnd())
+  return parts
+}
+
+/**
+ * `answer`, carrying every earlier answer of the job the caller hasn't
+ * heard, oldest first. The text, the artifacts and the earlier statuses
+ * come from every one; everything else (status, ref, changed paths,
+ * which the merge base already measures across every run) from the
+ * latest.
+ */
+function fold(priors: readonly Answer[], answer: Answer, asks: readonly Ask[]): Answer {
+  const provenance: Record<string, unknown> = { ...answer.provenance }
+  if (asks.length > 0) provenance.asks = askRecord(asks)
+  if (priors.length === 0) return { ...answer, provenance }
+  const parts = priors.flatMap((earlier) => [...earlierText(earlier), ASKED_AGAIN])
+  parts.push(answer.text)
+  provenance.earlier = priors.map((p) => ({ status: p.status, ref: p.ref }))
+  return {
+    ...answer,
+    text: parts.join('\n\n'),
+    artifacts: artifactsOf([...priors, answer]),
+    provenance,
+  }
+}
+
+/** What a cancelled job keeps of the answers it hadn't delivered: their
+ *  text, then what the cancel left unanswered. */
+function keptOnCancel(priors: readonly Answer[], asks: readonly Ask[], unanswered: Ask[]): Answer {
+  const latest = priors[priors.length - 1] as Answer
+  const parts: string[] = []
+  priors.forEach((earlier, n) => {
+    if (n > 0) parts.push(ASKED_AGAIN)
+    parts.push(...earlierText(earlier))
+  })
+  parts.push(
+    `[then cancelled, before it answered what it was asked next]${unansweredText(unanswered)}`,
+  )
+  return {
+    ...latest,
+    text: parts.join('\n\n'),
+    artifacts: artifactsOf(priors),
+    provenance: {
+      ...latest.provenance,
+      asks: askRecord(asks),
+      earlier: priors.map((p) => ({ status: p.status, ref: p.ref })),
+    },
+  }
+}
+
+/** What a run started by asks the last run never read is given: the
+ *  requests, numbered when there are several, framed as the caller's. */
+function carriedPrompt(parent: string, asks: readonly Ask[]): string {
+  if (asks.length === 1) {
+    return `[a request from session ${parent}, which delegated this task to you; it arrived after your last answer]\n${(asks[0] as Ask).task}`
+  }
+  const numbered = asks.map((a, n) => `${n + 1}. ${a.task}`).join('\n\n')
+  return `[${asks.length} requests from session ${parent}, which delegated this task to you; they arrived after your last answer]\n\n${numbered}`
+}
+
+/** The asks left unanswered, as a caller reads them. */
+function unansweredText(asks: readonly Ask[]): string {
+  if (asks.length === 0) return ''
+  const listed = asks.map((a, n) => `${n + 1}. ${a.task}`).join('\n')
+  return `\n\nThese follow-ups you sent it were left unanswered; ask again if they still matter:\n${listed}`
 }
 
 // ---------------------------------------------------------------------------
@@ -1303,6 +1734,13 @@ export function renderJob(job: Job): string {
   return `delegated to ${job.name}${where}: ${firstLine(job.task)}\nthe answer arrives on a later turn; \`sessions list\` shows progress and \`sessions result ${job.name}\` collects it.`
 }
 
+/** What a caller reads once an ask has gone to a delegate it already
+ *  has: the same either way, since which run answers is the helper's
+ *  business, not the caller's. */
+export function renderSent(job: Job, task: string): string {
+  return `sent to ${job.name}: ${firstLine(task)}\na delegate still working reads it at its next tool result; otherwise it starts the next run. Either way its answer covers it, and \`sessions result ${job.name}\` collects that once it lands.`
+}
+
 /** Every job, one per line. */
 export function renderJobs(jobs: readonly Job[]): string {
   if (jobs.length === 0) {
@@ -1311,9 +1749,14 @@ export function renderJobs(jobs: readonly Job[]): string {
   const lines = [`${jobs.length} job(s):`]
   for (const job of jobs) {
     let line = `  ${job.name}  ${job.status}  ${firstLine(job.task)}`
+    if (job.asks.length > 0) line += ` [+${job.asks.length} follow-up(s)]`
     if (job.status === 'running') line += '  (no answer yet)'
     else if (job.status === 'expired') line += '  (branch swept; sessions ask to run it again)'
-    else {
+    else if (job.status === 'cancelled') {
+      line += job.answerKept
+        ? `  (earlier answer kept; sessions result ${job.name})`
+        : '  (answer discarded)'
+    } else {
       const paths = job.changed.seed.length + job.changed.elsewhere.length
       line += `  (${paths} path(s); sessions result ${job.name})`
       if (job.uncommitted) line += ' [left work uncommitted]'
@@ -1456,7 +1899,8 @@ async function act(
         ...(opts.runner !== undefined && { runner: opts.runner }),
         ...(opts.signal !== undefined && { signal: opts.signal }),
       })
-      return ok('task' in out ? renderJob(out) : renderAnswer(out))
+      if (!('task' in out)) return ok(renderAnswer(out))
+      return ok(resume !== '' ? renderSent(out, task) : renderJob(out))
     }
     if (action === 'list') return ok(renderJobs(sessions.list()))
     if (action === 'result' || action === 'cancel' || action === 'keep') {
@@ -1475,8 +1919,16 @@ async function act(
         if (job.status !== 'cancelled') {
           return ok(`${job.name} had already finished (${job.status}); nothing to stop.`)
         }
+        if (job.answerKept) {
+          // It kept an answer you hadn't read: collected here, so it
+          // reaches you once, in this result.
+          return ok(
+            `${job.name} cancelled. It had answered before, and you had not read that yet:\n\n${renderAnswer(sessions.result(job.name))}`,
+          )
+        }
+        const unanswered = job.asks.filter((a) => a.state === 'unanswered')
         return ok(
-          `${job.name} cancelled: its answer will be discarded, and its run stopped. Its branch is left as it is (ws-git diff ${job.name}).`,
+          `${job.name} cancelled: its answer will be discarded, and its run stopped. Its branch is left as it is (ws-git diff ${job.name}).${unansweredText(unanswered)}`,
         )
       }
       const job = sessions.keep(name)

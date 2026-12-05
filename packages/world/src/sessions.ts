@@ -1488,8 +1488,9 @@ function askId(run: string): string {
 /**
  * Settle every ask run `run` was to answer, now it has returned: one
  * sent to it is `read` when its note was delivered, else `carried` into
- * `next`. With no next run (null: none will start), those and the asks
- * `run` was itself carrying are left `unanswered`. Returns the asks, the
+ * `next`. With no next run (null: none will start), those are left
+ * `unanswered`. Asks carried into `run` were in its prompt, so its
+ * answer covers them, and they stay as they are. Returns the asks, the
  * ones newly carried, and the ones newly unanswered.
  */
 function markAsks(
@@ -1512,9 +1513,6 @@ function markAsks(
         ask = { ...ask, state: 'unanswered' }
         unanswered.push(ask)
       }
-    } else if (ask.state === 'carried' && ask.run === run && next === null) {
-      ask = { ...ask, state: 'unanswered' }
-      unanswered.push(ask)
     }
     marked.push(ask)
   }

@@ -321,9 +321,14 @@ export class Inbox {
   }
 
   #mint(text: string, opts: NoteOptions): Note {
-    this.#minted += 1
+    let id = opts.id
+    // a minted id skips any a caller named
+    while (id === undefined || (opts.id === undefined && this.#find(id) !== null)) {
+      this.#minted += 1
+      id = `n${this.#minted}`
+    }
     return {
-      id: opts.id ?? `n${this.#minted}`,
+      id,
       text,
       kind: opts.kind ?? 'principal',
       label: opts.label ?? '',

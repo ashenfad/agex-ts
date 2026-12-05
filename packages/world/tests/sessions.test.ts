@@ -1008,7 +1008,12 @@ describe('asking a delegate still working', () => {
       /still working, so this ask goes into its current run, and budget would shape a new run/,
     )
     expect(sessions.list()[0]?.asks).toEqual([])
-    const sent = (await sessions.ask('two', { resume: 'editor', inherit: 'fresh' })) as Job
+    // 'fresh' is every resume, and a runner is only for a run the ask starts
+    const sent = (await sessions.ask('two', {
+      resume: 'editor',
+      inherit: 'fresh',
+      runner: new Held(),
+    })) as Job
     expect(sent.asks.map((a) => a.task)).toEqual(['two'])
     runner.answer()
     await sessions.close()

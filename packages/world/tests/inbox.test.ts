@@ -284,6 +284,21 @@ describe('named notes and their states', () => {
     expect(inbox.put('twice', { id: 'x' }).text).toBe('twice')
   })
 
+  it('notes ending later forget the done ones past doneTtl', () => {
+    let now = 0
+    const inbox = new Inbox({ doneTtl: 100, now: () => now })
+    const old = inbox.put('old')
+    inbox.drain()
+    inbox.settle()
+    now = 150
+    inbox.put('new')
+    inbox.drain()
+    inbox.settle()
+    // forgotten as the new one ended, with no lookup in between
+    now = 0
+    expect(inbox.state(old.id)).toBeNull()
+  })
+
   it('deliverNow refuses an id already here', () => {
     const inbox = new Inbox()
     inbox.put('a', { id: 'x' })

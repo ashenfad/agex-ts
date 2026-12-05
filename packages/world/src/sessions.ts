@@ -1046,8 +1046,10 @@ export class Sessions {
       )
     }
     if (job.status !== 'running') return null
-    // `inherit: 'fresh'` is what every resume is, so only 'full' shapes
-    const shaping = (['paths', 'inherit', 'forkFrom', 'budget', 'runner'] as const).filter(
+    // `inherit: 'fresh'` is what every resume is, so only 'full' shapes.
+    // A runner says how a run this ask starts would run, and the tool
+    // passes its embedder's on every call: the run in flight keeps its own.
+    const shaping = (['paths', 'inherit', 'forkFrom', 'budget'] as const).filter(
       (key) =>
         opts[key] !== undefined &&
         opts[key] !== null &&

@@ -650,8 +650,9 @@ await ws.merge(answer.branch) // or checkout(answer.branch, {paths}), or leave i
   answers of every run the caller hasn't heard, oldest first, folded
   into one. A resume of an answer that landed but wasn't collected goes
   on the same way, so that answer isn't lost. Options that would shape
-  a new run (`paths`, `budget`, a `runner`...) are refused while one is
-  working.
+  a new run (`paths`, `budget`, `forkFrom`, `inherit: 'full'`) are
+  refused while one is working; a `runner` is used only by a run the
+  ask starts.
 - **Everything a delegate wrote is its answer.** One that never used
   ws-git answers at its branch head; one that committed and then wrote
   more has the remainder committed for it, unless a merge of its own is

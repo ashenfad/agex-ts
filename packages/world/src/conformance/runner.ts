@@ -59,6 +59,10 @@ export interface OpenOptions {
    *  session's `sessions` tool asks through, and whose answers its
    *  turns deliver. */
   readonly sessions?: Sessions
+  /** For a delegate: the inbox its helper keeps for it, which the
+   *  session reads from, so what the parent asks mid-run reaches it.
+   *  Left out, the session makes its own. */
+  readonly inbox?: Inbox
 }
 
 export interface Harness {

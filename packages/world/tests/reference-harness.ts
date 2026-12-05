@@ -49,7 +49,7 @@ export interface Message {
 const HARNESS = 'reference'
 
 export class ReferenceSession implements HarnessSession {
-  readonly inbox = new Inbox()
+  readonly inbox: Inbox
   readonly #ws: Workspace
   readonly #clock: Clock
   readonly #tools: Map<string, Tool>
@@ -60,6 +60,7 @@ export class ReferenceSession implements HarnessSession {
   #runId: string | null = null
 
   constructor(ws: Workspace, clock: Clock, opts: OpenOptions = {}) {
+    this.inbox = opts.inbox ?? new Inbox()
     const { sessions, budget } = opts
     this.#ws = ws
     this.#clock = clock

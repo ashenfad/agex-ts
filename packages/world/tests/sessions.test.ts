@@ -17,6 +17,7 @@ import {
   type AnswerStatus,
   BranchExpiredError,
   Inbox,
+  type Job,
   JobRunningError,
   type RunOptions,
   SEPARATOR,
@@ -126,6 +127,33 @@ class Held implements SessionRunner {
   /** Let the oldest held run go. */
   release(): void {
     this.#release.shift()?.()
+  }
+}
+
+/** A runner held until the test answers for it, given the run's inbox:
+ *  answering `read` delivers the queued notes first, as a tool result
+ *  would, and the reply names them. */
+class Steered implements SessionRunner {
+  readonly runs: { task: string; inbox: Inbox }[] = []
+  readonly #go: ((read: boolean) => void)[] = []
+
+  async run(_session: string, task: string, { inbox, signal }: RunOptions) {
+    this.runs.push({ task, inbox })
+    const read = await new Promise<boolean>((resolve, reject) => {
+      this.#go.push(resolve)
+      signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true })
+    })
+    let said = `did ${task}`
+    if (read) {
+      for (const note of inbox.drain()) said += ` + ${note.text}`
+      inbox.settle()
+    }
+    return said
+  }
+
+  /** Let the oldest held run answer. */
+  answer(read = false): void {
+    this.#go.shift()?.(read)
   }
 }
 
@@ -797,7 +825,7 @@ describe('resume', () => {
     await sessions.close()
   })
 
-  it('is refused while the run it continues is in flight, a cancelled one too', async () => {
+  it('is refused while a cancelled run it continues is still stopping', async () => {
     let runs = 0
     const runner: SessionRunner & { go?: () => void } = {
       run() {
@@ -810,10 +838,9 @@ describe('resume', () => {
     }
     const sessions = new Sessions(parent, runner)
     await sessions.ask('one', { name: 'editor' })
-    await expect(sessions.ask('two', { resume: 'editor' })).rejects.toThrow(/still finishing/)
     sessions.cancel('editor')
     // the runner ignores its signal: the branch is held until it returns
-    await expect(sessions.ask('two', { resume: 'editor' })).rejects.toThrow(/still finishing/)
+    await expect(sessions.ask('two', { resume: 'editor' })).rejects.toThrow(/still stopping/)
     await until(() => runner.go !== undefined)
     runner.go?.()
     await until(() => sessions.outstanding().length === 0)
@@ -833,6 +860,178 @@ describe('resume', () => {
     expect(sessions.list()[0]?.kept).toBe(true)
     expect(sessions.base(first.branch as string)).toBe(base)
     await sessions.close()
+  })
+})
+
+describe('asking a delegate still working', () => {
+  const ASKED_AGAIN = '[and then, asked again before that answer was read:]'
+
+  it('goes into its run as a note from the parent, and the answer covers it', async () => {
+    const runner = new Steered()
+    const sessions = new Sessions(parent, runner)
+    const tool = sessionsTool(sessions)
+    await sessions.ask('one', { name: 'editor' })
+    await until(() => runner.runs.length === 1)
+    const sent = await tool.call({ action: 'resume', name: 'editor', task: 'two' })
+    expect(sent.text).toMatch(/^sent to analyst\.editor: two\na delegate still working reads it/)
+    const job = sessions.list()[0] as Job
+    expect(job.asks.map((a) => [a.task, a.state])).toEqual([['two', 'sent']])
+    expect(job.task).toBe('one')
+    const [note] = sessions.inbox('editor').pending()
+    expect(note?.text).toBe('two')
+    expect(note?.kind).toBe('principal')
+    expect(note?.label).toBe('session analyst, which delegated this task to you')
+    expect(runner.runs[0]?.inbox).toBe(sessions.inbox('editor'))
+    expect((await tool.call({ action: 'list' })).text).toContain('one [+1 follow-up(s)]')
+    runner.answer(true)
+    await sessions.wait()
+    const answer = sessions.result('editor')
+    expect(answer.text).toBe('did one + two')
+    expect(answer.provenance.asks).toEqual([{ task: 'two', state: 'read' }])
+    expect(sessions.list()[0]?.asks[0]?.state).toBe('read')
+    expect(runner.runs).toHaveLength(1)
+    await sessions.close()
+  })
+
+  it('asks the run never read start the next run together, and wait sees it through', async () => {
+    const runner = new Steered()
+    const sessions = new Sessions(parent, runner)
+    await sessions.ask('one', { name: 'editor' })
+    await until(() => runner.runs.length === 1)
+    await sessions.ask('two', { resume: 'editor' })
+    const waiting = sessions.ask('three', { resume: 'editor', wait: true })
+    runner.answer(false)
+    await until(() => runner.runs.length === 2)
+    expect(runner.runs[1]?.task).toBe(
+      '[2 requests from session analyst, which delegated this task to you; they arrived after your last answer]\n\n1. two\n\n2. three',
+    )
+    expect(runner.runs[1]?.inbox).toBe(runner.runs[0]?.inbox)
+    expect(sessions.list()[0]?.status).toBe('running')
+    expect(sessions.inbox('editor').pending()).toEqual([])
+    runner.answer(false)
+    const answer = (await waiting) as Answer
+    expect(answer.text).toBe(`did one\n\n${ASKED_AGAIN}\n\ndid ${runner.runs[1]?.task}`)
+    expect(answer.provenance.asks).toEqual([
+      { task: 'two', state: 'carried' },
+      { task: 'three', state: 'carried' },
+    ])
+    expect((answer.provenance.earlier as unknown[]).length).toBe(1)
+    expect(sessions.list()[0]?.status).toBe('answered')
+    await sessions.close()
+  })
+
+  it('a resume of an answer not yet heard goes on with the job, folding that answer in', async () => {
+    const runner = new Scripted({}, 'done')
+    const sessions = new Sessions(parent, runner)
+    await sessions.ask('one', { name: 'editor' })
+    await until(() => sessions.list()[0]?.status === 'answered')
+    const answer = (await sessions.ask('two', { resume: 'editor', wait: true })) as Answer
+    expect(answer.text).toBe(`done\n\n${ASKED_AGAIN}\n\ndone`)
+    expect(runner.seen.map((s) => s.task)).toEqual(['one', 'two'])
+    const job = sessions.list()[0] as Job
+    expect(job.task).toBe('one')
+    expect(job.asks.map((a) => [a.task, a.state])).toEqual([['two', 'carried']])
+    await sessions.close()
+  })
+
+  it('a cancel leaves its asks unanswered and takes their notes back', async () => {
+    const runner = new Steered()
+    const sessions = new Sessions(parent, runner)
+    const tool = sessionsTool(sessions)
+    await sessions.ask('one', { name: 'editor' })
+    await until(() => runner.runs.length === 1)
+    await sessions.ask('two', { resume: 'editor' })
+    const id = sessions.list()[0]?.asks[0]?.id as string
+    const out = await tool.call({ action: 'cancel', name: 'editor' })
+    expect(out.text).toMatch(/^analyst\.editor cancelled: its answer will be discarded/)
+    expect(out.text).toContain('were left unanswered; ask again if they still matter:\n1. two')
+    const job = sessions.list()[0] as Job
+    expect(job.answerKept).toBe(false)
+    expect(job.asks[0]?.state).toBe('unanswered')
+    expect(sessions.inbox('editor').state(id)).toBe('withdrawn')
+    expect((await tool.call({ action: 'list' })).text).toContain('(answer discarded)')
+    await sessions.close()
+  })
+
+  it('a cancel keeps an earlier answer not yet heard, and hands it over', async () => {
+    const runner = new Steered()
+    const heard: string[] = []
+    const sessions = new Sessions(parent, runner, {
+      onAnswer: (_name, answer) => {
+        heard.push(answer.text)
+      },
+    })
+    const tool = sessionsTool(sessions)
+    await sessions.ask('one', { name: 'editor' })
+    await until(() => runner.runs.length === 1)
+    await sessions.ask('two', { resume: 'editor' })
+    runner.answer(false)
+    await until(() => runner.runs.length === 2)
+    expect((await tool.call({ action: 'list' })).text).toContain('running')
+    sessions.cancel('editor')
+    const job = sessions.list()[0] as Job
+    expect(job.answerKept).toBe(true)
+    expect(job.asks[0]?.state).toBe('unanswered')
+    await settle()
+    const kept =
+      'did one\n\n[then cancelled, before it answered what it was asked next]\n\nThese follow-ups you sent it were left unanswered; ask again if they still matter:\n1. two'
+    expect(heard).toEqual([kept])
+    expect((await tool.call({ action: 'list' })).text).toContain(
+      '(earlier answer kept; sessions result analyst.editor)',
+    )
+    expect(sessions.result('editor').text).toBe(kept)
+    await sessions.close()
+  })
+
+  it('the cancel result hands a kept answer over', async () => {
+    const runner = new Steered()
+    const sessions = new Sessions(parent, runner)
+    const tool = sessionsTool(sessions)
+    await sessions.ask('one', { name: 'editor' })
+    await until(() => runner.runs.length === 1)
+    await sessions.ask('two', { resume: 'editor' })
+    runner.answer(false)
+    await until(() => runner.runs.length === 2)
+    const out = await tool.call({ action: 'cancel', name: 'editor' })
+    expect(out.text).toMatch(
+      /^analyst\.editor cancelled\. It had answered before, and you had not read that yet:\n\ndid one\n\n\[then cancelled/,
+    )
+    expect(sessions.take()).toEqual([])
+    await sessions.close()
+  })
+
+  it('refuses what would shape a new run, since the ask goes into the current one', async () => {
+    const runner = new Steered()
+    const sessions = new Sessions(parent, runner)
+    await sessions.ask('one', { name: 'editor' })
+    await expect(sessions.ask('two', { resume: 'editor', budget: 3 })).rejects.toThrow(
+      /still working, so this ask goes into its current run, and budget would shape a new run/,
+    )
+    expect(sessions.list()[0]?.asks).toEqual([])
+    const sent = (await sessions.ask('two', { resume: 'editor', inherit: 'fresh' })) as Job
+    expect(sent.asks.map((a) => a.task)).toEqual(['two'])
+    runner.answer()
+    await sessions.close()
+  })
+
+  it('a helper closing starts no next run, and names the asks left unanswered', async () => {
+    const runner = new Steered()
+    const heard: string[] = []
+    const sessions = new Sessions(parent, runner, {
+      onAnswer: (_name, answer) => {
+        heard.push(answer.text)
+      },
+    })
+    await sessions.ask('one', { name: 'editor' })
+    await until(() => runner.runs.length === 1)
+    await sessions.ask('two', { resume: 'editor' })
+    const closing = sessions.close()
+    runner.answer(false)
+    await closing
+    expect(runner.runs).toHaveLength(1)
+    expect(heard).toEqual([
+      'did one\n\nThese follow-ups you sent it were left unanswered; ask again if they still matter:\n1. two',
+    ])
   })
 })
 

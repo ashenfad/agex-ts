@@ -14,7 +14,7 @@
  * at the end every one still held is released.
  */
 
-import { SEPARATOR, type SessionRunner, Sessions, untilSettled } from '../sessions'
+import { type RunOptions, SEPARATOR, type SessionRunner, Sessions, untilSettled } from '../sessions'
 import type { Store } from '../store'
 import type { TurnEvent } from '../turns'
 import type { Workspace } from '../workspace'
@@ -97,7 +97,7 @@ export class CorpusDelegates implements Delegation, SessionRunner {
     return gate
   }
 
-  async run(session: string, task: string): Promise<string> {
+  async run(session: string, task: string, { inbox }: RunOptions): Promise<string> {
     const name = short(session)
     await this.#gate(name).wait(PATIENCE)
     const script = this.#scenario.delegates[name] ?? { steps: [], wakes: 3 }
@@ -107,7 +107,7 @@ export class CorpusDelegates implements Delegation, SessionRunner {
     let opened: HarnessSession | null = null
     clock.onEvent((step) => this.fire(step, opened as HarnessSession, helper))
     clock.load(script.steps)
-    opened = await this.#harness.open(child, clock, { sessions: helper })
+    opened = await this.#harness.open(child, clock, { sessions: helper, inbox })
     const live = opened
     let settled: Awaited<ReturnType<typeof untilSettled>>
     let uncommitted: boolean

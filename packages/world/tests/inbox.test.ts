@@ -227,6 +227,44 @@ describe('delivery on a turn', () => {
   })
 })
 
+describe('listening', () => {
+  it('a listener hears deliveries after onDelivered, until it lets go', async () => {
+    const ws = await open()
+    const heard: string[] = []
+    const inbox = new Inbox({ onDelivered: (notes) => heard.push(`own ${notes[0]?.text}`) })
+    const stop = inbox.listen(async (notes) => {
+      await new Promise((r) => setTimeout(r, 1))
+      heard.push(`listener ${notes[0]?.text}`)
+    })
+    const turn = await ws.turn('r', { inbox })
+    inbox.put('a')
+    await turn.deliver('ok')
+    stop()
+    inbox.put('b')
+    await turn.deliver('ok')
+    expect(heard).toEqual(['own a', 'listener a', 'own b'])
+    await turn.end('completed')
+    await ws.close()
+  })
+
+  it('a listener that throws costs the delivery and the others nothing', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const inbox = new Inbox()
+    const heard: number[] = []
+    inbox.listen(() => {
+      throw new Error('down')
+    })
+    const same = (notes: readonly Note[]) => heard.push(notes.length)
+    const first = inbox.listen(same)
+    inbox.listen(same)
+    first()
+    await inbox.announce([inbox.put('a')])
+    expect(heard).toEqual([1])
+    await inbox.announce([])
+    expect(heard).toEqual([1])
+  })
+})
+
 describe('named notes and their states', () => {
   it('a put of an id already here returns that note, in whatever state', () => {
     const inbox = new Inbox()

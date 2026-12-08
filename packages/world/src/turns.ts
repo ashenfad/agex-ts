@@ -47,7 +47,16 @@ export class TurnInProgressError extends WorldError {
 
 /** Adds notes at each delivery: given the inbox, returns notes it made
  *  delivered there (`inbox.deliverNow`). */
-export type Source = (inbox: Inbox) => Note[]
+export type Source = (inbox: Inbox) => Note[] | Promise<Note[]>
+
+/** How a delivery renders its notes. */
+export interface DeliverOptions {
+  /** Whether the model takes images (the default): the text names the
+   *  images the notes carry, and says they were left out without. The
+   *  harness hands the model the images themselves
+   *  (`noteImages(notes)`). */
+  readonly vision?: boolean
+}
 
 export interface TurnOptions {
   /** Continue the run `runId`, which the conversation must hold. */
@@ -136,22 +145,23 @@ export class Turn {
    * (`inbox.render(notes)`), and `inbox.restore(notes)` if they can't
    * be sent; otherwise use {@link deliverApart} or {@link deliver}.
    */
-  collect(): Note[] {
+  async collect(): Promise<Note[]> {
     const inbox = this.inbox
     if (inbox === null) return []
-    const notes = inbox.drain()
+    const notes = await inbox.drain()
     // Notes from sources that threw go back together, in source order.
     const stray: Note[] = []
     for (const source of this.sources) {
-      const before = new Set(inbox.delivered().map((n) => n.id))
+      const before = new Set((await inbox.delivered({ attempt: inbox.attempt })).map((n) => n.id))
       try {
-        notes.push(...source(inbox))
+        notes.push(...(await source(inbox)))
       } catch (e) {
         warn('a delivery source threw; its notes wait for the next tool result', e)
-        stray.push(...inbox.delivered().filter((n) => !before.has(n.id)))
+        const now = await inbox.delivered({ attempt: inbox.attempt })
+        stray.push(...now.filter((n) => !before.has(n.id)))
       }
     }
-    if (stray.length > 0) inbox.restore(stray)
+    if (stray.length > 0) await inbox.restore(stray)
     return notes
   }
 
@@ -163,8 +173,11 @@ export class Turn {
    * `inbox.requeue()`. Notes that can't be rendered (a frame that
    * throws) go back to the queue, and the result goes on as it was.
    */
-  async deliver(result: string): Promise<{ text: string; notes: Note[] }> {
-    const [rendered, notes] = this.#render(true)
+  async deliver(
+    result: string,
+    opts: DeliverOptions = {},
+  ): Promise<{ text: string; notes: Note[] }> {
+    const [rendered, notes] = await this.#render(true, opts.vision ?? true)
     if (rendered === null) return { text: result, notes: [] }
     await this.inbox?.announce(notes)
     return { text: result + rendered, notes }
@@ -180,8 +193,8 @@ export class Turn {
    * injection. Otherwise as `deliver`: the notes are delivered, not
    * settled, and notes that can't be rendered go back to the queue.
    */
-  async deliverApart(): Promise<{ text: string; notes: Note[] }> {
-    const [rendered, notes] = this.#render(false)
+  async deliverApart(opts: DeliverOptions = {}): Promise<{ text: string; notes: Note[] }> {
+    const [rendered, notes] = await this.#render(false, opts.vision ?? true)
     if (rendered === null) return { text: '', notes: [] }
     await this.inbox?.announce(notes)
     return { text: rendered, notes }
@@ -193,21 +206,21 @@ export class Turn {
    * sends this as its first message. The notes are delivered as
    * `deliver` delivers them. Null when nothing is waiting.
    */
-  async opening(): Promise<string | null> {
-    const [rendered, notes] = this.#render(true)
+  async opening(opts: DeliverOptions = {}): Promise<string | null> {
+    const [rendered, notes] = await this.#render(true, opts.vision ?? true)
     if (rendered === null) return null
     await this.inbox?.announce(notes)
     return rendered
   }
 
-  #render(marked: boolean): [string | null, Note[]] {
-    const notes = this.collect()
+  async #render(marked: boolean, vision: boolean): Promise<[string | null, Note[]]> {
+    const notes = await this.collect()
     if (notes.length === 0 || this.inbox === null) return [null, []]
     try {
-      return [this.inbox.render(notes, { marked }), notes]
+      return [this.inbox.render(notes, { marked, vision }), notes]
     } catch (e) {
       warn(`${notes.length} note(s) could not be rendered; they wait for the next delivery`, e)
-      this.inbox.restore(notes)
+      await this.inbox.restore(notes)
       return [null, []]
     }
   }
@@ -263,11 +276,15 @@ export class Turn {
             // No stored run holds what the model saw, so the notes it
             // was given haven't reached the conversation: they wait for
             // the next delivery rather than being lost.
-            this.inbox?.requeue()
+            await this.inbox
+              ?.requeue()
+              .catch((r) => warn('requeueing what the turn delivered failed', r))
             throw e
           }
         }
-        this.inbox?.settle()
+        // A settle that fails leaves the notes delivered under an attempt
+        // nobody renews any more: they lapse and are delivered again.
+        await this.inbox?.settle().catch((e) => warn('settling what the turn delivered failed', e))
         const runId = this.#runId
         const info: CommitInfo = {
           tool: 'turn',

@@ -88,7 +88,7 @@ const chat = agent.session(ws)
 
 const out = await chat.say('make a flashcard app') // Outcome: status, text, head, events
 for await (const event of chat.stream('add a timer')) render(event) // TurnEvents as they happen
-chat.inbox.put('also add a shuffle button') // reaches the model after the next tool result
+await chat.inbox.put('also add a shuffle button') // reaches the model after the next tool result
 chat.cancel('stopped by the user') // the turn ends cancelled, its work kept
 ```
 
@@ -132,9 +132,10 @@ chat.cancel('stopped by the user') // the turn ends cancelled, its work kept
   reply, tool calls, failures and the files it changed. agex builds
   its system prompt per request, so a trace says it wasn't kept.
 - **The agent holds nothing:** a change of model or primer is a new
-  `Agent` for the next turn, over the same workspace; pass the old
-  session's inbox on (`agent.session(ws, { inbox: chat.inbox })`) so
-  notes still waiting reach it.
+  `Agent` for the next turn, over the same workspace. A session's inbox
+  is the workspace's shared one (`ws.inbox()`) unless you pass one, so
+  notes still waiting reach the next agent, and a note put from another
+  tab (`store.inbox(session).put(...)`) reaches this one.
 - **`say` and `stream`** take `{ onEvent }` too; `chat.last` is the
   latest outcome, and `chat.running` whether a turn runs.
 

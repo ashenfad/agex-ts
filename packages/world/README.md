@@ -351,19 +351,19 @@ await turn.end('completed', { body: runMessages })
   `cancelled`, any other error `failed`).
 
 **The inbox** carries words to an agent that is already working.
-Anyone may `inbox.put(text)` at any moment; a turn opened with the
-inbox delivers what is queued as the next tool result lands, each note
-behind a frame that says who is speaking. A loop that builds its own
-messages sends them in a user message after the round's tool results,
-the slot a model reads as someone speaking:
+Anyone may `await inbox.put(text)` at any moment; a turn opened with
+the inbox delivers what is queued as the next tool result lands, each
+note behind a frame that says who is speaking. A loop that builds its
+own messages sends them in a user message after the round's tool
+results, the slot a model reads as someone speaking:
 
 ```ts
-const inbox = new Inbox()
+const inbox = ws.inbox() // the session's, shared by every tab on the store
 const turn = await ws.turn(runId, { harness: 'my-loop', inbox })
 // … as each tool result lands:
-const { text, notes } = await turn.deliverApart()
-// … send `text` in a user message after the round's results,
-// and the end settles what was delivered
+const { text, notes } = await turn.deliverApart({ vision: true })
+// … send `text` in a user message after the round's results, with
+// noteImages(notes) beside it, and the end settles what was delivered
 ```
 
 `turn.deliver(result)` appends the notes to the result instead, behind
@@ -388,7 +388,34 @@ a visible mark, for a loop that can't add a message.
   called (for an inbox someone else made, such as the one a delegate's
   helper keeps).
 - **Named notes:** `put(text, {id})` returns the note already held
-  under `id`, in whatever state, rather than queueing it twice.
+  under `id`, in whatever state, rather than queueing it twice; the same
+  id with different text, kind, label, job or images is refused, unless
+  `{ifAbsent: true}`, which keeps whichever came first. Unnamed notes
+  get random ids.
+- **Events:** an `event` note is from a system the session is connected
+  to (`label` names it), framed as data that may be wrong or hostile.
+- **Images:** `put(text, {images: [{png, label}]})`. The rendered text
+  names them under the note (or says they were left out, with
+  `vision: false`), and the harness hands the model the bytes
+  (`noteImages(notes)`).
+- **Waiting:** `inbox.wait(timeout?)` resolves with what is pending once
+  something is, without delivering it.
+- **Shared and durable:** `store.inbox(session)` is the session's inbox
+  in the store's KV, beside the sessions and outside every one: every
+  tab and worker on the store sees the same notes, a checkout unsends
+  nothing, a fork starts with an empty one, and deleting the session
+  deletes it. Each call is a new object on the same notes;
+  `ws.inbox()` keeps one per workspace and closes it with the workspace
+  (a frozen workspace has none). `new Inbox()` is one in memory, and
+  `{store}` takes an `InboxStore` of your own.
+- **Attempts and leases:** what a turn delivers belongs to its attempt;
+  `inbox.begin()` starts another, putting back what the last one
+  delivered, and `inbox.claim()` takes what is pending into an attempt
+  of its own, for a host racing a tool result. A shared inbox renews
+  the deliveries it holds every 30 s; one nobody renewed for five
+  minutes, or whose tab Web Locks say is gone (`webLocks()`), is
+  pending again, so a note a closed tab held is delivered rather than
+  lost. A turn stuck for an hour (`maxHold`) lapses the same way.
 
 The conversation lives in the branch (`__conversation__/`): an index
 (the harness, the session, the runs in order, the session it was forked

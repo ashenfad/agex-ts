@@ -145,8 +145,8 @@ class Steered implements SessionRunner {
     })
     let said = `did ${task}`
     if (read) {
-      for (const note of inbox.drain()) said += ` + ${note.text}`
-      inbox.settle()
+      for (const note of await inbox.drain()) said += ` + ${note.text}`
+      await inbox.settle()
     }
     return said
   }
@@ -877,7 +877,7 @@ describe('asking a delegate still working', () => {
     const job = sessions.list()[0] as Job
     expect(job.asks.map((a) => [a.task, a.state])).toEqual([['two', 'sent']])
     expect(job.task).toBe('one')
-    const [note] = sessions.inbox('editor').pending()
+    const [note] = await sessions.inbox('editor').pending()
     expect(note?.text).toBe('two')
     expect(note?.kind).toBe('principal')
     expect(note?.label).toBe('session analyst, which delegated this task to you')
@@ -907,7 +907,7 @@ describe('asking a delegate still working', () => {
     )
     expect(runner.runs[1]?.inbox).toBe(runner.runs[0]?.inbox)
     expect(sessions.list()[0]?.status).toBe('running')
-    expect(sessions.inbox('editor').pending()).toEqual([])
+    expect(await sessions.inbox('editor').pending()).toEqual([])
     runner.answer(false)
     const answer = (await waiting) as Answer
     expect(answer.text).toBe(`did one\n\n${ASKED_AGAIN}\n\ndid ${runner.runs[1]?.task}`)
@@ -948,7 +948,7 @@ describe('asking a delegate still working', () => {
     const job = sessions.list()[0] as Job
     expect(job.answerKept).toBe(false)
     expect(job.asks[0]?.state).toBe('unanswered')
-    expect(sessions.inbox('editor').state(id)).toBe('withdrawn')
+    expect(await sessions.inbox('editor').state(id)).toBe('withdrawn')
     expect((await tool.call({ action: 'list' })).text).toContain('(answer discarded)')
     await sessions.close()
   })
@@ -1199,10 +1199,10 @@ describe('collecting answers', () => {
     const sessions = new Sessions(parent, new Scripted({ '/workspace/n.md': 'n\n' }, 'found it'))
     const answer = await sessions.ask('go', { name: 'scout', wait: true })
     const inbox = new Inbox()
-    expect(answerNotes(sessions, inbox)).toEqual([])
+    expect(await answerNotes(sessions, inbox)).toEqual([])
     await sessions.ask('again', { resume: 'scout' })
     await sessions.wait()
-    const notes = answerNotes(sessions, inbox)
+    const notes = await answerNotes(sessions, inbox)
     expect(notes).toHaveLength(1)
     expect(notes[0]).toMatchObject({
       kind: 'mechanism',
@@ -1211,8 +1211,8 @@ describe('collecting answers', () => {
     })
     expect(notes[0]?.text).toBe(renderAnswer(notes[0]?.answer as Answer))
     expect(notes[0]?.text.startsWith('found it\n\n-- analyst.scout answered at')).toBe(true)
-    expect(inbox.delivered()).toEqual(notes)
-    expect(answerNotes(sessions, inbox)).toEqual([])
+    expect(await inbox.delivered()).toEqual(notes)
+    expect(await answerNotes(sessions, inbox)).toEqual([])
     expect(answer.branch).toBe('analyst.scout')
     await sessions.close()
   })
@@ -1279,10 +1279,10 @@ describe('untilSettled', () => {
       async (prompt) => {
         prompts.push(prompt)
         if (prompt !== null) {
-          inbox.put('also date it')
+          await inbox.put('also date it')
           return 'drafted'
         }
-        inbox.drain()
+        await inbox.drain()
         return 'drafted, and dated'
       },
       null,

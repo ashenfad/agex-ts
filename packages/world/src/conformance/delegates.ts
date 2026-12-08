@@ -138,7 +138,7 @@ export class CorpusDelegates implements Delegation, SessionRunner {
   /** An outside event, for a session whose helper is `helper`. */
   async fire(step: EventStep, session: HarnessSession, helper: Sessions): Promise<void> {
     if (step.what === 'cancel') session.cancel()
-    else if (step.what === 'queue_note') session.inbox.put(step.text)
+    else if (step.what === 'queue_note') await session.inbox.put(step.text)
     else if (step.what === 'delegate_answers') await this.answer(helper, step.text)
     else throw new Error(`unknown event ${String(step.what)}`)
   }

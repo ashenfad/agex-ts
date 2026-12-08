@@ -56,6 +56,7 @@ import {
 } from './errors'
 import { type KeyReader, WorldFS, writeWithParents } from './fs'
 import { Patterns, whyIgnored } from './ignore'
+import type { Inbox } from './inbox'
 import { DEFAULT_MAX_OBSERVATION, Kernel } from './kernel/kernel'
 import type { Image, SerializedError } from './kernel/messages'
 import {
@@ -378,6 +379,7 @@ export class Workspace {
   #shellCall: symbol | null = null
   /** The turn open on this workspace, if any. */
   #turn: Turn | null = null
+  #inbox: Inbox | null = null
   readonly #secrets: Secrets
   /** The profile with its fixed secrets as they were at open. */
   readonly #profile: Profile
@@ -657,6 +659,30 @@ export class Workspace {
   }
 
   // ---------- turns ----------
+
+  /**
+   * This session's shared inbox (`store.inbox(session)`): one object
+   * per workspace, opened on first use, so every caller here delivers
+   * under the same attempt. Its `frame` and `onDelivered` are fields to
+   * set on it. Closing the workspace closes it: what it delivered and
+   * nobody settled lapses for another tab to recover.
+   *
+   * @throws ReadOnlyError on a frozen workspace, which is no live
+   *   session (one at a store tag reads a commit under a name not its
+   *   own), or a closed one.
+   */
+  inbox(): Inbox {
+    this.#checkOpen()
+    if (this.#inbox === null) {
+      if (this.#frozenAt !== null) {
+        throw new ReadOnlyError(
+          `this workspace is a frozen view of commit ${this.#frozenAt}, not a live session, so it has no inbox: open the session itself, or name it with store.inbox(session)`,
+        )
+      }
+      this.#inbox = this.store.inbox(this.session)
+    }
+    return this.#inbox
+  }
 
   /** The turn open on this workspace, if any. */
   get currentTurn(): Turn | null {
@@ -1276,6 +1302,7 @@ export class Workspace {
     await this.#queue.run(async () => {
       this.#kernel?.close()
       this.#wt?.discard()
+      this.#inbox?.close()
       this.#closed = true
     })
     // Attachments go with the session.

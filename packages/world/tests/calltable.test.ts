@@ -275,6 +275,7 @@ describe('stopping calls', () => {
         landing: false,
         detached: false,
         noted: false,
+        heard: false,
         scope: null,
         run: null,
         quiet: false,
@@ -494,6 +495,11 @@ describe('a shared table', () => {
     expect(await b.tell()).toBe(1)
     const done = await b.start('terminal', 'next')
     await done.finish('done')
+    // told, its note still queued: it stays until the note is read
+    expect((await b.get(live.id)).noted).toBe(true)
+    await inbox.drain()
+    await inbox.settle()
+    await b.reconcile()
     await expect(b.get(live.id)).rejects.toThrow(UnknownCallError)
   })
 
@@ -709,6 +715,38 @@ describe('turn scopes', () => {
     expect(await inbox.pending()).toEqual([])
     expect(await table.reconcile()).toBe(false)
     expect(await inbox.pending()).toEqual([])
+  })
+
+  it('keeps a told call while its note is queued, so an unsay still takes it back', async () => {
+    const inbox = new Inbox()
+    const table = new CallTable({ inbox, keep: 0 })
+    const live = await table.start('terminal', 'slow', { scope: 'turn-a', run: 'r1' })
+    await live.finish('done', { output: 'slow done', detached: true })
+    expect(await table.tell()).toBe(1)
+    // later calls finish, and trim: the row stays while its note is queued
+    await (await table.start('terminal', 'echo')).finish('done')
+    expect(await table.reconcile()).toBe(false)
+    expect(await table.get(live.id)).toMatchObject({ noted: true, heard: false })
+    await table.cancel({ runs: ['r1'], quiet: true })
+    expect(await inbox.pending()).toEqual([])
+    // unsaid, its note taken back: the next trim lets it go
+    await (await table.start('terminal', 'echo')).finish('done')
+    await expect(table.get(live.id)).rejects.toThrow(UnknownCallError)
+  })
+
+  it('lets a told call go once its note was read in a turn that ended', async () => {
+    const inbox = new Inbox()
+    const table = new CallTable({ inbox, keep: 0 })
+    const live = await table.start('terminal', 'slow')
+    await live.finish('done', { detached: true })
+    await table.tell()
+    await inbox.drain()
+    // delivered, not settled: an attempt thrown away would queue it again
+    expect(await table.reconcile()).toBe(false)
+    expect((await table.get(live.id)).heard).toBe(false)
+    await inbox.settle()
+    expect(await table.reconcile()).toBe(false)
+    await expect(table.get(live.id)).rejects.toThrow(UnknownCallError)
   })
 
   it('takes back a note that goes in as its call is unsaid', async () => {

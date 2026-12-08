@@ -291,6 +291,83 @@ describe.each(STORES)('the %s store', (_name, open) => {
     expect((await inbox.pending()).map((n) => n.text)).toEqual(['waiting'])
   })
 
+  it('requeues a note behind one still pending from before it', async () => {
+    const inbox = (await open())()
+    await inbox.put('said first')
+    await inbox.drain()
+    await inbox.put('said second')
+    const [attempt] = await inbox.claim()
+    await inbox.put('said third')
+    expect(await inbox.requeue()).toBe(1)
+    expect(await inbox.requeue({ attempt })).toBe(1)
+    expect((await inbox.pending()).map((n) => n.text)).toEqual([
+      'said first',
+      'said second',
+      'said third',
+    ])
+  })
+
+  it('claims just the notes named', async () => {
+    const inbox = (await open())()
+    const a = await inbox.put('a')
+    await inbox.put('b')
+    const [attempt, claimed] = await inbox.claim([a.id])
+    expect(claimed.map((n) => n.id)).toEqual([a.id])
+    expect((await inbox.pending()).map((n) => n.text)).toEqual(['b'])
+    expect((await inbox.delivered({ attempt })).map((n) => n.text)).toEqual(['a'])
+    await inbox.begin(attempt)
+    await inbox.settle()
+    expect(await inbox.delivered()).toEqual([])
+    expect((await inbox.pending()).map((n) => n.text)).toEqual(['b'])
+  })
+
+  it('claims the named notes still pending, in queue order', async () => {
+    const inbox = (await open())()
+    const [a, b, c] = [await inbox.put('a'), await inbox.put('b'), await inbox.put('c')]
+    const [, claimed] = await inbox.claim([c.id, a.id, 'never-here'])
+    expect(claimed.map((n) => n.id)).toEqual([a.id, c.id])
+    expect((await inbox.pending()).map((n) => n.id)).toEqual([b.id])
+  })
+
+  it('claims nothing of a note another took first, and leaves the rest', async () => {
+    const make = await open()
+    const [host, other] = [make(), make()]
+    const a = await host.put('a')
+    await other.drain()
+    const b = await host.put('b')
+    const [attempt, claimed] = await host.claim([a.id])
+    expect(claimed).toEqual([])
+    expect((await host.pending()).map((n) => n.id)).toEqual([b.id])
+    expect(await host.delivered({ attempt })).toEqual([])
+    const withdrawn = await host.put('c')
+    expect(await host.withdraw(withdrawn.id)).toBe(true)
+    expect((await host.claim([withdrawn.id]))[1]).toEqual([])
+  })
+
+  it('requeues a note claimed out of order behind the earlier one', async () => {
+    const inbox = (await open())()
+    await inbox.put('said first')
+    const second = await inbox.put('said second')
+    const [attempt] = await inbox.claim([second.id])
+    await inbox.put('said third')
+    expect(await inbox.requeue({ attempt })).toBe(1)
+    expect((await inbox.pending()).map((n) => n.text)).toEqual([
+      'said first',
+      'said second',
+      'said third',
+    ])
+  })
+
+  it('claims nothing for no ids, and wants a collection of ids', async () => {
+    const inbox = (await open())()
+    const note = await inbox.put('a')
+    const [attempt, claimed] = await inbox.claim([])
+    expect(claimed).toEqual([])
+    expect(await inbox.delivered({ attempt })).toEqual([])
+    await expect(inbox.claim(note.id)).rejects.toThrow(/collection of note ids/)
+    expect((await inbox.pending()).map((n) => n.id)).toEqual([note.id])
+  })
+
   it('makes deliverNow part of the attempt', async () => {
     const inbox = (await open())()
     await inbox.deliverNow('found', { kind: 'mechanism', call: 't3.tab' })
@@ -354,6 +431,24 @@ describe.each(STORES)('the %s store', (_name, open) => {
       await a.put(`n${round}`)
       const [drained, [, claimed]] = await Promise.all([a.drain(), b.claim()])
       expect(drained.length + claimed.length).toBe(1)
+    }
+  })
+
+  it('never lets a delivery and a claim by id both take a note', async () => {
+    const make = await open()
+    const [a, b] = [make(), make()]
+    for (let round = 0; round < 5; round++) {
+      const wanted = await a.put(`wanted ${round}`)
+      const behind = await a.put(`behind ${round}`)
+      const [drained, [, claimed]] = await Promise.all([a.drain(), b.claim([wanted.id])])
+      expect(claimed.map((n) => n.id)).not.toContain(behind.id)
+      const left = (await a.pending()).map((n) => n.id)
+      expect(
+        [...drained, ...claimed]
+          .map((n) => n.id)
+          .concat(left)
+          .sort(),
+      ).toEqual([wanted.id, behind.id].sort())
     }
   })
 
@@ -531,7 +626,7 @@ describe('leases', () => {
     return { kv, clock, make }
   }
 
-  it('puts an abandoned delivery back at the front', async () => {
+  it('puts an abandoned delivery back where it stood', async () => {
     const { clock, make } = await tabs()
     const [a, b] = [make(), make()]
     await a.put('held')

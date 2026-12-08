@@ -514,7 +514,7 @@ function checkId(id: string): string {
  * renews them every `beatEvery` milliseconds while it lives. A delivery
  * whose attempt nobody renewed for `orphanAfter`, or whose owner the
  * liveness says is gone, is abandoned, and {@link recover} puts it back
- * at the front of the queue; on a shared store {@link drain},
+ * where it stood in the queue; on a shared store {@link drain},
  * {@link claim} and {@link pending} do that themselves. The note is then
  * delivered again rather than lost. Renewal stops for an attempt with no
  * progress for `maxHold` (a drain, even an empty one, or a note
@@ -788,15 +788,22 @@ export class Inbox {
    *  one unless named), and return them. An empty inbox returns `[]`
    *  and writes nothing. */
   async drain(opts: AttemptOptions = {}): Promise<Note[]> {
-    const to = opts.attempt ?? this.#attempt
+    return this.#take(opts.attempt ?? this.#attempt, null)
+  }
+
+  /** Move the pending notes `ids` (every pending one for null) to
+   *  delivered under `to`; those it moved, in queue order. */
+  async #take(to: string, ids: ReadonlySet<string> | null): Promise<Note[]> {
     const owner = await this.#ownerToWrite()
     const lost = this.store.shared ? await this.#lostOwners(await this.store.rows()) : null
     const taken = await this.#change(async (rows, read) => {
-      if (this.store.shared) toFront(rows, this.#abandonedNow(rows, lost))
+      if (this.store.shared) putBack(rows, this.#abandonedNow(rows, lost))
       // The bodies are read inside the change: once the rows are written,
       // another caller may settle these notes and forget their bodies.
       // A pending row whose body can't be read stays pending.
-      const pending = rows.filter((row) => row.state === 'pending')
+      const pending = rows.filter(
+        (row) => row.state === 'pending' && (ids === null || ids.has(row.id)),
+      )
       const bodies = await read(pending.map((row) => row.id))
       const now = this.#now()
       const out: Note[] = []
@@ -821,15 +828,27 @@ export class Inbox {
    * and each note goes to exactly one of them. The host makes the
    * attempt current with {@link begin} when its turn starts, or hands
    * the notes back with `requeue({ attempt })`.
+   *
+   * `ids` takes only those notes, for a host that already knows which
+   * it will deliver (one note a turn, say): the ones still pending, in
+   * queue order, with every other note left pending where it stands. An
+   * id missing from the notes returned was not pending: another worker
+   * claimed, drained or withdrew it first, or the inbox never held it.
+   * An empty `ids` takes nothing.
    */
-  async claim(): Promise<[string, Note[]]> {
+  async claim(ids?: Iterable<string>): Promise<[string, Note[]]> {
+    if (typeof ids === 'string') {
+      throw new TypeError('claim takes a collection of note ids, not one id')
+    }
     const attempt = mint('a')
-    return [attempt, await this.drain({ attempt })]
+    const wanted = ids === undefined ? null : new Set(Array.from(ids, checkId))
+    if (wanted !== null && wanted.size === 0) return [attempt, []]
+    return [attempt, await this.#take(attempt, wanted)]
   }
 
   /**
    * Start a new attempt; its id. What the current attempt delivered and
-   * nothing settled goes back to the front of the queue first: an
+   * nothing settled goes back in the queue first: an
    * attempt replaced before its turn ended was thrown away, and so were
    * the messages carrying its notes. `attempt` adopts one from
    * {@link claim}, which this object then holds.
@@ -918,15 +937,16 @@ export class Inbox {
   }
 
   /** Put what an attempt delivered and nothing settled (the current
-   *  one's unless named) back at the front of the queue, ahead of what
-   *  was queued since, for an attempt thrown away after delivery; how
-   *  many moved. */
+   *  one's unless named) back in the queue, for an attempt thrown away
+   *  after delivery; how many moved. Each goes back where it stood:
+   *  ahead of what was queued since, because it was said first, and
+   *  behind any note still pending from before it. */
   async requeue(opts: AttemptOptions = {}): Promise<number> {
     const of = opts.attempt ?? this.#attempt
     try {
       return await this.#change((rows) => {
         const ids = rows.filter((r) => r.state === 'delivered' && r.attempt === of).map((r) => r.id)
-        toFront(rows, ids)
+        putBack(rows, ids)
         return { result: ids.length }
       })
     } finally {
@@ -935,15 +955,15 @@ export class Inbox {
     }
   }
 
-  /** Put every abandoned delivery back at the front of the queue; how
-   *  many notes moved. On a shared store drain, claim and pending do
+  /** Put every abandoned delivery back where it stood in the queue, as
+   *  a requeue does; how many notes moved. On a shared store drain, claim and pending do
    *  this as they go; in memory, where nothing renews a lease, only a
    *  call to this does. */
   async recover(): Promise<number> {
     const lost = await this.#lostOwners(await this.store.rows())
     return this.#change((rows) => {
       const ids = this.#abandonedNow(rows, lost)
-      toFront(rows, ids)
+      putBack(rows, ids)
       return { result: ids.length }
     })
   }
@@ -1099,6 +1119,19 @@ export class Inbox {
       } catch (e) {
         warn('inbox onDelivered threw', e)
       }
+    }
+  }
+}
+
+/** Make the delivered notes `ids` pending again where they stand. Rows
+ *  keep queue order, and a drain changes a row's state without moving
+ *  it, so a note put back lands behind whatever was pending before it
+ *  and ahead of whatever was queued since. */
+function putBack(rows: InboxRow[], ids: Iterable<string>): void {
+  const wanted = new Set(ids)
+  for (const row of rows) {
+    if (wanted.has(row.id) && row.state === 'delivered') {
+      Object.assign(row, { state: 'pending', attempt: null, owner: null })
     }
   }
 }

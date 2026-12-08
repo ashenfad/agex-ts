@@ -180,8 +180,8 @@ export class Wake {
    *
    * `['', []]` when nothing is left, when `inbox` is null, and for
    * `idle` and `spent`, which start nothing. Notes that cannot be
-   * rendered (a frame that throws) go back to the front of the queue and
-   * the error goes on.
+   * rendered (a frame that throws) go back in the queue, where they
+   * stood, and the error goes on.
    *
    * The text names the images the notes carry, which the embedder sends
    * with the message (`note.images`); `vision: false` is for a model

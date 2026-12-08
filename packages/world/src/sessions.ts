@@ -88,7 +88,7 @@ import type { HostCall } from './profile'
 import { repr } from './repr'
 import type { Store } from './store'
 import { SESSIONS_DESCRIPTION } from './tools/descriptions'
-import type { Tool, ToolOutput } from './tools/tools'
+import type { Tool, ToolOutput, WaitStop } from './tools/tools'
 import { Wake } from './wake'
 import type { Inherit, Workspace } from './workspace'
 
@@ -2363,7 +2363,7 @@ export interface ActionOptions {
    * its run. It is handed the call's `signal`, which then no longer ends
    * the wait by itself: the stop is the one to watch it.
    */
-  readonly until?: (signal: AbortSignal | undefined) => () => string | null | Promise<string | null>
+  readonly until?: WaitStop
   /** Tell the caller to end its turn rather than wait for an answer that
    *  comes as a note, for a harness that starts a turn for one
    *  ({@link WAKE_HINT}). */
@@ -2502,8 +2502,17 @@ export function sessionsTool(sessions: Sessions, opts: ActionOptions = {}): Tool
       required: ['action'],
     },
     async call(args, call = {}): Promise<ToolOutput> {
+      // a toolset's call options win over the tool's own: they are the
+      // loop's as it runs now
       const signal = call.signal ?? opts.signal
-      const given = signal !== undefined ? { ...opts, signal } : opts
+      const until = call.until ?? opts.until
+      const wakes = call.wakes ?? opts.wakes
+      const given: ActionOptions = {
+        ...opts,
+        ...(signal !== undefined && { signal }),
+        ...(until !== undefined && { until }),
+        ...(wakes !== undefined && { wakes }),
+      }
       return { ...(await act(sessions, args as unknown as SessionsArgs, given)), images: [] }
     },
   }

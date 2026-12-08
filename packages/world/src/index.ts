@@ -180,6 +180,7 @@ export {
   type ToolOutput,
   Toolset,
   WAIT_LIMIT,
+  type WaitStop,
   stoppedLine,
   toMcpResult,
   worldTools,

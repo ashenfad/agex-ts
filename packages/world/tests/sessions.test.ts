@@ -29,6 +29,7 @@ import {
   SessionsError,
   type SessionsOptions,
   Store,
+  type Tool,
   Toolset,
   WAKE_HINT,
   type Workspace,
@@ -2131,6 +2132,34 @@ describe('a wait that ends early', () => {
       /\[stopped waiting for it after \d+\.\d s: the run was cancelled\. /,
     )
     runner.release()
+    runner.release()
+    await idle(sessions)
+    await sessions.close()
+  })
+
+  it('ends early too for an embedder’s tool that wraps the sessions tool', async () => {
+    const runner = new Held()
+    const sessions = helper(runner)
+    const base = sessionsTool(sessions)
+    const own: Tool = {
+      ...base,
+      description: 'my sessions',
+      call: (args, call) => base.call(args, call),
+    }
+    const set = new Toolset(parent, {
+      inbox: sessions.inbox,
+      detach: 50,
+      wakes: true,
+      extra: [own],
+    })
+    const tool = set.tools.find((t) => t.name === 'sessions')
+    expect(tool?.description).toBe('my sessions')
+    const out = tool?.call({ action: 'ask', task: 'slow', wait: true })
+    await until(() => runner.started.length === 1)
+    await sessions.inbox.put('a question for you')
+    const text = (await out)?.text ?? ''
+    expect(text).toMatch(/\[stopped waiting for it after \d+\.\d s, as a note for you came in\. /)
+    expect(text.endsWith(`${WAKE_HINT}]`)).toBe(true)
     runner.release()
     await idle(sessions)
     await sessions.close()

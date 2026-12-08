@@ -11,6 +11,7 @@ import {
   commandFactory,
   toMcpResult,
   toolInstructions,
+  withCall,
   worldTools,
 } from '../src/index'
 import { newKV } from './backends'
@@ -66,6 +67,35 @@ describe('ws.terminal', () => {
       cwd: null,
     })
     expect(await tools(ws)).toEqual(['init', 'terminal'])
+    await ws.close()
+  })
+
+  it('a call run inside another (a command or host method) leaves the outer one where it stood', async () => {
+    const ws = await open({
+      commands: {
+        inner: commandFactory(({ ws: w }) => async (ctx) => {
+          const r = await w.terminal('pwd && cd /')
+          ctx.stdout.write(`inner ${r.stdout.trim()}\n`)
+        }),
+      },
+      hostObjects: {
+        nested: {
+          inner: withCall(async (call) => (await call?.ws.terminal('pwd'))?.stdout.trim()),
+        },
+      },
+    })
+    await ws.files.write('app/keep.txt', '')
+    expect((await ws.terminal('inner && pwd && echo x > out.txt', { cwd: 'app' })).stdout).toBe(
+      'inner /workspace\n/workspace/app\n',
+    )
+    expect(await ws.files.exists('app/out.txt')).toBe(true)
+    const out = await ws.runCode(
+      "const seen = await nested.inner()\nawait fs.write('result.txt', 'r')\nreturn [seen, await fs.getcwd()]",
+      { cwd: 'app' },
+    )
+    expect(out.value).toBe('["/workspace","/workspace/app"]')
+    expect(await ws.files.exists('app/result.txt')).toBe(true)
+    expect(ws.files.fs.getcwd()).toBe('/workspace')
     await ws.close()
   })
 

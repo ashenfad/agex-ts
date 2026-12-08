@@ -422,6 +422,9 @@ export class Workspace {
   /** The call a host method made through its `HostCall` is part of,
    *  set while that method's workspace call starts. */
   #reentry: symbol | null = null
+  /** The `terminal` and `runCode` calls running here: more than one
+   *  while a host method runs one inside another's (`call.ws`). */
+  #running = 0
   #closed = false
 
   private constructor(
@@ -672,6 +675,7 @@ export class Workspace {
 
   async #runCode(code: string, cwd: string | undefined): Promise<CodeResult> {
     this.#checkOpen()
+    const outer = this.#outerCwd()
     const refused = await this.#enterCwd(cwd)
     if (refused !== null) {
       return {
@@ -690,6 +694,7 @@ export class Workspace {
     }
     let ended: string
     let out: Awaited<ReturnType<Kernel['run']>>
+    this.#running += 1
     try {
       const active = this.#queue.active
       const call: HostCall = { ws: this.#asPartOf(() => active) }
@@ -706,7 +711,8 @@ export class Workspace {
         settings: this.#settings.profile.code ?? {},
       })
     } finally {
-      ended = await this.#leaveCwd()
+      this.#running -= 1
+      ended = await this.#leaveCwd(outer)
     }
     const { ui, ...rest } = out
     const { artifacts, notes } =
@@ -730,11 +736,29 @@ export class Workspace {
     return null
   }
 
+  /** Where the call running now stands, for one starting inside it
+   *  (a host method's `call.ws`) to move back to; null with none
+   *  running. */
+  #outerCwd(): string | null {
+    return this.#running === 0 ? null : this.#top.getcwd()
+  }
+
   /** After a call: where it ended, with the filesystem moved back to
-   *  where the next call starts (the root, or `/` without one). */
-  async #leaveCwd(): Promise<string> {
+   *  where the call it ran inside stands (`outer`), or else to where
+   *  the next call starts (the root, or `/` without one). */
+  async #leaveCwd(outer: string | null): Promise<string> {
     const ended = this.#top.getcwd()
-    await this.#homeCwd()
+    if (outer === null) {
+      await this.#homeCwd()
+      return ended
+    }
+    try {
+      await this.#top.chdir(outer)
+    } catch (e) {
+      // the inner call removed where the outer one stood
+      if (!(e instanceof FsError)) throw e
+      await this.#homeCwd()
+    }
     return ended
   }
 
@@ -939,6 +963,7 @@ export class Workspace {
 
   async #terminal(command: string, cwd: string | undefined): Promise<TerminalResult> {
     this.#checkOpen()
+    const outer = this.#outerCwd()
     const refused = await this.#enterCwd(cwd)
     if (refused !== null) {
       return { stdout: '', exitCode: 1, stderr: refused, truncated: false, commit: null, cwd: null }
@@ -949,6 +974,7 @@ export class Workspace {
     let stdout = ''
     let stderr = ''
     let exitCode = 0
+    this.#running += 1
     try {
       stdout = await execute(command, this.#top, {
         commands: this.#commands,
@@ -971,10 +997,11 @@ export class Workspace {
         throw e
       }
     } finally {
+      this.#running -= 1
       this.#shell = null
       this.#shellCall = null
     }
-    const ended = await this.#leaveCwd()
+    const ended = await this.#leaveCwd(outer)
     const limit = this.#settings.profile.code?.maxObservation ?? DEFAULT_MAX_OBSERVATION
     const cut = stdout.length > limit || stderr.length > limit
     const commit = this.#wt === null ? null : await this.autoCommit({ tool: 'terminal' })

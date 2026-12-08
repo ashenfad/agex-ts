@@ -1,5 +1,17 @@
 # @agex-ts/world
 
+## 0.6.0
+
+### Minor Changes
+
+- 4a796b7: **Breaking: nothing keeps a working directory between calls.** Every `terminal` and `runCode` call starts at the root or in its `cwd` (`ws.terminal(script, {cwd})`, `ws.runCode(code, {cwd})`, and a `cwd` argument on the agent's `terminal` and `run_ts`); a `cd` lasts for that call, `result.cwd` says where it ended, and the tool result says so when a call ends elsewhere. A reopen, a fork and a checkout start at the root, and commits no longer hold a cwd: the `__cwd__` key older commits hold is ignored, and `WorldFS` loses `persistCwd`.
+- de3d27c: **A row for every long call:** `new Toolset(ws, opts)` records each `terminal` and `run_ts` call, and each call of an `extra` tool with a `summary(args)`, in the attached call table, so killing a row stops just that call (`ws.interrupt({ call })`, and an embedder tool's `signal`). The new `wsPs` command lets the model list the calls, read one's result and stop one (`ws-ps`, `ws-ps out ID`, `ws-ps kill ID`).
+- f0d9b02: **Forked calls detach:** with `calls: 'fork'` and `detach`, a `terminal` or `run_ts` call on a scratch session comes back as a stand-in once the person speaks, as a `detachable` tool's does; when it ends its change lands (or stays held) and the note says which. A forked call now holds the workspace's close until its row records how it ended.
+- 4b0fb67: **Detach for calls that hold no workspace:** with `detach` and an `inbox`, a call of a `detachable` tool comes back as a stand-in once a note from the person has waited the grace window, runs on (its row marked `detached` from then), and puts a note in the inbox when it ends, with its result and images. A `sessions` wait gives the turn back early on such a note, a stop or `waitLimit`; `wakes` tells the agent to end its turn rather than wait, and `unread`/`read` count a note delivered with one result as waiting until the model is sent it.
+- 71a3f00: **`calls: 'fork'` runs `terminal` and `run_ts` calls on a scratch session:** each call's change lands on the workspace as one commit under its own tool when it ends, so the workspace's queue is free while it runs. A change that no longer applies is held on the scratch session (the result says so, the row reads `held`), a kill drops it, and `ws.interrupt()` doesn't reach it; `ws-git` commands, frozen workspaces, autocommit off and attached trees run in place. `runForked`, `unforkable` and `namesWsGit` serve an embedder's own calls, and `calls.cancel({ scopes, stop: 'forked' })` closes a turn's scopes while stopping only its forked calls.
+- 706dba5: **`ws.land(base, theirs, {info, expectHead})` applies work run apart:** the change between two exact states lands on the session as one commit, moving files and cache and leaving its bookkeeping (the agent's git, a view's seed, the conversation, compaction's record, planes) as it is. A file or cache key the session changed differently refuses the whole change (`LandConflictError`), `expectHead` refuses a moved head by the commit's own compare-and-swap (`HeadMovedError`), and a narrowed view's rule holds. **`store.scratch(ref, name)`** opens a writable session whose head is exactly that commit, for the work to run in.
+- b9aa324: **A note's image keeps its format:** `NoteImage.format` (`png`, `jpeg`, `gif` or `webp`; `png` when a put leaves it out) is stored with the note, so a detached call's WebP or JPEG captures reach the model as what they are.
+
 ## 0.5.0
 
 ### Minor Changes

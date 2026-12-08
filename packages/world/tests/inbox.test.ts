@@ -124,6 +124,22 @@ describe('the queue', () => {
     expect([await inbox.pending(), await inbox.delivered()]).toEqual([[], []])
   })
 
+  it('takes notes back together, or none while one is delivered', async () => {
+    const inbox = new Inbox()
+    const a = await inbox.put('a')
+    const b = await inbox.put('b')
+    await inbox.drain()
+    const c = await inbox.put('c')
+    expect(await inbox.withdrawAll([b.id, c.id])).toBe(false)
+    expect(await inbox.state(c.id)).toBe('pending')
+    await inbox.settle()
+    const d = await inbox.put('d')
+    expect(await inbox.withdrawAll([a.id, c.id, d.id, 'n-nothing'])).toBe(true)
+    expect(await inbox.state(a.id)).toBe('settled')
+    expect([await inbox.state(c.id), await inbox.state(d.id)]).toEqual(['withdrawn', 'withdrawn'])
+    expect(await inbox.withdrawAll([])).toBe(true)
+  })
+
   it('stamps a note with when it was put', async () => {
     const inbox = new Inbox({ now: () => 1234 })
     const note = await inbox.put('a', { label: 'pat', kind: 'principal' })

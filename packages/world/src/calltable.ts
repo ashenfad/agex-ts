@@ -1391,9 +1391,14 @@ export class CallTable {
    *
    * A child is marked expired before its branch is deleted, in one
    * change, so no run starts on a branch about to go: a run starting
-   * meanwhile is found in flight and spares it. A delete that fails puts
-   * the records back and throws. A scratch session that fails to go is
-   * left for the next sweep.
+   * meanwhile is found in flight and spares it. Its answers' notes are
+   * then taken back together, unless a turn has begun reading one, which
+   * spares it too. A child whose run the agent has yet to be told of
+   * waits for the telling. A branch already gone counts as swept. A
+   * delete that fails puts back the records of the children still there
+   * (their notes stay taken back; their answers stay readable) and
+   * throws. A scratch session that fails to go is left for the next
+   * sweep.
    *
    * @throws Error for a table built without `store`.
    */
@@ -1433,6 +1438,7 @@ export class CallTable {
           child.pinned ||
           last === undefined ||
           runs.some((r) => r.state === 'running' || live.has(r.id)) ||
+          (this.#inbox !== null && runs.some(owed)) ||
           Math.max(child.touched, last.finished ?? 0) > cutoff ||
           runs.some((r) => states.get(noteId(r.id, r.owner)) === 'delivered')
         ) {
@@ -1464,29 +1470,70 @@ export class CallTable {
         return { result: undefined, removed: this.trim(rows) }
       })
     }
-    if (before.size > 0) {
-      const names = [...before.keys()].sort()
-      try {
-        await store.delete(names, grace)
-      } catch (e) {
-        await this.#records.change((rows) => {
-          for (const [name, old] of before) {
-            if (rows.children.get(name)?.expired === true) rows.children.set(name, old)
-          }
-          return { result: undefined }
-        })
-        throw e
-      }
-      const rows = await this.#records.rows()
-      const gone = names.flatMap((name) => childRuns(rows, name))
-      await this.#withdraw(gone)
-      await this.#records.change(() => ({
-        result: undefined,
-        removed: new Set(gone.map((r) => r.id)),
-      }))
-      swept.push(...names)
-    }
+    if (before.size > 0) swept.push(...(await this.#expire(store, before, grace)))
     return swept.sort()
+  }
+
+  /** Delete the branches of the children a sweep marked expired, given
+   *  their records from before; the names whose branches are gone. */
+  async #expire(
+    store: SessionSource,
+    before: ReadonlyMap<string, Child>,
+    grace: { minAge?: number },
+  ): Promise<string[]> {
+    const unexpire = (names: Iterable<string>) =>
+      this.#records.change((rows) => {
+        for (const name of names) {
+          const old = before.get(name)
+          if (old !== undefined && rows.children.get(name)?.expired === true) {
+            rows.children.set(name, old)
+          }
+        }
+        return { result: undefined }
+      })
+    const names = [...before.keys()].sort()
+    const rows = await this.#records.rows()
+    // A turn may have begun reading an answer since the sweep looked:
+    // each child's notes are taken back in one step, or it stays.
+    const doomed: string[] = []
+    const reading: string[] = []
+    try {
+      for (const name of names) {
+        const ids = childRuns(rows, name).map((r) => noteId(r.id, r.owner))
+        if (this.#inbox === null || (await this.#inbox.withdrawAll(ids))) doomed.push(name)
+        else reading.push(name)
+      }
+    } catch (e) {
+      await unexpire(names)
+      throw e
+    }
+    if (reading.length > 0) await unexpire(reading)
+    if (doomed.length === 0) return []
+    let failure: { error: unknown } | null = null
+    try {
+      const present: string[] = []
+      for (const name of doomed) if (await store.exists(name)) present.push(name)
+      if (present.length > 0) await store.delete(present, grace)
+    } catch (error) {
+      failure = { error }
+    }
+    // A branch that is gone is swept, however it went (deleted by hand,
+    // or by a delete that failed afterwards); one still there stays the
+    // child it was.
+    const gone: string[] = []
+    const left: string[] = []
+    for (const name of doomed) {
+      if (failure === null || !(await store.exists(name))) gone.push(name)
+      else left.push(name)
+    }
+    if (left.length > 0) await unexpire(left)
+    if (gone.length > 0) {
+      const after = await this.#records.rows()
+      const runs = new Set(gone.flatMap((name) => childRuns(after, name)).map((r) => r.id))
+      await this.#records.change(() => ({ result: undefined, removed: runs }))
+    }
+    if (failure !== null) throw failure.error
+    return gone
   }
 
   /** Every note's state in the table's inbox, by id. */

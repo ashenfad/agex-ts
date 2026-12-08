@@ -630,14 +630,14 @@ async function stashPop(v: Verb, word: string | null): Promise<Out> {
     ` The stash is kept as stash@{${index}}: drop it (ws-git stash drop) once you are done with it.`,
   )
   if (result !== undefined) return result
-  await v.ws.store.delete(name, { minAge: 0 })
+  await v.ws.store.delete(name)
   v.write(`Dropped stash@{${index}} (${name})\n`)
   return
 }
 
 async function stashDrop(v: Verb, word: string | null): Promise<Out> {
   const [index, name] = await stashPick(v, word)
-  await v.ws.store.delete(name, { minAge: 0 })
+  await v.ws.store.delete(name)
   v.write(`Dropped stash@{${index}} (${name})\n`)
   return
 }

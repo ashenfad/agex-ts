@@ -150,7 +150,7 @@ describe('a trace attached beside the files', () => {
     const other = await analyst(store)
     await store.tags.add(other, 'v1')
     await other.close()
-    await store.delete('analyst', { minAge: 0 })
+    await store.delete('analyst')
     const ws = await store.open('main')
     await ws.files.attach('v1', 'v', { trace: true })
     expect(await ws.files.readText('v/.trace/README.md')).toMatch(

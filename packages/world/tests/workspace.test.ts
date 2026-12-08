@@ -399,7 +399,7 @@ describe.each(BACKENDS)('on %s', (_, make) => {
       expect(await store.tags.add(ws, 'cafe')).toBe(commit)
       await store.tags.delete('cafe')
 
-      await store.delete('s', { minAge: 0 })
+      await store.delete('s')
       const view = await store.tags.at('release')
       expect(await view.files.readText('f')).toBe('kept')
       expect(await (await store.resolve(`s@${commit}`)).files.readText('f')).toBe('kept')
@@ -419,7 +419,7 @@ describe.each(BACKENDS)('on %s', (_, make) => {
       expect(await store.sessions()).toEqual(['b', 's'])
       expect(await store.exists('@internal')).toBe(false)
 
-      await store.delete(['s'], { minAge: 0 })
+      await store.delete(['s'])
       expect(await store.sessions()).toEqual(['b'])
       expect(await store.repo.tags.list()).toEqual([])
       await expect(store.delete('s')).rejects.toThrow(UnknownSessionError)
@@ -452,6 +452,25 @@ describe.each(BACKENDS)('on %s', (_, make) => {
       expect(await store.clean({ minAge: 10 })).toBe(0)
       clock += 60
       expect(await store.clean({ minAge: 10 })).toBeGreaterThan(0)
+    })
+
+    it('deletes names only, leaving their commits for clean', async () => {
+      let clock = 1_000_000
+      store = await Store.open(await make(), { now: () => clock })
+      const ws = await store.open('s')
+      const tmp = await ws.fork('tmp')
+      await tmp.files.write('g', 'x')
+      const head = tmp.head
+      await tmp.tags.add('t')
+      await store.tags.add(tmp, 'gone-too')
+      await tmp.close()
+      await store.delete('tmp')
+      await store.tags.delete('gone-too')
+      clock += 60
+      // still there, by its full hash, until a collection
+      expect(await (await store.resolve(`tmp@${head}`)).files.readText('g')).toBe('x')
+      expect(await store.clean({ minAge: 10 })).toBeGreaterThan(0)
+      await expect(store.resolve(`tmp@${head}`)).rejects.toThrow(UnknownSessionError)
     })
   })
 

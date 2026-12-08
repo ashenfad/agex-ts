@@ -163,7 +163,7 @@ async function replay(script: Script): Promise<Map<string, string>> {
       } else {
         await sessions.get(step.session)?.close()
         sessions.delete(step.session)
-        await store.delete(step.session, { minAge: 0 })
+        await store.delete(step.session)
       }
     }
   } finally {

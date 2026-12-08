@@ -831,8 +831,73 @@ describe('the sweep', () => {
 
     expect(await table.sweep({ idle: 3_600_000 })).toEqual([])
     expect(await store.sessions()).toContain('s.call-t1')
-    expect(await table.sweep({ idle: 0, minAge: 0 })).toEqual(['s.call-t1'])
+    expect(await table.sweep({ idle: 0 })).toEqual(['s.call-t1'])
     expect(await store.sessions()).not.toContain('s.call-t1')
+    expect((await table.get('t1')).fork).toBeNull()
+    table.close()
+  })
+  async function lostForks(names: string[]) {
+    const store = await Store.open(await newKV())
+    await (await store.open('s')).close()
+    for (const name of names) await (await store.fork('s', name)).close()
+    const table = store.calls('s', { liveness: null })
+    const now = Date.now()
+    await table.records.change((rows) => {
+      names.forEach((fork, i) => {
+        const id = `t${i + 1}`
+        rows.calls.set(id, {
+          ...NOT_A_RUN,
+          id,
+          tool: 'run_ts',
+          summary: 'print(1)',
+          state: 'lost',
+          started: now,
+          finished: now,
+          error: false,
+          commit: null,
+          fork,
+          owner: 'gone',
+          locked: false,
+          beat: now,
+          killRequested: false,
+          landing: false,
+          detached: false,
+          noted: false,
+          heard: false,
+          scope: null,
+          run: null,
+          quiet: false,
+        })
+      })
+      rows.next = names.length + 1
+      return { result: undefined }
+    })
+    return { store, table }
+  }
+
+  it("deletes calls' scratch sessions in one delete", async () => {
+    const forks = ['s.call-t1', 's.call-t2', 's.call-t3']
+    const { store, table } = await lostForks(forks)
+    const remove = vi.spyOn(store, 'delete')
+    expect(await table.sweep({ idle: 0 })).toEqual(forks)
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(await store.sessions()).toEqual(['s'])
+    table.close()
+  })
+
+  it('tries each scratch session alone after a delete fails, leaving the one that still fails', async () => {
+    const forks = ['s.call-t1', 's.call-t2', 's.call-t3']
+    const { store, table } = await lostForks(forks)
+    const remove = store.delete.bind(store)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(store, 'delete').mockImplementation(async (names) => {
+      const list = typeof names === 'string' ? [names] : [...names]
+      if (list.includes('s.call-t2')) throw new Error('refused')
+      await remove(list)
+    })
+    expect(await table.sweep({ idle: 0 })).toEqual(['s.call-t1', 's.call-t3'])
+    expect(await store.sessions()).toEqual(['s', 's.call-t2'])
+    expect((await table.get('t2')).fork).toBe('s.call-t2')
     expect((await table.get('t1')).fork).toBeNull()
     table.close()
   })

@@ -78,6 +78,31 @@ View an image file from the workspace — a rendered chart, a downloaded
 figure, a screenshot. Returns the image itself, so you can see what you
 produced. Supported: png, jpeg, gif, webp.`
 
+const DETACH_NOTE = `
+
+A call can come back "still running": when the person you work for
+speaks while it runs, it goes on in the background so you can answer
+them, and its result arrives later as a note. Don't assume how it turned
+out until then.`
+
+const DETACH_WAKE_NOTE = ` Don't sleep or poll for a call still running: go
+on with other work, or end your turn, and its note wakes you.`
+
+const WSPS_NOTE = ` In the terminal, \`ws-ps\` lists the calls, \`ws-ps out ID\`
+prints one's result, and \`ws-ps kill ID\` stops it (nothing a stopped
+call changed is applied).`
+
+/**
+ * What a tool's description adds when its calls can come back still
+ * running (`ToolOptions.detach`): that a call can, and, with `ws-ps`
+ * among the profile's commands, how to read and stop one; with `wakes`,
+ * to end the turn rather than wait for one. Said from the first request,
+ * so the description doesn't change when a call first detaches.
+ */
+export function detachNote(opts: { readonly wsps: boolean; readonly wakes?: boolean }): string {
+  return DETACH_NOTE + (opts.wakes === true ? DETACH_WAKE_NOTE : '') + (opts.wsps ? WSPS_NOTE : '')
+}
+
 /** The `sessions` tool's description: nontainer's, word for word. */
 export const SESSIONS_DESCRIPTION = `\
 Delegate work to a fork of this session — an agent with its own copy of

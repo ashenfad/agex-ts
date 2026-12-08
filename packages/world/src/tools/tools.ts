@@ -13,13 +13,35 @@
  * The long calls, `terminal` and `run_ts` and an embedder's tools that
  * say how to name a call ({@link Tool.summary}), are rows in the
  * workspace's call table: `ws-ps` lists them, and a kill stops one.
+ *
+ * **Detaching.** With `detach` (and an inbox), a call of an embedder's
+ * tool that holds no workspace ({@link Tool.detachable}) listens to the
+ * inbox while it runs. Once a note from the person the agent works for
+ * (a `principal` note) has waited a grace window ({@link DETACH_GRACE}),
+ * the call returns a stand-in that says it still runs, the loop delivers
+ * the note with it, and the agent can answer at once. The call goes on,
+ * and when it ends puts a `mechanism` note in the inbox saying how it
+ * ended, with its result and the PNG images it returned. With nobody
+ * speaking, every call returns its own result.
+ *
+ * A note delivered with one call's result counts as waiting until the
+ * model is sent it ({@link Toolset.unread}, {@link Toolset.read}): the
+ * other calls of the same round, run one after another, would otherwise
+ * keep the model from it until they all end.
+ *
+ * **Waiting for a delegate.** A `sessions` ask with `wait=true` gives
+ * the turn back before the answer when its turn is stopped, when a
+ * `principal` note has waited the grace window (with an inbox: a wait
+ * holds no workspace, so it needs no `detach`), or after
+ * {@link WAIT_LIMIT}. The result says what the ask did and why the wait
+ * ended; the delegate goes on, and its answer comes as a note.
  */
 
 import { FsError, describeFsError } from '@agex-ts/termish'
-import type { LiveCall } from '../calltable'
+import { type CallTable, type LiveCall, noteId, summarize } from '../calltable'
 import { EditError } from '../editing'
-import { ScopeClosedError } from '../errors'
-import { warn } from '../inbox'
+import { ScopeClosedError, UnknownCallError } from '../errors'
+import { CALLS_LABEL, type Inbox, type Note, type NoteImage, WAKE_HINT, warn } from '../inbox'
 import { type SessionRunner, type Sessions, sessionsTool } from '../sessions'
 import type { CallMark, Workspace } from '../workspace'
 import {
@@ -27,6 +49,7 @@ import {
   FILE_WRITE_DESCRIPTION,
   VIEW_IMAGE_DESCRIPTION,
   codeDescription,
+  detachNote,
   terminalDescription,
 } from './descriptions'
 import { renderCode, renderTerminal } from './render'
@@ -37,6 +60,9 @@ export interface ToolImage {
   readonly format: 'png' | 'jpeg' | 'gif' | 'webp'
   /** The workspace path it was read from, if it was. */
   readonly source?: string
+  /** How the result's text names it (`capture 2`), for a note that
+   *  carries it: a detached call's end note. */
+  readonly label?: string
 }
 
 export interface ToolOutput {
@@ -65,6 +91,14 @@ export interface Tool {
    * end, and its result then says it was stopped.
    */
   summary?(args: Readonly<Record<string, unknown>>): string
+  /**
+   * Its calls hold no workspace (a browser test that reads the app's
+   * files and keeps none of what it writes, say), so one can come back
+   * still running: with the toolset's `detach`, a recorded call (one with
+   * a {@link summary}) returns a stand-in once the person speaks, and
+   * runs on. Its description then says so.
+   */
+  readonly detachable?: boolean
 }
 
 /** What a harness hands a tool call beside its arguments. */
@@ -92,7 +126,50 @@ export interface ToolOptions {
    *  like a world tool replaces it. One that gives a `summary` has its
    *  calls recorded as the world's long calls are. */
   readonly extra?: readonly Tool[]
+  /** Where the person's notes wait: a detachable call listens to it, a
+   *  `sessions` wait ends for one, and a detached call's end is told in
+   *  it. Needed for `detach` and `wakes`. */
+  readonly inbox?: Inbox
+  /**
+   * Let a call of a {@link Tool.detachable} tool come back before it
+   * ends, when a `principal` note waits in `inbox`: `true` once the note
+   * has waited {@link DETACH_GRACE}, a number of milliseconds for
+   * another grace window. The call returns a stand-in, runs on, and puts
+   * a note in `inbox` saying how it ended. Also the grace window a
+   * `sessions` wait gives a note before it ends.
+   */
+  readonly detach?: boolean | number
+  /** The longest a `sessions` ask with `wait=true` waits, in
+   *  milliseconds ({@link WAIT_LIMIT} unless given); null for no limit. */
+  readonly waitLimit?: number | null
+  /** For a harness that starts a turn when a note lands while the agent
+   *  is idle: a stand-in, a delegate sent off and a wait that ended early
+   *  tell the agent to end its turn rather than sleep or poll
+   *  ({@link WAKE_HINT}). Needs `inbox`. */
+  readonly wakes?: boolean
 }
+
+/** How long, in milliseconds, a note from the person the agent works
+ *  for waits while a detachable call runs before the call comes back as
+ *  a stand-in, with `detach: true`. Long enough that a note arriving
+ *  during a quick call waits for its result instead of costing the
+ *  agent a round for the call's end later. */
+export const DETACH_GRACE = 1500
+
+/** The longest, in milliseconds, a `sessions` ask with `wait=true`
+ *  waits before giving the turn back, by default: a safety net for a
+ *  delegate that runs far longer than its asker expected, and for a
+ *  client whose tool calls time out. */
+export const WAIT_LIMIT = 600_000
+
+/** The most of a detached call's result its end note carries, in
+ *  characters; `ws-ps out` prints the rest. */
+export const END_INLINE = 2000
+
+/** How often, in milliseconds, a detachable call looks for a note from
+ *  the person the agent works for while it runs. On a shared inbox each
+ *  look reads the store. */
+const LISTEN_EVERY = 100
 
 /** What a recorded call reads when its turn was stopped before it
  *  started: it ran nothing. */
@@ -170,6 +247,9 @@ interface Recorded {
   readonly signal?: AbortSignal
 }
 
+/** How a recorded call ended: what it returned, or what it threw. */
+type Settled = { readonly out: ToolOutput } | { readonly out: null; readonly error: unknown }
+
 /**
  * A workspace's tools, as an agent loop offers them: the world's, in
  * nontainer's order, then the embedder's ({@link ToolOptions.extra}).
@@ -181,13 +261,50 @@ interface Recorded {
  * `run_ts` call where it runs, or aborts an embedder tool's signal, and
  * the call's result ends saying it was stopped. A call whose turn was
  * stopped before it started runs nothing and reads {@link NOT_RUN}.
+ *
+ * With `detach`, a detachable call can come back still running, and a
+ * `sessions` wait can end early (see the module's comment). The loop
+ * tells the toolset which notes it delivered ({@link unread}) and when
+ * the model is sent them ({@link read}).
  */
 export class Toolset {
   readonly ws: Workspace
+  /** Where the person's notes wait, if the toolset was given one. */
+  readonly inbox: Inbox | null
+  /** How long a `principal` note waits before a detachable call comes
+   *  back as a stand-in, in milliseconds; null when calls never detach. */
+  readonly detach: number | null
+  /** The longest a `sessions` ask with `wait=true` waits, in
+   *  milliseconds; null for no limit. */
+  readonly waitLimit: number | null
+  /** Whether the agent is told to end its turn rather than wait for work
+   *  that goes on after a call returns. */
+  readonly wakes: boolean
   readonly #tools: Map<string, Tool>
+  /** The `principal` notes delivered with a result and not yet sent. */
+  readonly #unread = new Set<string>()
+  /** The ends of detachable calls still running, told or not. */
+  readonly #background = new Set<Promise<unknown>>()
 
   constructor(ws: Workspace, opts: ToolOptions = {}) {
+    const grace = graceOf(opts.detach)
+    const limit = opts.waitLimit === undefined ? WAIT_LIMIT : opts.waitLimit
+    if (limit !== null && !(limit > 0)) {
+      throw new RangeError(`waitLimit must be a number of milliseconds > 0, or null: ${limit}`)
+    }
+    if (grace !== null && opts.inbox === undefined) {
+      throw new TypeError(
+        'detach needs an inbox: a call detaches when a note from the person the agent works for waits there',
+      )
+    }
+    if (opts.wakes === true && opts.inbox === undefined) {
+      throw new TypeError('wakes needs an inbox: a note landing there is what wakes the agent')
+    }
     this.ws = ws
+    this.inbox = opts.inbox ?? null
+    this.detach = grace
+    this.waitLimit = limit
+    this.wakes = opts.wakes === true
     this.#tools = new Map(this.#world(opts).map((t) => [t.name, t]))
     for (const tool of opts.extra ?? []) this.#tools.set(tool.name, this.#extra(tool))
   }
@@ -197,35 +314,101 @@ export class Toolset {
     return [...this.#tools.values()]
   }
 
+  /**
+   * The `sessions` tool over `helper`, its waits ending as this
+   * toolset's do: for a loop whose helper changes between turns.
+   * `runner` runs the delegates it asks for, over the helper's own.
+   */
+  sessionsTool(helper: Sessions, opts: { readonly runner?: SessionRunner } = {}): Tool {
+    return sessionsTool(helper, {
+      ...(opts.runner !== undefined && { runner: opts.runner }),
+      until: (signal) => this.#waitStop(signal),
+      wakes: this.wakes,
+    })
+  }
+
+  /**
+   * Count `notes`, just delivered with a tool result, as still waiting
+   * until {@link read}: the model is sent them only once the round's
+   * other calls end, and a `principal` note among them should detach
+   * those calls, and end a delegate wait, as one still queued does. A
+   * loop calls this as it delivers notes, and `read` as each model
+   * request goes out.
+   */
+  unread(notes: Iterable<Pick<Note, 'id' | 'kind'>>): void {
+    for (const note of notes) if (note.kind === 'principal') this.#unread.add(note.id)
+  }
+
+  /** The model is being sent every note delivered so far: none counts
+   *  as waiting any more (see {@link unread}). */
+  read(): void {
+    this.#unread.clear()
+  }
+
+  /** Wait until every call that came back still running has ended, and
+   *  the note telling of its end has gone in. */
+  async settle(): Promise<void> {
+    while (this.#background.size > 0) await Promise.allSettled([...this.#background])
+  }
+
+  /** Whether a note from the person the agent works for waits: one
+   *  queued in the inbox, or one delivered that the model has not been
+   *  sent yet. */
+  async #principalHeard(): Promise<boolean> {
+    if (this.#unread.size > 0) return true
+    if (this.inbox === null) return false
+    return (await this.inbox.pending()).some((note) => note.kind === 'principal')
+  }
+
+  /** Whether `ws-ps` is among the profile's commands, for the texts
+   *  that point at it. */
+  get #wsps(): boolean {
+    return Object.hasOwn(this.ws.settings.profile.commands ?? {}, 'ws-ps')
+  }
+
   /** An embedder's tool, recorded when it says how to name a call. */
   #extra(tool: Tool): Tool {
     const summary = tool.summary
     if (summary === undefined) return tool
+    const detaches = tool.detachable === true && this.detach !== null
+    const toolset = this
     return {
       name: tool.name,
       get description() {
-        return tool.description
+        if (!detaches) return tool.description
+        return tool.description + detachNote({ wsps: toolset.#wsps, wakes: toolset.wakes })
       },
       parameters: tool.parameters,
       summary: (args) => summary.call(tool, args),
+      ...(tool.detachable === true && { detachable: true }),
       call: (args, opts = {}) =>
-        this.#record(tool.name, summary.call(tool, args ?? {}), 'nothing', ({ signal }) => {
-          const signals = [opts.signal, signal].filter((s): s is AbortSignal => s !== undefined)
-          const both = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
-          return tool.call(args, { ...opts, ...(both !== undefined && { signal: both }) })
-        }),
+        this.#record(
+          tool.name,
+          summary.call(tool, args ?? {}),
+          'nothing',
+          ({ signal }) => {
+            const signals = [opts.signal, signal].filter((s): s is AbortSignal => s !== undefined)
+            const both = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
+            return tool.call(args, { ...opts, ...(both !== undefined && { signal: both }) })
+          },
+          detaches ? { turn: opts.signal } : null,
+        ),
     }
   }
 
   /**
    * Run `work` as a call of `tool` running `command`, recorded in the
    * workspace's call table when one is attached, and return its result.
+   * Given `detaching` (with `detach` on and a table attached), the call
+   * can come back as a stand-in while it runs on (see {@link #detached});
+   * its `turn` signal, once aborted, keeps it from detaching.
    */
   async #record(
     tool: string,
     command: string,
     holds: Holds,
     work: (recorded: Recorded) => Promise<ToolOutput>,
+    detaching: { readonly turn: AbortSignal | undefined } | null = null,
   ): Promise<ToolOutput> {
     const table = this.ws.calls
     if (table === null) return work({})
@@ -241,6 +424,9 @@ export class Toolset {
       throw e
     }
     if (holds === 'workspace') live.bind(() => this.ws.interrupt({ call: live.id }))
+    if (detaching !== null && this.detach !== null) {
+      return this.#detached(table, live, tool, command, work, this.detach, detaching.turn)
+    }
     let out: ToolOutput
     try {
       out = await work({ call: live.id, signal: live.signal })
@@ -258,9 +444,191 @@ export class Toolset {
     }
     // a kill from here on comes too late to stop anything
     live.release()
-    if (live.killed) out = { ...out, text: `${out.text}\n${stoppedLine(live.id)}`, isError: true }
+    if (live.killed) out = stopped(out, live.id)
     await finish(live, live.killed ? 'killed' : 'done', { output: out.text, error: out.isError })
     return out
+  }
+
+  /**
+   * A recorded call that may come back before it ends. It runs while
+   * this listens to the inbox ({@link #listen}); once a `principal` note
+   * has waited `grace` milliseconds, this returns a stand-in, and the
+   * call's end puts a note in the inbox before its row finishes, so the
+   * row never reads ended before the agent can hear of it. Either the
+   * result comes back here or a note tells of it: never both, never
+   * neither.
+   */
+  async #detached(
+    table: CallTable,
+    live: LiveCall,
+    tool: string,
+    command: string,
+    work: (recorded: Recorded) => Promise<ToolOutput>,
+    grace: number,
+    turn: AbortSignal | undefined,
+  ): Promise<ToolOutput> {
+    const started = Date.now()
+    const race = { closed: false, detached: false }
+    let running: Promise<ToolOutput>
+    try {
+      running = work({ call: live.id, signal: live.signal })
+    } catch (e) {
+      running = Promise.reject(e)
+    }
+    const ended: Promise<Settled> = running
+      .then(
+        (out): Settled => ({ out }),
+        (error: unknown): Settled => ({ out: null, error }),
+      )
+      .then(async (settled) => {
+        // read with the close, in one step: no listen detaches the call
+        // from here on
+        race.closed = true
+        const detached = race.detached
+        // a kill from here on comes too late to stop anything
+        live.release()
+        // a call that throws once killed was stopped, not failed
+        let out: ToolOutput | null = null
+        let error: unknown = null
+        if (settled.out !== null) out = live.killed ? stopped(settled.out, live.id) : settled.out
+        else if (live.killed) out = thrownOnKill(live, settled.error)
+        else error = settled.error
+        const noted =
+          detached &&
+          (await this.#tellEnd(table, live, tool, command, Date.now() - started, out, error))
+        if (out !== null) {
+          await finish(live, live.killed ? 'killed' : 'done', {
+            output: out.text,
+            error: out.isError,
+            detached,
+            noted,
+          })
+          return { out }
+        }
+        await finish(live, 'failed', { output: describe(error), error: true, detached, noted })
+        return { out: null, error }
+      })
+    this.#background.add(ended)
+    const drop = () => this.#background.delete(ended)
+    ended.then(drop, drop)
+    if (await this.#listen(race, ended, grace, turn)) {
+      return text(standIn(live.id, tool, command, Date.now() - started, this.#wsps, this.wakes))
+    }
+    const settled = await ended
+    if (settled.out === null) throw settled.error
+    return settled.out
+  }
+
+  /**
+   * Wait for a detachable call to end, or for a note from the person
+   * the agent works for to have waited `grace` milliseconds; whether the
+   * call was detached. A stopped turn listens no more: nobody reads a
+   * stand-in after it, so the call runs to its end.
+   */
+  async #listen(
+    race: { closed: boolean; detached: boolean },
+    ended: Promise<unknown>,
+    grace: number,
+    turn: AbortSignal | undefined,
+  ): Promise<boolean> {
+    let heard: number | null = null
+    let warned = false
+    // asked afresh after every wait: either may change meanwhile
+    const over = () => race.closed || turn?.aborted === true
+    for (;;) {
+      const nap = heard === null ? LISTEN_EVERY : Math.min(LISTEN_EVERY, heard + grace - Date.now())
+      if (await settles(ended, Math.max(0, nap))) return false
+      if (over()) return false
+      if (heard === null) {
+        const now = Date.now()
+        try {
+          if (await this.#principalHeard()) heard = now
+        } catch (e) {
+          // an inbox that can't be read detaches nothing
+          if (!warned) warn('tools: reading the inbox failed; the call runs to its end', e)
+          warned = true
+        }
+      }
+      if (heard !== null && Date.now() - heard >= grace) {
+        if (over()) return false
+        race.detached = true
+        return true
+      }
+    }
+  }
+
+  /**
+   * Put the note telling of a detached call's end in the inbox, before
+   * its row finishes; whether it went in. One that didn't is put by the
+   * call table's next reconcile, from the row. A call a quiet cancel
+   * unsaid is never told of.
+   */
+  async #tellEnd(
+    table: CallTable,
+    live: LiveCall,
+    tool: string,
+    command: string,
+    elapsed: number,
+    out: ToolOutput | null,
+    error: unknown,
+  ): Promise<boolean> {
+    const inbox = this.inbox
+    if (inbox === null) return false
+    const id = noteId(live.id, table.owner)
+    try {
+      if (await unsaid(table, live.id)) return false
+      await inbox.put(endText(live, tool, command, elapsed, out, error, this.#wsps), {
+        id,
+        kind: 'mechanism',
+        label: CALLS_LABEL,
+        call: live.id,
+        images: imagesOf(out),
+        ifAbsent: true,
+      })
+      // A cancel that unsaid the call while the note went in may have
+      // looked for it before it was there: take it back here.
+      if (await unsaid(table, live.id)) {
+        await inbox.withdraw(id)
+        return false
+      }
+    } catch (e) {
+      warn(`tools: noting detached call ${live.id}'s end failed`, e)
+      return false
+    }
+    return true
+  }
+
+  /** Why a `sessions` ask should stop waiting now, or null while it
+   *  should wait on: asked on every look of one wait, its clock started
+   *  as the wait does. `signal` is the call's: its turn was stopped. */
+  #waitStop(signal: AbortSignal | undefined): () => Promise<string | null> {
+    const grace = this.detach ?? DETACH_GRACE
+    const limit = this.waitLimit
+    const started = Date.now()
+    let heard: number | null = null
+    let warned = false
+    return async () => {
+      const now = Date.now()
+      const took = seconds(now - started)
+      if (signal?.aborted === true) return `after ${took}: the run was cancelled`
+      if (this.inbox !== null) {
+        if (heard === null) {
+          try {
+            if (await this.#principalHeard()) heard = now
+          } catch (e) {
+            // an inbox that can't be read stops nothing
+            if (!warned) warn('tools: reading the inbox failed; the wait goes on', e)
+            warned = true
+          }
+        }
+        if (heard !== null && now - heard >= grace)
+          return `after ${took}, as a note for you came in`
+      }
+      if (limit !== null && now - started >= limit) {
+        return `after ${took}, the longest a wait lasts here`
+      }
+      return null
+    }
   }
 
   #world(opts: ToolOptions): Tool[] {
@@ -396,7 +764,7 @@ export class Toolset {
     })
     if (opts.sessions !== undefined) {
       tools.push(
-        sessionsTool(opts.sessions, opts.runner !== undefined ? { runner: opts.runner } : {}),
+        this.sessionsTool(opts.sessions, opts.runner !== undefined ? { runner: opts.runner } : {}),
       )
     }
     return tools
@@ -404,11 +772,13 @@ export class Toolset {
 }
 
 /** Record how a call ended. The record is bookkeeping: the call ran,
- *  and a table that can't take the record is warned about, not raised. */
+ *  and a table that can't take the record is warned about, not raised.
+ *  `detached` for a call whose agent got a stand-in, `noted` once a note
+ *  told it of the end. */
 async function finish(
   live: LiveCall,
   state: 'done' | 'killed' | 'failed',
-  opts: { output: string; error: boolean },
+  opts: { output: string; error: boolean; detached?: boolean; noted?: boolean },
 ): Promise<void> {
   try {
     await live.finish(state, opts)
@@ -430,6 +800,107 @@ function mark(recorded: Recorded): CallMark {
 function thrownOnKill(live: LiveCall, e: unknown): ToolOutput {
   const line = stoppedLine(live.id)
   return text(e === live.signal.reason ? line : `${describe(e)}\n${line}`, true)
+}
+
+/** A killed call's result, saying it was stopped. */
+function stopped(out: ToolOutput, id: string): ToolOutput {
+  return { ...out, text: `${out.text}\n${stoppedLine(id)}`, isError: true }
+}
+
+/** `detach` as the grace window in milliseconds, or null for calls
+ *  that never detach. */
+function graceOf(detach: boolean | number | undefined): number | null {
+  if (detach === undefined || detach === false) return null
+  if (detach === true) return DETACH_GRACE
+  if (typeof detach === 'number' && Number.isFinite(detach) && detach >= 0) return detach
+  throw new RangeError(`detach must be a boolean or a number of milliseconds >= 0: ${detach}`)
+}
+
+/** Whether `promise` settles within `ms` milliseconds. */
+function settles(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms)
+    const done = () => {
+      clearTimeout(timer)
+      resolve(true)
+    }
+    promise.then(done, done)
+  })
+}
+
+/** Whether a quiet cancel unsaid call `id` (`Call.quiet`): the agent
+ *  never hears of it. */
+async function unsaid(table: CallTable, id: string): Promise<boolean> {
+  try {
+    return (await table.get(id)).quiet
+  } catch (e) {
+    if (e instanceof UnknownCallError) return false
+    throw e
+  }
+}
+
+/** Milliseconds as a stand-in and a note say them: 1.5 s, 42 s. */
+function seconds(ms: number): string {
+  const s = ms / 1000
+  return s < 10 ? `${s.toFixed(1)} s` : `${Math.round(s)} s`
+}
+
+/** What the agent reads for a call that was detached. */
+function standIn(
+  id: string,
+  tool: string,
+  command: string,
+  elapsed: number,
+  wsps: boolean,
+  wakes: boolean,
+): string {
+  let line = `[call ${id} (${tool}: ${summarize(command)}) is still running after ${seconds(elapsed)}. It goes on in the background, and its result arrives as a note when it ends: don't assume how it turns out.`
+  if (wakes) line += ` ${WAKE_HINT}`
+  if (wsps) line += ` \`ws-ps kill ${id}\` stops it, and then nothing it changed is applied.`
+  return `${line}]`
+}
+
+/** The note telling the agent how a detached call ended. */
+function endText(
+  live: LiveCall,
+  tool: string,
+  command: string,
+  elapsed: number,
+  out: ToolOutput | null,
+  error: unknown,
+  wsps: boolean,
+): string {
+  const what = `Call ${live.id} (${tool}: ${summarize(command)})`
+  const took = seconds(elapsed)
+  if (out === null) return `${what} failed after ${took} and returned no result: ${describe(error)}`
+  let head: string
+  if (live.killed) head = `${what} was stopped after ${took}.`
+  else if (out.isError) head = `${what} ended with an error after ${took}.`
+  else head = `${what} finished after ${took}.`
+  let body = out.text
+  if (body.length > END_INLINE) {
+    const rest = wsps
+      ? `\`ws-ps out ${live.id}\` prints all of it`
+      : `cut at ${END_INLINE} characters`
+    body = `${body.slice(0, END_INLINE)}\n… [${rest}]`
+  }
+  return `${head} Its result:\n${body}`
+}
+
+/** The PNG images a detached call returned, for the note telling of its
+ *  end, labelled as its text names them. */
+function imagesOf(out: ToolOutput | null): NoteImage[] {
+  if (out === null) return []
+  return out.images
+    .filter((image) => image.format === 'png')
+    .map((image) => ({ png: fromBase64(image.data), label: image.label ?? image.source ?? '' }))
+}
+
+function fromBase64(data: string): Uint8Array {
+  const binary = atob(data)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return bytes
 }
 
 /** An error as a line of text. */

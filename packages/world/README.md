@@ -347,6 +347,34 @@ await ws.terminal('ws-ps kill t3') // stop it
 and a call another tab runs that has gone quiet shows how long it has
 gone without a beat. A call can't kill itself.
 
+**Detaching.** An extra tool whose calls hold no workspace says so
+(`detachable: true`, beside its `summary`). With `detach` and an
+`inbox` (`new Toolset(ws, { inbox, detach: true, extra })`), such a
+call listens to the inbox while it runs: once a note from the person
+(a `principal` note) has waited `DETACH_GRACE` (1.5 s; a number of
+milliseconds sets another), the call returns a stand-in, `[call t3
+(probe: …) is still running after 1.6 s. …]`, so the agent can answer
+at once. It runs on, and when it ends puts a `mechanism` note in the
+inbox saying how it ended, with its result (cut at `END_INLINE`
+characters, `ws-ps out` printing the rest) and the PNG images it
+returned. The tool's description says a call can come back still
+running. With nobody speaking, every call returns its own result.
+`toolset.settle()` waits for the calls still running to end and be
+told of.
+
+A loop tells the toolset which notes it delivered with a result
+(`toolset.unread(notes)`) and when the model is sent them
+(`toolset.read()`, as each request goes out): a person's note delivered
+with one call's result detaches the round's later calls too.
+
+A `sessions` ask with `wait=true` gives the turn back before the answer
+once a note from the person has waited the grace window, once its turn
+is stopped, or after `waitLimit` (`WAIT_LIMIT`, 10 minutes; `null` for
+none), saying why; the delegate goes on, and its answer comes as a
+note. `wakes: true`, for a harness that starts a turn when a note lands
+while the agent is idle, tells the agent to end its turn rather than
+sleep or poll for such work (`WAKE_HINT`).
+
 `file_edit` (and `ws.files.edit`) is nontainer's edit engine, checked
 against it case by case: an exact match, then trailing-whitespace and
 indent-flexible ones (the replacement re-indented), "already applied"

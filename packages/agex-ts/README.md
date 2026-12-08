@@ -111,6 +111,16 @@ chat.cancel('stopped by the user') // the turn ends cancelled, its work kept
   `signal` that aborts when its row is killed. Add `wsPs` to the
   profile's commands (`{ 'ws-ps': wsPs }`) and the model can list the
   calls, read one's result and stop one from its terminal.
+- **Detaching:** with `toolOptions: { detach: true }`, a call of one of
+  your tools that holds no workspace (`detachable: true`, beside its
+  `summary`) comes back as a stand-in once a note from the person has
+  waited 1.5 s, so the model can answer them; it runs on, and a note
+  tells of its end. A note delivered with one call's result detaches
+  the round's later calls too. A `sessions` ask with `wait=true` gives
+  the turn back early the same way, or after `waitLimit`. With
+  `wakes: true`, for a host that starts a turn when a note lands, the
+  model is told to end its turn rather than wait for that work.
+  `close()` waits for detached calls to end.
 - **Endings:** `completed`, `cancelled`, `failed` (an error, or
   `maxSteps` model calls) or `interrupted` (a provider error worth
   retrying), which `resume()` continues in place and `abandon(reason)`

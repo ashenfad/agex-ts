@@ -24,7 +24,9 @@ import { LandConflictError } from './errors'
 import {
   CACHE_PREFIX,
   FILE_PREFIX,
+  type FileRecord,
   META_PREFIX,
+  fileKey,
   isFileRecord,
   mergeFileRecords,
   metaKey,
@@ -103,6 +105,7 @@ export async function planLand(
     }
     conflicts.add(shownKey(key))
   }
+  await sizeToContent(plan, ours)
   for (const dir of await treeBreaks(plan, ours)) conflicts.add(dir)
   if (conflicts.size > 0) {
     const shown = [...conflicts].sort()
@@ -113,6 +116,33 @@ export async function planLand(
     )
   }
   return plan
+}
+
+/**
+ * Make each file the plan touches record the size of the content it
+ * leaves. Metadata both sides changed merges apart from the content: a
+ * side that only touched a file can win the record while the other
+ * side's content stands.
+ */
+async function sizeToContent(plan: LandPlan, ours: HeadReader): Promise<void> {
+  const paths = new Set<string>()
+  for (const key of plan.keys()) {
+    const path = pathOf(key)
+    if (path !== null) paths.add(path)
+  }
+  const unplanned = [...paths]
+    .flatMap((path) => [metaKey(path), fileKey(path)])
+    .filter((key) => !plan.has(key))
+  const held = await ours.getMany(unplanned)
+  const after = (key: string): unknown => (plan.has(key) ? plan.get(key) : held.get(key))
+  for (const path of paths) {
+    const record = after(metaKey(path))
+    const content = after(fileKey(path))
+    if (!isFileRecord(record) || record.isDir || !ArrayBuffer.isView(content)) continue
+    if (record.size === content.byteLength) continue
+    const sized: FileRecord = { ...record, size: content.byteLength }
+    plan.set(metaKey(path), sized)
+  }
 }
 
 /**
@@ -183,23 +213,20 @@ export function same(a: unknown, b: unknown): boolean {
   }
   if (a instanceof Map || b instanceof Map) {
     if (!(a instanceof Map && b instanceof Map) || a.size !== b.size) return false
-    const keys = [...b.keys()]
+    const left: unknown[] = []
     for (const [k, v] of a) {
-      if (b.has(k)) {
-        if (!same(v, b.get(k))) return false
-        continue
-      }
-      // a key that is itself a value (an object, a date) matches by content
-      const match = keys.findIndex((other) => !a.has(other) && same(k, other))
-      if (match < 0 || !same(v, b.get(keys[match]))) return false
+      if (!b.has(k)) left.push(k)
+      else if (!same(v, b.get(k))) return false
     }
-    return true
+    // a key that is itself a value (an object, a date) matches by content
+    const right = [...b.keys()].filter((k) => !a.has(k))
+    return pairUp(left, right, (x, y) => same(x, y) && same(a.get(x), b.get(y)))
   }
   if (a instanceof Set || b instanceof Set) {
     if (!(a instanceof Set && b instanceof Set) || a.size !== b.size) return false
-    const items = [...b]
-    for (const x of a) if (!b.has(x) && !items.some((y) => same(x, y))) return false
-    return true
+    const left = [...a].filter((x) => !b.has(x))
+    const right = [...b].filter((y) => !a.has(y))
+    return pairUp(left, right, same)
   }
   if (a instanceof Date || b instanceof Date) {
     return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime())
@@ -215,4 +242,21 @@ export function same(a: unknown, b: unknown): boolean {
   const rb = b as Record<string, unknown>
   const ra = a as Record<string, unknown>
   return ka.every((k) => Object.hasOwn(rb, k) && same(ra[k], rb[k]))
+}
+
+/** Whether each of `left` pairs with its own one of `right`, by `match`
+ *  (an equivalence, so taking the first free match never strands one). */
+function pairUp(
+  left: readonly unknown[],
+  right: readonly unknown[],
+  match: (x: unknown, y: unknown) => boolean,
+): boolean {
+  if (left.length !== right.length) return false
+  const taken = right.map(() => false)
+  for (const x of left) {
+    const i = right.findIndex((y, j) => !taken[j] && match(x, y))
+    if (i < 0) return false
+    taken[i] = true
+  }
+  return true
 }

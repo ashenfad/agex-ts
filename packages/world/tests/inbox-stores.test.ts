@@ -52,6 +52,30 @@ class FakeLiveness implements Liveness {
   }
 }
 
+/** Owners held only once {@link open} is called, as a lock another
+ *  holder keeps would be. */
+class SlowLiveness extends FakeLiveness {
+  #open: () => void = () => {}
+  readonly #gate = new Promise<void>((resolve) => {
+    this.#open = resolve
+  })
+  #asked: () => void = () => {}
+  /** Resolves once a hold is asked for. */
+  readonly asking = new Promise<void>((resolve) => {
+    this.#asked = resolve
+  })
+
+  open(): void {
+    this.#open()
+  }
+
+  override async hold(owner: string): Promise<void> {
+    this.#asked()
+    await this.#gate
+    await super.hold(owner)
+  }
+}
+
 type Opener = () => Promise<(opts?: Omit<InboxOptions, 'store'>) => Inbox>
 
 /** Each store, opened as a function making inbox objects on the same
@@ -676,6 +700,23 @@ describe('leases', () => {
     clock.now += 1
     expect(await b.recover()).toBe(1)
     a.close()
+  })
+
+  it('lets go of a lock that comes only after it closed', async () => {
+    const liveness = new SlowLiveness()
+    const { make } = await tabs({ liveness })
+    const [a, b] = [make(), make()]
+    await a.put('held')
+    const drained = a.drain()
+    await liveness.asking
+    a.close()
+    liveness.open()
+    expect(await drained).toHaveLength(1)
+    expect(liveness.held.size).toBe(0)
+    const [row] = await a.store.rows()
+    expect(row).toMatchObject({ state: 'delivered', owner: null })
+    // nothing vouches for the delivery, so it lapses by its beats alone
+    expect(await b.pending()).toEqual([])
   })
 
   it('writes no owner where liveness can’t vouch for it', async () => {

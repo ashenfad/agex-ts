@@ -966,15 +966,21 @@ export class Inbox {
 
   /** The owner a delivery here writes: this object's, once the liveness
    *  holds it, on a shared store; null where liveness can't vouch for it
-   *  (a delivery then lapses only by its beats). */
+   *  (a delivery then lapses only by its beats). A lock that comes only
+   *  after this object closed is let go at once, and vouches for
+   *  nothing. */
   async #ownerToWrite(): Promise<string | null> {
     if (!this.store.shared || this.#liveness === null || this.#closed) return null
     const liveness = this.#liveness
     this.#locked ??= liveness.hold(this.#owner).then(
-      () => true,
+      () => {
+        if (!this.#closed) return true
+        liveness.release(this.#owner)
+        return false
+      },
       () => false,
     )
-    return (await this.#locked) ? this.#owner : null
+    return (await this.#locked) && !this.#closed ? this.#owner : null
   }
 
   /** Hold `attempt`, which has just made progress: renew its deliveries

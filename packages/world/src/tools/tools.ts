@@ -21,7 +21,7 @@ import { EditError } from '../editing'
 import { ScopeClosedError } from '../errors'
 import { warn } from '../inbox'
 import { type SessionRunner, type Sessions, sessionsTool } from '../sessions'
-import type { Workspace } from '../workspace'
+import type { CallMark, Workspace } from '../workspace'
 import {
   FILE_EDIT_DESCRIPTION,
   FILE_WRITE_DESCRIPTION,
@@ -246,8 +246,15 @@ export class Toolset {
       out = await work({ call: live.id, signal: live.signal })
     } catch (e) {
       live.release()
-      await finish(live, 'failed', { output: describe(e), error: true })
-      throw e
+      if (!live.killed) {
+        await finish(live, 'failed', { output: describe(e), error: true })
+        throw e
+      }
+      // a call that throws once killed (stopped on its signal, or killed
+      // before its turn on the workspace came) was stopped, not failed
+      out = thrownOnKill(live, e)
+      await finish(live, 'killed', { output: out.text, error: true })
+      return out
     }
     // a kill from here on comes too late to stop anything
     live.release()
@@ -268,8 +275,8 @@ export class Toolset {
         parameters: object({ command: { type: 'string' } }, ['command']),
         call: guarded('terminal', async (args) => {
           const command = str(args, 'command')
-          return this.#record('terminal', command, 'workspace', async ({ call }) => {
-            const result = await ws.terminal(command, call !== undefined ? { call } : {})
+          return this.#record('terminal', command, 'workspace', async (recorded) => {
+            const result = await ws.terminal(command, mark(recorded))
             return text(renderTerminal(result), result.exitCode !== 0)
           })
         }),
@@ -377,8 +384,8 @@ export class Toolset {
       parameters: object({ code: { type: 'string' } }, ['code']),
       call: guarded('run_ts', async (args) => {
         const code = str(args, 'code')
-        return this.#record('run_ts', code, 'workspace', async ({ call }) => {
-          const result = await ws.runCode(code, call !== undefined ? { call } : {})
+        return this.#record('run_ts', code, 'workspace', async (recorded) => {
+          const result = await ws.runCode(code, mark(recorded))
           return {
             text: renderCode(result, { resolver: ws.settings.profile.code?.resolve !== undefined }),
             images: result.images,
@@ -408,6 +415,21 @@ async function finish(
   } catch (e) {
     warn(`tools: recording call ${live.id}'s end failed`, e)
   }
+}
+
+/** The workspace's mark for a recorded call: its row, and its kill. */
+function mark(recorded: Recorded): CallMark {
+  return {
+    ...(recorded.call !== undefined && { call: recorded.call }),
+    ...(recorded.signal !== undefined && { signal: recorded.signal }),
+  }
+}
+
+/** What a killed call that threw reads: what it threw, unless that was
+ *  its kill's own abort, then the stopped line. */
+function thrownOnKill(live: LiveCall, e: unknown): ToolOutput {
+  const line = stoppedLine(live.id)
+  return text(e === live.signal.reason ? line : `${describe(e)}\n${line}`, true)
 }
 
 /** An error as a line of text. */

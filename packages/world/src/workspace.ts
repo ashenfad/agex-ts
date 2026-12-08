@@ -180,7 +180,13 @@ export interface WriteOutcome {
  *  records ({@link Workspace.terminal}, {@link Workspace.runCode},
  *  {@link Workspace.interrupt}). */
 export interface CallMark {
+  /** The row's id: `ws-ps` run by the call knows it for its own, and
+   *  `interrupt({ call })` stops this call and no other. */
   readonly call?: string
+  /** The row's kill. Aborted by the time the call's turn on the
+   *  workspace comes (one queued behind another call, say), the call
+   *  runs nothing and throws the signal's reason. */
+  readonly signal?: AbortSignal
 }
 
 export interface CodeResult {
@@ -666,6 +672,9 @@ export class Workspace {
 
   /** `fn` with {@link callId} set to `opts.call`, when given. */
   async #marked<T>(opts: CallMark, fn: () => Promise<T>): Promise<T> {
+    // a kill that came while the call waited its turn: its interrupt
+    // found another call running, and this one must not start
+    opts.signal?.throwIfAborted()
     if (opts.call === undefined) return fn()
     const previous = this.#callId
     this.#callId = opts.call

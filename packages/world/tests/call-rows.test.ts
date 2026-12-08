@@ -222,6 +222,54 @@ describe('a kill', () => {
     await ws.close()
   })
 
+  it('stops a call killed while it waits its turn, before it runs', async () => {
+    const { profile, started, release } = gated()
+    const { ws, table } = await open(profile)
+    const first = tool(ws, 'terminal').call({ command: 'wait' })
+    await started
+    const queued = tool(ws, 'terminal').call({ command: 'echo changed > f.txt' })
+    // its row is started before it queues behind t1
+    while ((await table.calls()).length < 2) await new Promise((r) => setTimeout(r, 2))
+    expect(await table.kill('t2')).toBe(true)
+    release()
+    await first
+    expect(await queued).toMatchObject({ text: stoppedLine('t2'), isError: true })
+    expect(await ws.files.exists('/workspace/f.txt')).toBe(false)
+    expect((await table.get('t2')).state).toBe('killed')
+    await ws.close()
+  })
+
+  it('reads as killed when an embedder tool throws once killed', async () => {
+    const { ws, table } = await open()
+    const thrown = [(signal: AbortSignal) => signal.reason, () => new Error('fetch failed')]
+    for (const [i, error] of thrown.entries()) {
+      const started = later()
+      const rejecting: Tool = {
+        name: 'probe',
+        description: 'waits',
+        parameters: { type: 'object' },
+        summary: () => 'probe',
+        call: (_args, opts = {}) =>
+          new Promise((_resolve, reject) => {
+            started.settle()
+            const signal = opts.signal as AbortSignal
+            signal.addEventListener('abort', () => reject(error(signal)), { once: true })
+          }),
+      }
+      const running = tool(ws, 'probe', [rejecting]).call({})
+      await started.promise
+      const id = `t${i + 1}`
+      await table.kill(id)
+      const line = stoppedLine(id)
+      expect(await running).toMatchObject({
+        text: i === 0 ? line : `Error: fetch failed\n${line}`,
+        isError: true,
+      })
+      expect((await table.get(id)).state).toBe('killed')
+    }
+    await ws.close()
+  })
+
   it('leaves an embedder tool without a summary unrecorded', async () => {
     const { ws, table } = await open()
     const plain: Tool = {

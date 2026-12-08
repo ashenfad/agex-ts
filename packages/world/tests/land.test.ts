@@ -18,6 +18,7 @@ import {
   type Workspace,
   WorldError,
 } from '../src/index'
+import { same } from '../src/land'
 import { CWD_KEY } from '../src/layout'
 import { newKV } from './backends'
 
@@ -236,6 +237,67 @@ describe('ws.land', () => {
     expect(await ws.files.list('dir')).toEqual(['ours.txt', 'theirs.txt'])
   })
 
+  it('refuses removing a directory this session has put something in since', async () => {
+    const store = await fresh()
+    const ws = await seeded(store)
+    await ws.terminal('mkdir d')
+    const base = ws.head
+    const scratch = await scratchOf(ws)
+    await scratch.terminal('rm -r d')
+    await ws.files.write('d/f.txt', 'mine')
+    const head = ws.head
+    const refused = ws.land(...change(scratch, base))
+    await expect(refused).rejects.toMatchObject({ conflicts: ['/workspace/d'] })
+    expect(ws.head).toBe(head)
+    expect(await ws.files.list('d')).toEqual(['f.txt'])
+  })
+
+  it('refuses a file landed into a directory this session removed', async () => {
+    const store = await fresh()
+    const ws = await seeded(store, { 'd/x.txt': 'x' })
+    const base = ws.head
+    const scratch = await scratchOf(ws)
+    await scratch.files.write('d/new.txt', 'theirs')
+    await scratch.files.write('elsewhere.txt', 'fine')
+    await ws.terminal('rm -r d')
+    const refused = ws.land(...change(scratch, base))
+    await expect(refused).rejects.toThrow(LandConflictError)
+    await expect(refused).rejects.toMatchObject({ conflicts: ['/workspace/d'] })
+    expect(await ws.files.exists('d')).toBe(false)
+    expect(await ws.files.exists('elsewhere.txt')).toBe(false)
+  })
+
+  it('lands a directory removed with all it held', async () => {
+    const store = await fresh()
+    const ws = await seeded(store, { 'd/x.txt': 'x', 'd/e/y.txt': 'y' })
+    const base = ws.head
+    const scratch = await scratchOf(ws)
+    await scratch.terminal('rm -r d')
+    await ws.files.write('other.txt', 'o')
+    expect(await ws.land(...change(scratch, base))).toBe(ws.head)
+    expect(await ws.files.exists('d')).toBe(false)
+    expect(await ws.files.list('.')).toEqual(['other.txt'])
+  })
+
+  it('tells cache values apart by content, whatever their kind', async () => {
+    const store = await fresh()
+    const ws = await seeded(store)
+    ws.cache.set('set', new Set([1]))
+    ws.cache.set('re', /a/)
+    ws.cache.set('floats', new Float64Array([1, 2]))
+    await ws.commit()
+    const base = ws.head
+    const scratch = await scratchOf(ws)
+    scratch.cache.set('set', new Set([2]))
+    scratch.cache.set('re', /a/g)
+    scratch.cache.set('floats', new Float64Array([1, 3]))
+    await scratch.commit()
+    expect(await ws.land(...change(scratch, base))).toBe(ws.head)
+    expect(await ws.cache.get('set')).toEqual(new Set([2]))
+    expect(await ws.cache.get('re')).toEqual(/a/g)
+    expect(await ws.cache.get('floats')).toEqual(new Float64Array([1, 3]))
+  })
+
   it('refuses changes pending here, a session named for a state, and a frozen view', async () => {
     const store = await fresh()
     const ws = await seeded(store, { 'a.txt': 'a' })
@@ -273,5 +335,33 @@ describe('ws.land', () => {
     await expect(refused).rejects.toThrow(WorldError)
     await expect(refused).rejects.toThrow(/outside this session's view/)
     expect(child.head).toBe(second)
+  })
+})
+
+describe('same', () => {
+  it('compares each kind of stored value by content', () => {
+    const pairs: [unknown, unknown, boolean][] = [
+      [new Set([1]), new Set([2]), false],
+      [new Set([{ x: 1 }]), new Set([{ x: 1 }]), true],
+      [/a/, /b/, false],
+      [/a/g, /a/, false],
+      [/a/g, /a/g, true],
+      [new Float64Array([1]), new Float32Array([1]), false],
+      [new Float64Array([1, 2]), new Float64Array([1, 2]), true],
+      [new Uint8Array([1]), new Uint8Array([2]), false],
+      [new Map([[{ k: 1 }, 2]]), new Map([[{ k: 1 }, 2]]), true],
+      [new Map([[1, { v: 1 }]]), new Map([[1, { v: 2 }]]), false],
+      [new Date(0), new Date(0), true],
+      [new Date(0), new Date(1), false],
+      [10n, 10n, true],
+      [Number.NaN, Number.NaN, true],
+      [[1, [2]], [1, [2]], true],
+      [{ a: 1 }, { a: 1, b: undefined }, false],
+      [[1], new Set([1]), false],
+    ]
+    for (const [a, b, equal] of pairs) {
+      expect([a, b, same(a, b)]).toEqual([a, b, equal])
+      expect(same(b, a)).toBe(equal)
+    }
   })
 })

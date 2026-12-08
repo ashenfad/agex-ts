@@ -13,12 +13,23 @@
  * both the change and the head changed, to different values, is a
  * conflict, and the whole land is refused. File and directory records
  * merge field by field, so two writers into one directory don't collide
- * on its record.
+ * on its record. A land that would leave a path without its directory
+ * (a file landed into a directory the session removed, a directory
+ * removed that the session has since put something in) is refused the
+ * same way, naming the directory.
  */
 
 import type { Repo } from '@agex-ts/kvgit'
 import { LandConflictError } from './errors'
-import { CACHE_PREFIX, FILE_PREFIX, META_PREFIX, mergeFileRecords } from './layout'
+import {
+  CACHE_PREFIX,
+  FILE_PREFIX,
+  META_PREFIX,
+  isFileRecord,
+  mergeFileRecords,
+  metaKey,
+} from './layout'
+import { dirname } from './path'
 
 /** A key a land removes. */
 export const GONE: unique symbol = Symbol('gone')
@@ -44,6 +55,7 @@ export function shownKey(key: string): string {
 /** What a land reads the head through: a worktree, with nothing pending. */
 interface HeadReader {
   getMany(keys: Iterable<string>): Promise<Map<string, unknown>>
+  keys(): Promise<string[]>
 }
 
 /**
@@ -91,6 +103,7 @@ export async function planLand(
     }
     conflicts.add(shownKey(key))
   }
+  for (const dir of await treeBreaks(plan, ours)) conflicts.add(dir)
   if (conflicts.size > 0) {
     const shown = [...conflicts].sort()
     throw new LandConflictError(
@@ -102,19 +115,64 @@ export async function planLand(
   return plan
 }
 
-/** Whether two stored values are equal: bytes by content, the rest by
- *  structure. */
-export function same(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (a instanceof Uint8Array || b instanceof Uint8Array) {
-    return (
-      a instanceof Uint8Array &&
-      b instanceof Uint8Array &&
-      a.length === b.length &&
-      a.every((x, i) => x === b[i])
-    )
+/**
+ * The directories a plan would break, by path: the parent of a path it
+ * writes that wouldn't be a directory once it lands (the session
+ * removed it, or made it a file), and a directory it removes or makes a
+ * file that the session still keeps something under.
+ */
+async function treeBreaks(plan: LandPlan, ours: HeadReader): Promise<Set<string>> {
+  const broken = new Set<string>()
+  const parents = new Set<string>()
+  for (const [key, value] of plan) {
+    const path = pathOf(key)
+    if (path === null || value === GONE) continue
+    const parent = dirname(path)
+    if (parent !== '/') parents.add(parent)
   }
+  const metas = [...plan.keys()].filter((key) => key.startsWith(META_PREFIX))
+  const held = await ours.getMany(new Set([...[...parents].map(metaKey), ...metas]))
+  const after = (key: string): unknown => (plan.has(key) ? plan.get(key) : held.get(key))
+  const isDir = (value: unknown): boolean => isFileRecord(value) && value.isDir
+  for (const parent of parents) if (!isDir(after(metaKey(parent)))) broken.add(parent)
+  const undone = metas.filter((key) => isDir(held.get(key)) && !isDir(plan.get(key)))
+  if (undone.length > 0) {
+    const keys = await ours.keys()
+    for (const key of undone) {
+      const dir = key.slice(META_PREFIX.length)
+      const under = [`${FILE_PREFIX}${dir}/`, `${META_PREFIX}${dir}/`]
+      const kept = keys.some(
+        (k) => under.some((prefix) => k.startsWith(prefix)) && plan.get(k) !== GONE,
+      )
+      if (kept) broken.add(dir)
+    }
+  }
+  return broken
+}
+
+/** The path a file's content or metadata key is for; null for any
+ *  other key. */
+function pathOf(key: string): string | null {
+  if (key.startsWith(FILE_PREFIX)) return key.slice(FILE_PREFIX.length)
+  if (key.startsWith(META_PREFIX)) return key.slice(META_PREFIX.length)
+  return null
+}
+
+/**
+ * Whether two stored values are equal, by content: every kind a stored
+ * value can hold (data, bytes and typed arrays, `Map`, `Set`, `Date`,
+ * `RegExp`, bigints), each only equal to its own kind.
+ */
+export function same(a: unknown, b: unknown): boolean {
+  if (a === b || Object.is(a, b)) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) {
+    if (!ArrayBuffer.isView(a) || !ArrayBuffer.isView(b)) return false
+    if (a.constructor !== b.constructor || a.byteLength !== b.byteLength) return false
+    const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength)
+    const y = new Uint8Array(b.buffer, b.byteOffset, b.byteLength)
+    return x.every((byte, i) => byte === y[i])
+  }
   if (Array.isArray(a) || Array.isArray(b)) {
     return (
       Array.isArray(a) &&
@@ -125,11 +183,31 @@ export function same(a: unknown, b: unknown): boolean {
   }
   if (a instanceof Map || b instanceof Map) {
     if (!(a instanceof Map && b instanceof Map) || a.size !== b.size) return false
-    for (const [k, v] of a) if (!b.has(k) || !same(v, b.get(k))) return false
+    const keys = [...b.keys()]
+    for (const [k, v] of a) {
+      if (b.has(k)) {
+        if (!same(v, b.get(k))) return false
+        continue
+      }
+      // a key that is itself a value (an object, a date) matches by content
+      const match = keys.findIndex((other) => !a.has(other) && same(k, other))
+      if (match < 0 || !same(v, b.get(keys[match]))) return false
+    }
+    return true
+  }
+  if (a instanceof Set || b instanceof Set) {
+    if (!(a instanceof Set && b instanceof Set) || a.size !== b.size) return false
+    const items = [...b]
+    for (const x of a) if (!b.has(x) && !items.some((y) => same(x, y))) return false
     return true
   }
   if (a instanceof Date || b instanceof Date) {
-    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime()
+    return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime())
+  }
+  if (a instanceof RegExp || b instanceof RegExp) {
+    return (
+      a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags
+    )
   }
   const ka = Object.keys(a)
   const kb = Object.keys(b)

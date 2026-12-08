@@ -67,7 +67,9 @@ const texts = (request: readonly Message[] | undefined) =>
           ? p.content
           : p.kind === 'tool_call'
             ? JSON.stringify(p.args)
-            : p.text,
+            : p.kind === 'image'
+              ? ''
+              : p.text,
       ),
     )
     .join('\n')

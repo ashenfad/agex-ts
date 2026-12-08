@@ -372,7 +372,8 @@ a visible mark, for a loop that can't add a message.
 - **Delivery is at a tool result, never sooner:** nothing interrupts a
   run, and a run that ends without another tool call leaves its notes
   for the next turn. `turn.opening()` is the first message of a turn
-  woken for what is waiting rather than by a prompt.
+  woken for what is waiting rather than by a prompt, with the notes in
+  it.
 - **Who is speaking:** a `principal` note is from whoever the session
   works for; a `mechanism` note is the machinery around the agent (a
   delegate's answer), framed as evidence rather than instruction.

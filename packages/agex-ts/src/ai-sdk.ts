@@ -385,9 +385,13 @@ export function toPrompt(messages: readonly Message[], key: string): LanguageMod
         prompt.push({ role: 'system', content: messageText(message) })
         break
       case 'user': {
-        const content = message.parts.flatMap((p) =>
-          p.kind === 'text' ? [{ type: 'text' as const, text: p.text }] : [],
-        )
+        const content = message.parts.flatMap((p): UserContent[] => {
+          if (p.kind === 'text') return [{ type: 'text', text: p.text }]
+          if (p.kind === 'image') {
+            return [{ type: 'file', data: { type: 'data', data: p.data }, mediaType: p.mediaType }]
+          }
+          return []
+        })
         if (content.length > 0) prompt.push({ role: 'user', content })
         break
       }
@@ -417,6 +421,7 @@ export function toPrompt(messages: readonly Message[], key: string): LanguageMod
   return prompt
 }
 
+type UserContent = Extract<LanguageModelV4Message, { role: 'user' }>['content'][number]
 type AssistantContent = Extract<LanguageModelV4Message, { role: 'assistant' }>['content'][number]
 
 function assistantPart(part: Part, key: string): AssistantContent[] {

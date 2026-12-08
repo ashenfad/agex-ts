@@ -100,7 +100,9 @@ chat.cancel('stopped by the user') // the turn ends cancelled, its work kept
 - **The tools** are the world's: `terminal`, `run_ts`, `file_write`,
   `file_edit`, and `view_image` with `toolOptions: { vision: true }`,
   plus any of your own (`tools`, in the same shape; one named like a
-  built-in replaces it).
+  built-in replaces it). With vision on, the images a note carries go
+  to the model in the notes message, after the text naming them, and
+  `media` keeps them by reference as it does a tool's.
 - **Endings:** `completed`, `cancelled`, `failed` (an error, or
   `maxSteps` model calls) or `interrupted` (a provider error worth
   retrying), which `resume()` continues in place and `abandon(reason)`

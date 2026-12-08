@@ -15,6 +15,7 @@ import {
   fromBase64,
   loadRun,
   mediaInUse,
+  messageText,
   toBase64,
 } from '../src/index'
 
@@ -302,5 +303,76 @@ describe('what a session still needs', () => {
     const { session: s } = session([calls('shot'), says('done')])
     await s.say('take one')
     expect(await mediaInUse(ws)).toEqual(new Set())
+  })
+})
+
+describe('the images notes carry', () => {
+  /** The image parts of the user messages in `messages`. */
+  const noteImagesIn = (messages: readonly Message[]): Image[] =>
+    messages.flatMap((m) =>
+      m.role === 'user' ? m.parts.flatMap((p) => (p.kind === 'image' ? [p] : [])) : [],
+    )
+
+  it('go to the model after the text naming them, in the notes message', async () => {
+    const { provider, session: s } = session([calls('shot'), says('done')])
+    await s.inbox.put('this is what I see', { images: [{ png: FULL, label: 'my screen' }] })
+    await s.say('look')
+    const [run] = await s.runs()
+    const notes = (run as Run).messages[3] as Message
+    expect(notes.role).toBe('user')
+    expect(notes.parts[0]?.kind === 'text' && notes.parts[0].text).toContain(
+      '[1 image (my screen) comes with this note]',
+    )
+    expect(notes.parts.slice(1)).toEqual([
+      { kind: 'image', data: FULL_B64, mediaType: 'image/png' },
+    ])
+    expect(noteImagesIn(provider.seen[1] ?? [])).toEqual([
+      { kind: 'image', data: FULL_B64, mediaType: 'image/png' },
+    ])
+  })
+
+  it('are kept by reference as a tool’s are, and the model is sent them whole', async () => {
+    const { provider, session: s } = session([calls('shot'), says('done')], { thumbnail })
+    await s.inbox.put('see', { images: [{ png: FULL }] })
+    await s.say('look')
+    const [run] = await s.runs()
+    expect(noteImagesIn((run as Run).messages)).toEqual([
+      { kind: 'image', ...THUMB, ref: { sha256: SHA, mediaType: 'image/png', bytes: 3000 } },
+    ])
+    expect(noteImagesIn(provider.seen[1] ?? [])).toEqual([
+      { kind: 'image', data: FULL_B64, mediaType: 'image/png' },
+    ])
+    expect(await mediaInUse(ws, { runs: 0 })).toEqual(new Set([SHA]))
+  })
+
+  it('open a woken turn with the text naming them', async () => {
+    const { provider, session: s } = session([says('I see it')])
+    await s.inbox.put('see', { images: [{ png: FULL }] })
+    await s.wake()
+    const first = provider.seen[0]?.at(-1) as Message
+    expect(first.role).toBe('user')
+    expect(first.parts.map((p) => p.kind)).toEqual(['text', 'image'])
+  })
+
+  it('stay out of the record for a model that takes none', async () => {
+    const provider = new ScriptedProvider([calls('shot'), says('done')])
+    const s = new Agent({ model: provider }).session(ws, { tools: [shot] })
+    await s.inbox.put('see', { images: [{ png: FULL }] })
+    await s.say('look')
+    const [run] = await s.runs()
+    expect(noteImagesIn((run as Run).messages)).toEqual([])
+    expect(messageText((run as Run).messages[3] as Message)).toContain('left out because')
+  })
+
+  it('load back from a record as an image part', () => {
+    const image = { kind: 'image', data: FULL_B64, mediaType: 'image/png' }
+    const run = {
+      format: 1,
+      runId: 'r',
+      status: 'completed',
+      messages: [{ id: 'm', role: 'user', parts: [{ kind: 'text', text: 'see' }, image] }],
+    }
+    const loaded = loadRun(JSON.parse(JSON.stringify(dumpRun(loadRun(run)))))
+    expect(loaded.messages[0]?.parts[1]).toEqual(image)
   })
 })

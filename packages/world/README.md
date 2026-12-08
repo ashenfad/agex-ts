@@ -420,7 +420,10 @@ a visible mark, for a loop that can't add a message.
 - **Attempts and leases:** what a turn delivers belongs to its attempt;
   `inbox.begin()` starts another, putting back what the last one
   delivered, and `inbox.claim()` takes what is pending into an attempt
-  of its own, for a host racing a tool result. A shared inbox renews
+  of its own, for a host racing a tool result. `inbox.claim(ids)` takes
+  just those notes, for a host that delivers one a turn; an id missing
+  from what it returns was taken first. A requeued note goes back where
+  it stood, behind any note still pending from before it. A shared inbox renews
   the deliveries it holds every 30 s; one nobody renewed for five
   minutes, or whose tab Web Locks say is gone (`webLocks()`), is
   pending again, so a note a closed tab held is delivered rather than

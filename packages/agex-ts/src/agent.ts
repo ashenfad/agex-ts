@@ -936,7 +936,9 @@ export class Session {
           if (held.length > 0) messages.push(notesMessage(held))
         }
         if (status === 'cancelled' || status === 'failed') messages.push(closingNote(note))
-        if (cutting !== null && this.#calling !== null) await this.#stopCall(this.#calling)
+        if (cutting !== null && this.#calling !== null) {
+          await this.#stopCall(this.#calling, turn.scope)
+        }
         const run: Run = {
           format: 1,
           runId,
@@ -986,14 +988,31 @@ export class Session {
     return Promise.race([running, stopped])
   }
 
-  /** Interrupt the call a stop cut off until it lets go of the
-   *  workspace: one that hadn't reached its kernel when the stop came
-   *  would otherwise run on to its timeout, holding up the turn's end. */
-  async #stopCall(running: Promise<unknown>): Promise<void> {
+  /**
+   * Stop the call a stop cut off, and wait until it ends. The turn's
+   * calls running on scratch sessions (a toolset's `calls: 'fork'`;
+   * `scope` is the turn's) are killed in the call table, which is what
+   * reaches them, and drops their change: the workspace's interrupt
+   * doesn't. The rest of the turn's calls, its delegates among them,
+   * are stopped as the turn ends. The workspace is interrupted until the
+   * call ends: one that hadn't reached its kernel when the stop came
+   * would otherwise run on to its timeout, holding up the turn's end.
+   */
+  async #stopCall(running: Promise<unknown>, scope: string): Promise<void> {
     let settled = false
     running.then(() => {
       settled = true
     })
+    const table = this.ws.calls
+    try {
+      for (const row of (await table?.calls()) ?? []) {
+        if (row.scope === scope && row.fork !== null && row.state === 'running') {
+          await table?.kill(row.id)
+        }
+      }
+    } catch (e) {
+      console.warn(`agex: stopping the turn's forked calls failed: ${describe(e)}`)
+    }
     while (!settled) {
       this.ws.interrupt()
       await Promise.race([running, new Promise((resolve) => setTimeout(resolve, 100))])

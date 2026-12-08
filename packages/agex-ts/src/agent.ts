@@ -19,6 +19,7 @@
  */
 
 import {
+  CallTable,
   type Fold,
   HarnessMismatchError,
   Inbox,
@@ -32,13 +33,13 @@ import {
   type Tool,
   type ToolOptions,
   type ToolOutput,
+  Toolset,
   type TurnEvent,
   type Workspace,
   deliveredNote,
   noteImages,
   sessionsTool,
   toolInstructions,
-  worldTools,
 } from '@agex-ts/world'
 import type { LanguageModelV4 } from '@ai-sdk/provider'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
@@ -249,7 +250,8 @@ export interface SessionOptions {
    *  in-memory one on a frozen or closed workspace, which has none. */
   readonly inbox?: Inbox
   /** Tools of the embedder's own, in the world's tool shape; one named
-   *  like a world tool replaces it. */
+   *  like a world tool replaces it. One that gives a `summary` has its
+   *  calls recorded in the call table, as `terminal` and `run_ts` are. */
   readonly tools?: readonly Tool[]
   /** How the world's tools are offered (`vision` is off unless given). */
   readonly toolOptions?: ToolOptions
@@ -320,6 +322,9 @@ export class Session {
   readonly #runner: Runner | null = null
   /** The names of the embedder's own tools, which no tool replaces. */
   readonly #embedded: ReadonlySet<string>
+  /** The call table this session attached to its workspace, which had
+   *  none: its calls' rows, and its helper's delegates'. */
+  readonly #ownTable: CallTable | null = null
   #helper: Sessions | null = null
   readonly #hooks: Hooks
   #turn: TurnState | null = null
@@ -337,15 +342,20 @@ export class Session {
     if (opts.sessions === true) this.#runner = new Runner(agent, ws)
     else if (opts.sessions instanceof Sessions) this.#helper = opts.sessions
     this.#embedded = new Set((opts.tools ?? []).map((t) => t.name))
-    this.#tools = new Map(
-      worldTools(ws, {
-        ...opts.toolOptions,
-        vision: this.#vision,
-        ...(this.#helper !== null && { sessions: this.#helper }),
-      }).map((t) => [t.name, t]),
-    )
+    if (ws.calls === null && !ws.frozen && !ws.closed) {
+      // the calls are rows `ws-ps` lists and a stop of their turn kills,
+      // with or without a delegation helper
+      this.#ownTable = new CallTable({ inbox: this.inbox, store: ws.store, liveness: null })
+      ws.attachCalls(this.#ownTable)
+    }
+    const toolset = new Toolset(ws, {
+      ...opts.toolOptions,
+      vision: this.#vision,
+      ...(this.#helper !== null && { sessions: this.#helper }),
+      extra: opts.tools ?? [],
+    })
+    this.#tools = new Map(toolset.tools.map((t) => [t.name, t]))
     this.#delegation()
-    for (const tool of opts.tools ?? []) this.#tools.set(tool.name, tool)
   }
 
   /** The tools as the model is told of them now: a description can
@@ -370,12 +380,17 @@ export class Session {
 
   /**
    * Close the helper the agent delegates through, which waits for its
-   * delegates' runs; one passed in is its owner's to close. For when
-   * the workspace is done with, not between agents: a session for the
-   * next turn finds the helper open, its jobs with it.
+   * delegates' runs; one passed in is its owner's to close. The call
+   * table this session attached, if it did, comes off the workspace.
+   * For when the workspace is done with, not between agents: a session
+   * for the next turn finds the helper open, its jobs with it.
    */
   async close(): Promise<void> {
     if (this.#runner !== null) await this.#helper?.close()
+    if (this.#ownTable !== null) {
+      if (this.ws.calls === this.#ownTable) this.ws.attachCalls(null)
+      this.#ownTable.close()
+    }
   }
 
   /** The helper for the turn starting, with `sessions: true`: the
@@ -384,8 +399,15 @@ export class Session {
   #delegation(): Sessions | null {
     if (this.#runner === null) return this.#helper
     if (this.#helper === null || this.#helper.closed) {
+      // the session's own table, if it made one: one table for its calls
+      // and its delegates, the one a stopped turn cancels through
+      const calls = this.#ownTable !== null && this.ws.calls === this.#ownTable
       this.#helper =
-        Sessions.of(this.ws) ?? new Sessions(this.ws, this.#runner, { inbox: this.inbox })
+        Sessions.of(this.ws) ??
+        new Sessions(this.ws, this.#runner, {
+          inbox: this.inbox,
+          ...(calls && { calls: this.#ownTable as CallTable }),
+        })
       if (!this.#embedded.has('sessions')) {
         this.#tools.set('sessions', sessionsTool(this.#helper, { runner: this.#runner }))
       }

@@ -298,6 +298,26 @@ describe('the record as a prompt', () => {
     },
   ]
 
+  it("sends a user message's images as files after its text", () => {
+    const seeing: Message = {
+      id: 'u',
+      role: 'user',
+      parts: [
+        { kind: 'text', text: 'see' },
+        { kind: 'image', data: 'AAAA', mediaType: 'image/png' },
+      ],
+    }
+    expect(toPrompt([seeing], 'anthropic')).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'see' },
+          { type: 'file', data: { type: 'data', data: 'AAAA' }, mediaType: 'image/png' },
+        ],
+      },
+    ])
+  })
+
   it('maps each role, sending metadata back to the provider that wrote it', () => {
     expect(toPrompt(messages, 'anthropic')).toEqual([
       { role: 'system', content: 'Be brief.' },

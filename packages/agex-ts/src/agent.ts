@@ -23,6 +23,7 @@ import {
   HarnessMismatchError,
   Inbox,
   type MediaStore,
+  type Note,
   type Policy,
   type Profile,
   type RunStatus,
@@ -35,6 +36,7 @@ import {
   type Workspace,
   answerNotes,
   deliveredNote,
+  noteImages,
   sessionsTool,
   toolInstructions,
   worldTools,
@@ -45,11 +47,12 @@ import { AiSdkProvider, isLanguageModel } from './ai-sdk'
 import { cancelTasks } from './code-tasks'
 import { measureContext, prepare } from './compaction'
 import { Runner } from './delegation'
-import { type MediaOptions, byReference, withFullImages } from './media'
+import { type MediaOptions, byReference, toBase64, withFullImages } from './media'
 import { type Provider, type Settings, type ToolSpec, toolSpec } from './provider'
 import {
   type Image,
   type Message,
+  type Part,
   type Run,
   type ToolCall,
   type ToolResult,
@@ -98,11 +101,26 @@ export function limitReached(limit: number): string {
 
 const notice = (limit: number) => `[${limitReached(limit)}]`
 
+/** Notes delivered during a round, rendered, with the images they
+ *  carry: waiting for the round's tool message. */
+interface Held {
+  readonly text: string
+  readonly images: readonly Image[]
+}
+
 /** The user message a round's notes go to the model in, after its tool
  *  results: a model reads that slot as someone speaking, where text
- *  inside a tool result reads as the tool's output, or as an injection. */
-function notesMessage(texts: readonly string[]): Message {
-  return { id: newId(), role: 'user', parts: [{ kind: 'text', text: texts.join('\n\n') }] }
+ *  inside a tool result reads as the tool's output, or as an injection.
+ *  Their images come after the text that names them. */
+function notesMessage(held: readonly Held[]): Message {
+  return {
+    id: newId(),
+    role: 'user',
+    parts: [
+      { kind: 'text', text: held.map((h) => h.text).join('\n\n') },
+      ...held.flatMap((h) => h.images),
+    ],
+  }
 }
 
 /** The assistant message closing a cancelled or failed run. */
@@ -485,6 +503,19 @@ export class Session {
       : byReference(images, this.#mediaStore, this.#media.thumbnail)
   }
 
+  /** The images notes carry, as the run record keeps them; none for a
+   *  model that doesn't see them (the notes' text says they were left
+   *  out). */
+  async #noteImages(notes: readonly Note[]): Promise<Image[]> {
+    if (!this.#vision) return []
+    const images: Image[] = noteImages(notes).map((image) => ({
+      kind: 'image',
+      data: toBase64(image.png),
+      mediaType: 'image/png',
+    }))
+    return images.length === 0 ? [] : this.#kept(images)
+  }
+
   /** A message as the model is sent it: without images, for a model
    *  that doesn't see them. */
   #sendable(m: Message): Message {
@@ -636,7 +667,7 @@ export class Session {
     let calls: ToolCall[] = []
     let results: ToolResult[] = []
     // the round's notes, rendered, for the message after its results
-    let held: string[] = []
+    let held: Held[] = []
     // the full images this turn has read, by SHA-256
     const fullImages = new Map<string, string>()
     // the ToolEnded a call still owes the stream, while it runs
@@ -664,7 +695,10 @@ export class Session {
         messages.push({
           id: newId(),
           role: 'user',
-          parts: [{ kind: 'text', text: opening ?? WOKEN }],
+          parts: [
+            { kind: 'text', text: opening?.text ?? WOKEN },
+            ...(opening === null ? [] : await this.#noteImages(opening.notes)),
+          ],
         })
       }
       // every model call counts against maxSteps, summaries too; a
@@ -793,7 +827,10 @@ export class Session {
             const delivered = await turn.deliverApart({ vision: this.#vision })
             if (delivered.notes.length > 0) {
               push({ kind: 'Delivered', notes: delivered.notes.map(deliveredNote) })
-              held.push(delivered.text)
+              held.push({
+                text: delivered.text,
+                images: await this.#noteImages(delivered.notes),
+              })
             }
           }
           push(unended)
@@ -1036,11 +1073,13 @@ function imagesOf(output: ToolOutput): Image[] {
 }
 
 function withoutImages(message: Message): Message {
-  if (!message.parts.some((p) => p.kind === 'tool_result' && (p.images?.length ?? 0) > 0)) {
-    return message
-  }
+  const carries = (p: Part) =>
+    p.kind === 'image' || (p.kind === 'tool_result' && (p.images?.length ?? 0) > 0)
+  if (!message.parts.some(carries)) return message
   return {
     ...message,
-    parts: message.parts.map((p) => (p.kind === 'tool_result' ? { ...p, images: [] } : p)),
+    parts: message.parts.flatMap((p): Part[] =>
+      p.kind === 'image' ? [] : p.kind === 'tool_result' ? [{ ...p, images: [] }] : [p],
+    ),
   }
 }

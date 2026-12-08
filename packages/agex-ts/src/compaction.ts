@@ -247,6 +247,8 @@ function textOf(message: Message): string {
           return JSON.stringify({ name: p.name, args: p.args })
         case 'tool_result':
           return p.content
+        case 'image':
+          return ''
       }
     })
     .join('\n')

@@ -81,7 +81,9 @@ export interface ImageRef {
   readonly bytes: number
 }
 
-/** An image a tool returned for the model to see, base64-encoded. */
+/** An image for the model to see, base64-encoded: one a tool returned
+ *  (in its {@link ToolResult}), or one a note carried (a part of the
+ *  user message that delivers it). */
 export interface Image {
   readonly kind: 'image'
   /** The image, or a smaller copy of it when `ref` names the full one. */
@@ -104,7 +106,7 @@ export interface ToolResult {
   readonly images?: readonly Image[]
 }
 
-export type Part = Text | Thinking | ToolCall | ToolResult
+export type Part = Text | Thinking | ToolCall | ToolResult | Image
 
 /** Who a message is from: `tool` messages hold tool results, and an
  *  `assistant` message is one model reply. */
@@ -297,6 +299,8 @@ export function loadRun(data: unknown): Run {
             image(x, `${path}.images[${i}]`),
           ),
         }
+      case 'image':
+        return image(p, path)
       default:
         return at(`${path}.kind`, `unknown part kind ${JSON.stringify(p.kind)}`)
     }

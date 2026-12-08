@@ -201,16 +201,17 @@ export class Turn {
   }
 
   /**
-   * What a WOKEN turn opens with: a turn started for what is waiting
-   * (its delegates' answers, a queued note) rather than by a prompt
-   * sends this as its first message. The notes are delivered as
-   * `deliver` delivers them. Null when nothing is waiting.
+   * What a WOKEN turn opens with, and the notes in it: a turn started
+   * for what is waiting (its delegates' answers, a queued note) rather
+   * than by a prompt sends `text` as its first message, with the notes'
+   * images (`noteImages(notes)`). The notes are delivered as `deliver`
+   * delivers them. Null when nothing is waiting.
    */
-  async opening(opts: DeliverOptions = {}): Promise<string | null> {
+  async opening(opts: DeliverOptions = {}): Promise<{ text: string; notes: Note[] } | null> {
     const [rendered, notes] = await this.#render(true, opts.vision ?? true)
     if (rendered === null) return null
     await this.inbox?.announce(notes)
-    return rendered
+    return { text: rendered, notes }
   }
 
   async #render(marked: boolean, vision: boolean): Promise<[string | null, Note[]]> {

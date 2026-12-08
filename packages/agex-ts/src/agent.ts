@@ -38,7 +38,6 @@ import {
   type Workspace,
   deliveredNote,
   noteImages,
-  sessionsTool,
   toolInstructions,
 } from '@agex-ts/world'
 import type { LanguageModelV4 } from '@ai-sdk/provider'
@@ -253,7 +252,9 @@ export interface SessionOptions {
    *  like a world tool replaces it. One that gives a `summary` has its
    *  calls recorded in the call table, as `terminal` and `run_ts` are. */
   readonly tools?: readonly Tool[]
-  /** How the world's tools are offered (`vision` is off unless given). */
+  /** How the world's tools are offered (`vision` is off unless given).
+   *  `detach`, `wakes` and `waitLimit` work over the session's inbox,
+   *  which is the one the tools listen to. */
   readonly toolOptions?: ToolOptions
   /**
    * Keep the images tools return by reference: each one's full image in
@@ -325,6 +326,9 @@ export class Session {
   /** The call table this session attached to its workspace, which had
    *  none: its calls' rows, and its helper's delegates'. */
   readonly #ownTable: CallTable | null = null
+  /** The tools' calls: which detach, and the notes the model has yet to
+   *  be sent, which a detachable call listens for. */
+  readonly #toolset: Toolset
   #helper: Sessions | null = null
   readonly #hooks: Hooks
   #turn: TurnState | null = null
@@ -348,13 +352,14 @@ export class Session {
       this.#ownTable = new CallTable({ inbox: this.inbox, store: ws.store, liveness: null })
       ws.attachCalls(this.#ownTable)
     }
-    const toolset = new Toolset(ws, {
+    this.#toolset = new Toolset(ws, {
       ...opts.toolOptions,
       vision: this.#vision,
+      inbox: this.inbox,
       ...(this.#helper !== null && { sessions: this.#helper }),
       extra: opts.tools ?? [],
     })
-    this.#tools = new Map(toolset.tools.map((t) => [t.name, t]))
+    this.#tools = new Map(this.#toolset.tools.map((t) => [t.name, t]))
     this.#delegation()
   }
 
@@ -380,13 +385,15 @@ export class Session {
 
   /**
    * Close the helper the agent delegates through, which waits for its
-   * delegates' runs; one passed in is its owner's to close. The call
-   * table this session attached, if it did, comes off the workspace.
-   * For when the workspace is done with, not between agents: a session
-   * for the next turn finds the helper open, its jobs with it.
+   * delegates' runs; one passed in is its owner's to close. Waits too
+   * for the calls that came back still running to end and be told of.
+   * The call table this session attached, if it did, comes off the
+   * workspace. For when the workspace is done with, not between agents:
+   * a session for the next turn finds the helper open, its jobs with it.
    */
   async close(): Promise<void> {
     if (this.#runner !== null) await this.#helper?.close()
+    await this.#toolset.settle()
     if (this.#ownTable !== null) {
       if (this.ws.calls === this.#ownTable) this.ws.attachCalls(null)
       this.#ownTable.close()
@@ -409,7 +416,10 @@ export class Session {
           ...(calls && { calls: this.#ownTable as CallTable }),
         })
       if (!this.#embedded.has('sessions')) {
-        this.#tools.set('sessions', sessionsTool(this.#helper, { runner: this.#runner }))
+        this.#tools.set(
+          'sessions',
+          this.#toolset.sessionsTool(this.#helper, { runner: this.#runner }),
+        )
       }
     }
     return this.#helper
@@ -761,6 +771,9 @@ export class Session {
           ? await withFullImages(prepared.messages, this.#mediaStore, fullImages)
           : prepared.messages
         const afterNotice = told
+        // every note delivered so far goes out with this request: none
+        // keeps a call detaching for it any more
+        this.#toolset.read()
         for await (const event of this.agent.provider.stream(request, specs, this.agent.settings, {
           signal,
         })) {
@@ -843,6 +856,9 @@ export class Session {
             // a run that is done has no round left to read them in: they
             // wait for the next turn
             const delivered = await turn.deliverApart({ vision: this.#vision })
+            // the model reads them after the round's other calls, which
+            // detach for a note of the person's among them meanwhile
+            this.#toolset.unread(delivered.notes)
             if (delivered.notes.length > 0) {
               push({ kind: 'Delivered', notes: delivered.notes.map(deliveredNote) })
               held.push({

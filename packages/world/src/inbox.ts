@@ -84,6 +84,13 @@ export const MAX_ID_LENGTH = 200
  *  report of one that ended or was lost), which the frame tells apart. */
 export const CALLS_LABEL = 'ws-ps'
 
+/** What an agent is told of work that goes on after a call returns (a
+ *  call still running, a delegate sent off, a wait that ended early),
+ *  for a harness that starts a turn when a note lands while the agent is
+ *  idle: end the turn rather than wait. */
+export const WAKE_HINT =
+  "Don't sleep or poll for it: go on with other work, or end your turn, and the note wakes you."
+
 /** Where a session's shared inbox is kept in the store's key-value
  *  store, beside the repository and outside every commit:
  *  `world:inbox:<session>/state`, `…/note/<id>` and

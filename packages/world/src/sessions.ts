@@ -82,7 +82,7 @@ import {
   WorldError,
 } from './errors'
 import type { Inbox, NoteState } from './inbox'
-import { warn } from './inbox'
+import { WAKE_HINT, warn } from './inbox'
 import { SESSION_ID_RE } from './names'
 import type { HostCall } from './profile'
 import { repr } from './repr'
@@ -551,6 +551,26 @@ export class Sessions {
     return answer
   }
 
+  /**
+   * Wait for job `name` to stop running and collect its answer, as an
+   * ask's `wait` does. `until` is asked on every look that found no
+   * answer to return: once it says to stop, the wait returns null and
+   * the job goes on, its answer coming back as a note as if nobody had
+   * waited. An aborted `signal` throws its reason, the job going on too.
+   *
+   * @throws as {@link result} does, for a job this helper doesn't have.
+   */
+  async wait(
+    name: string,
+    opts: {
+      readonly signal?: AbortSignal
+      readonly until?: () => boolean | Promise<boolean>
+    } = {},
+  ): Promise<Answer | null> {
+    const key = this.#resolve(name, await this.#rows())
+    return this.#waitJob(key, opts.signal, opts.until)
+  }
+
   /** The commit job `name` was forked from: the merge base for its
    *  work. Recorded in the child's record, so an expired job still
    *  answers. */
@@ -955,7 +975,17 @@ export class Sessions {
    * reported lost only by a reconcile. An answer this helper's own run
    * landed is returned once that run has ended, its branch free.
    */
-  async #waitJob(name: string, signal: AbortSignal | undefined): Promise<Answer> {
+  async #waitJob(name: string, signal: AbortSignal | undefined): Promise<Answer>
+  async #waitJob(
+    name: string,
+    signal: AbortSignal | undefined,
+    until: (() => boolean | Promise<boolean>) | undefined,
+  ): Promise<Answer | null>
+  async #waitJob(
+    name: string,
+    signal: AbortSignal | undefined,
+    until?: () => boolean | Promise<boolean>,
+  ): Promise<Answer | null> {
     for (;;) {
       await untilAborted(this.#reconcile(), signal)
       const row = latestRun(await this.#rows(), name)
@@ -967,6 +997,8 @@ export class Sessions {
         const entry = this.#runs.get(name)
         if (entry !== undefined && !entry.ended) run = entry.done
       }
+      // after the look, so an answer that is there wins
+      if (until !== undefined && (await until())) return null
       // nothing of this helper's to wait for, and nothing will wake it
       if (run === null && this.#closed) return this.result(name)
       await untilAborted(
@@ -2234,17 +2266,44 @@ function asCall(job: Job): string {
   return job.call !== null ? ` (call ${job.call})` : ''
 }
 
-/** The line a caller reads when a delegate is sent off. */
-export function renderJob(job: Job): string {
+/** The hint that ends a line, for a harness that wakes the agent. */
+function wake(wakes: boolean | undefined): string {
+  return wakes === true ? ` ${WAKE_HINT}` : ''
+}
+
+/** The line a caller reads when a delegate is sent off. With `wakes`,
+ *  for a harness that starts a turn when the answer's note lands, it is
+ *  told to end its turn rather than wait ({@link WAKE_HINT}). */
+export function renderJob(job: Job, opts: { readonly wakes?: boolean } = {}): string {
   const where = job.origin !== null ? `, forked from ${job.origin[0]}` : ''
-  return `delegated to ${job.name}${where}${asCall(job)}: ${firstLine(job.task)}\nthe answer arrives on a later turn; \`sessions list\` shows progress and \`sessions result ${job.name}\` collects it.`
+  return `delegated to ${job.name}${where}${asCall(job)}: ${firstLine(job.task)}\nthe answer arrives on a later turn; \`sessions list\` shows progress and \`sessions result ${job.name}\` collects it.${wake(opts.wakes)}`
 }
 
 /** What a caller reads once an ask has gone to a delegate it already
  *  has: the same either way, since which run answers is the helper's
- *  business, not the caller's. */
-export function renderSent(job: Job, task: string): string {
-  return `sent to ${job.name}${asCall(job)}: ${firstLine(task)}\na delegate still working reads it at its next tool result; otherwise it starts the next run. Either way its answer covers it, and \`sessions result ${job.name}\` collects that once it lands.`
+ *  business, not the caller's. `wakes` as for {@link renderJob}. */
+export function renderSent(
+  job: Job,
+  task: string,
+  opts: { readonly wakes?: boolean } = {},
+): string {
+  return `sent to ${job.name}${asCall(job)}: ${firstLine(task)}\na delegate still working reads it at its next tool result; otherwise it starts the next run. Either way its answer covers it, and \`sessions result ${job.name}\` collects that once it lands.${wake(opts.wakes)}`
+}
+
+/** What a caller reads when it stopped waiting for a delegate before
+ *  the answer: what the ask did, as it reads without a wait, and why the
+ *  wait ended (`why` goes on from "stopped waiting for it", as "after
+ *  41 s: the run was cancelled" does). The delegate goes on either way.
+ *  `wakes` as for {@link renderJob}. */
+export function renderUnwaited(
+  job: Job,
+  task: string,
+  why: string,
+  opts: { readonly sent: boolean; readonly wakes?: boolean },
+): string {
+  const head = (opts.sent ? renderSent(job, task) : renderJob(job)).split('\n')[0]
+  const stop = job.call !== null ? ` (ws-ps kill ${job.call} stops it)` : ''
+  return `${head}\n[stopped waiting for it ${why}. ${job.name} goes on working${stop}, and its answer arrives as a note when it lands: don't assume what it says.${wake(opts.wakes)}]`
 }
 
 /** Every job, one per line. */
@@ -2294,6 +2353,21 @@ export interface ActionOptions {
   /** The call's turn ending: an ask that waits stops waiting, and its
    *  delegate runs on (see `AskOptions.signal`). */
   readonly signal?: AbortSignal
+  /**
+   * Let an ask with `wait` give the turn back before the answer: called
+   * once as the wait starts, it gives what the wait asks on every look,
+   * which returns why to stop (words that go on from "stopped waiting
+   * for it", such as "after 41 s: the run was cancelled") or null to
+   * wait on. The delegate goes on, and its answer comes back as a note,
+   * as if the ask had not waited; a kill of its row ends the wait with
+   * its run. It is handed the call's `signal`, which then no longer ends
+   * the wait by itself: the stop is the one to watch it.
+   */
+  readonly until?: (signal: AbortSignal | undefined) => () => string | null | Promise<string | null>
+  /** Tell the caller to end its turn rather than wait for an answer that
+   *  comes as a note, for a harness that starts a turn for one
+   *  ({@link WAKE_HINT}). */
+  readonly wakes?: boolean
 }
 
 /**
@@ -2344,18 +2418,33 @@ async function act(
         throw new SessionsError(`inherit is 'full' or 'fresh', not ${repr(inherit)}`)
       }
       const paths = coercePaths(args.paths)
+      const stoppable = args.wait === true && opts.until !== undefined
       const out = await sessions.ask(task, {
         ...(name !== '' && { name }),
         ...(paths !== null && { paths }),
         ...(inherit !== '' && { inherit: inherit as Inherit }),
         ...(forkFrom !== '' && { forkFrom }),
         ...(resume !== '' && { resume }),
-        wait: args.wait === true,
+        wait: args.wait === true && !stoppable,
         ...(opts.runner !== undefined && { runner: opts.runner }),
-        ...(opts.signal !== undefined && { signal: opts.signal }),
+        ...(opts.signal !== undefined && !stoppable && { signal: opts.signal }),
       })
       if (!('task' in out)) return ok(renderAnswer(out))
-      return ok(resume !== '' ? renderSent(out, task) : renderJob(out))
+      const wakes = opts.wakes === true
+      if (stoppable && opts.until !== undefined) {
+        const stop = opts.until(opts.signal)
+        const ended = { why: '' }
+        const answer = await sessions.wait(out.name, {
+          until: async () => {
+            const why = await stop()
+            if (why !== null) ended.why = why
+            return why !== null
+          },
+        })
+        if (answer !== null) return ok(renderAnswer(answer))
+        return ok(renderUnwaited(out, task, ended.why, { sent: resume !== '', wakes }))
+      }
+      return ok(resume !== '' ? renderSent(out, task, { wakes }) : renderJob(out, { wakes }))
     }
     if (action === 'list') return ok(renderJobs(await sessions.list()))
     if (action === 'result' || action === 'cancel' || action === 'pin') {

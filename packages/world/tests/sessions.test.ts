@@ -29,6 +29,8 @@ import {
   SessionsError,
   type SessionsOptions,
   Store,
+  Toolset,
+  WAKE_HINT,
   type Workspace,
   childRuns,
   coercePaths,
@@ -2078,6 +2080,82 @@ describe('the retention sweep', () => {
     expect(await sessions.calls.sweep(IDLE)).toEqual([])
     await sessions.inbox.settle() // the turn ends
     expect(await sessions.calls.sweep(IDLE)).toEqual([job.name])
+    await sessions.close()
+  })
+})
+
+describe('a wait that ends early', () => {
+  /** The `sessions` tool of a toolset over the parent, whose inbox is
+   *  the helper's: the one the person's notes come to. */
+  function waiting(sessions: Sessions, opts: { waitLimit?: number; wakes?: boolean } = {}) {
+    const set = new Toolset(parent, { inbox: sessions.inbox, sessions, detach: 50, ...opts })
+    const tool = set.tools.find((t) => t.name === 'sessions')
+    if (tool === undefined) throw new Error('no sessions tool')
+    return tool
+  }
+
+  it('gives the turn back once a note from the person has waited, and the delegate runs on', async () => {
+    const runner = new Held()
+    const sessions = helper(runner)
+    const out = waiting(sessions).call({ action: 'ask', task: 'slow', name: 'slow', wait: true })
+    await until(() => runner.started.length === 1)
+    await sessions.inbox.put('a question for you')
+    const [name] = runner.started
+    expect((await out).text).toMatch(
+      new RegExp(
+        `^delegated to ${name} \\(call t1\\): slow\n\\[stopped waiting for it after \\d+\\.\\d s, as a note for you came in\\. ${name} goes on working \\(ws-ps kill t1 stops it\\), and its answer arrives as a note when it lands: don't assume what it says\\.\\]$`,
+      ),
+    )
+    expect((await sessions.list())[0]?.status).toBe('running')
+    runner.release()
+    await idle(sessions)
+    expect((await answerNotes(sessions)).map((n) => n.text.split('\n')[0])).toEqual(['did slow'])
+    await sessions.close()
+  })
+
+  it('gives the turn back at the wait limit, or once its turn is stopped', async () => {
+    const runner = new Held()
+    const sessions = helper(runner)
+    const limited = waiting(sessions, { waitLimit: 100 })
+    expect((await limited.call({ action: 'ask', task: 'one', wait: true })).text).toMatch(
+      /\[stopped waiting for it after \d+\.\d s, the longest a wait lasts here\. /,
+    )
+    const turn = new AbortController()
+    const stopped = waiting(sessions).call(
+      { action: 'ask', task: 'two', wait: true },
+      { signal: turn.signal },
+    )
+    await until(() => runner.started.length === 2)
+    turn.abort(new Error('the turn ended'))
+    expect((await stopped).text).toMatch(
+      /\[stopped waiting for it after \d+\.\d s: the run was cancelled\. /,
+    )
+    runner.release()
+    runner.release()
+    await idle(sessions)
+    await sessions.close()
+  })
+
+  it('returns the answer that comes first', async () => {
+    const sessions = helper(new Scripted({ '/workspace/a.md': 'a\n' }, 'all done'))
+    const out = await waiting(sessions).call({ action: 'ask', task: 'quick', wait: true })
+    expect(out.text).toMatch(/^all done\n/)
+    await sessions.close()
+  })
+
+  it('a resumed delegate reads as sent, and wakes tells the agent to end its turn', async () => {
+    const runner = new Held()
+    const sessions = helper(runner)
+    const tool = waiting(sessions, { waitLimit: 100, wakes: true })
+    const sent = await tool.call({ action: 'ask', task: 'first', name: 'a' })
+    expect(sent.text.endsWith(` collects it. ${WAKE_HINT}`)).toBe(true)
+    runner.release()
+    await idle(sessions)
+    const out = await tool.call({ action: 'resume', name: 'a', task: 'second', wait: true })
+    expect(out.text).toMatch(/^sent to \S+ \(call t2\): second\n\[stopped waiting for it after /)
+    expect(out.text.endsWith(`don't assume what it says. ${WAKE_HINT}]`)).toBe(true)
+    runner.release()
+    await idle(sessions)
     await sessions.close()
   })
 })

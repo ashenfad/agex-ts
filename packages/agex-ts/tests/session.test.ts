@@ -647,4 +647,70 @@ describe("a session's calls", () => {
     expect(rows.map((r) => [r.tool, r.summary, r.state])).toEqual([['probe', 'probe #go', 'done']])
     await session.close()
   })
+
+  it('detach for a note of the person’s delivered earlier in the round, and tell of their end', async () => {
+    let release = () => {}
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let session: Session | null = null
+    const nudge: Tool = {
+      name: 'nudge',
+      description: 'quick',
+      parameters: { type: 'object', properties: {} },
+      // the person speaks while this call runs: the note is delivered
+      // with its result, before the probe starts
+      call: async () => {
+        await session?.inbox.put('also check the footer')
+        return { text: 'nudged', images: [], isError: false }
+      },
+    }
+    const probe: Tool = {
+      name: 'probe',
+      description: 'checks a page',
+      parameters: { type: 'object', properties: { target: { type: 'string' } } },
+      summary: (args) => `probe ${String(args.target)}`,
+      detachable: true,
+      call: async () => {
+        await released
+        return { text: 'the footer is fine', images: [], isError: false }
+      },
+    }
+    const provider = new ScriptedProvider([
+      step({
+        tool_calls: [
+          { name: 'nudge', args: {} },
+          { name: 'probe', args: { target: '#footer' } },
+        ],
+      }),
+      says('answered the person'),
+    ])
+    session = new Agent({ model: provider }).session(ws, {
+      tools: [nudge, probe],
+      toolOptions: { detach: 50 },
+    })
+    const out = await session.say('go')
+    expect(out.status).toBe('completed')
+    const [, second] = provider.seen
+    const texts = (second ?? [])
+      .flatMap((m) => m.parts.map((p) => (p.kind === 'tool_result' ? p.content : messageText(m))))
+      .join('\n')
+    expect(texts).toMatch(/\[call t1 \(probe: probe #footer\) is still running after /)
+    expect(texts).toContain('also check the footer')
+    const table = ws.calls as CallTable
+    expect((await table.get('t1')).state).toBe('running')
+
+    release()
+    // the row finishes once the note telling of its end has gone in
+    while ((await table.get('t1')).state === 'running') await new Promise((r) => setTimeout(r, 5))
+    const call = await table.get('t1')
+    expect([call.state, call.detached, call.noted]).toEqual(['done', true, true])
+    const notes = await session.inbox.pending()
+    expect(notes.map((n) => n.text)).toEqual([
+      expect.stringMatching(
+        /^Call t1 \(probe: probe #footer\) finished after .*\nthe footer is fine$/,
+      ),
+    ])
+    await session.close()
+  })
 })

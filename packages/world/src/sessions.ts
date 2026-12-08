@@ -89,6 +89,7 @@ import { repr } from './repr'
 import type { Store } from './store'
 import { SESSIONS_DESCRIPTION } from './tools/descriptions'
 import type { Tool, ToolOutput } from './tools/tools'
+import { Wake } from './wake'
 import type { Inherit, Workspace } from './workspace'
 
 export type {
@@ -2139,8 +2140,14 @@ function settlingInbox(sessions: Sessions | null, inbox: Inbox | null): Inbox | 
  * `sessions.inbox`, which is the default `inbox` and should be the
  * delegate's own (`ws.inbox()`). While delegates run it waits for news,
  * `poll` milliseconds at a time; then it wakes the delegate to read what
- * came. `maxWakes` bounds the woken turns, and a closed helper ends the
- * wait the same way: the last reply, naming what was left outstanding.
+ * came.
+ *
+ * What wakes it is {@link Wake}'s policy, with `maxWakes` as the budget
+ * and no refill: a delegate's principal is its parent, so every woken
+ * turn counts, a note from the parent's included. Once they are spent it
+ * stops waiting and returns the last reply, with what was left
+ * outstanding: `text` names the unread delegates. A helper that closes
+ * while its delegates still run ends the wait the same way.
  */
 export async function untilSettled(
   runTurn: (prompt: string | null) => Promise<string>,
@@ -2153,21 +2160,22 @@ export async function untilSettled(
   const reads = settlingInbox(sessions, inbox)
   const spent = async (reply: string, wakes: number, outstanding: readonly string[]) =>
     settled(reply, wakes, outstanding, (await reads?.pending())?.length ?? 0)
+  const policy = new Wake(maxWakes, { refill: false })
   let reply = await runTurn(opts.prompt)
   let wakes = 0
   for (;;) {
-    const pending = reads !== null && (await reads.pending()).length > 0
-    if (pending) {
-      if (wakes >= maxWakes) {
-        return spent(reply, wakes, sessions === null ? [] : await internals(sessions).outstanding())
-      }
+    const decision = await policy.next(reads)
+    if (decision.kind === 'message' || decision.kind === 'woken') {
       reply = await runTurn(null)
       wakes += 1
       continue
     }
     const outstanding = sessions === null ? [] : await internals(sessions).outstanding()
+    if (decision.kind === 'spent') return spent(reply, wakes, outstanding)
     if (outstanding.length === 0) return settled(reply, wakes, [], 0)
-    if (sessions === null || wakes >= maxWakes || sessions.closed) {
+    // nothing that comes could wake it: spent, or a closed helper, whose
+    // waits end at once
+    if (sessions === null || policy.left === 0 || sessions.closed) {
       return spent(reply, wakes, outstanding)
     }
     if ((await sessions.list()).some((job) => job.status === 'running')) {

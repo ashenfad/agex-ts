@@ -229,6 +229,7 @@ export {
   split as splitNotes,
 } from './inbox'
 export { BEAT_EVERY, type Liveness, ORPHAN_AFTER, webLocks } from './liveness'
+export { type WakeDecision, WAKE_BUDGET, Wake } from './wake'
 export {
   CALLS_PREFIX,
   type Call,

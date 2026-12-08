@@ -1,7 +1,7 @@
 /** The scripted provider: the corpus's model steps as a provider's
  *  stream. */
 
-import type { ModelStep } from '@agex-ts/world/conformance'
+import type { ModelStep, Sent } from '@agex-ts/world/conformance'
 import { describe, expect, it } from 'vitest'
 import {
   type Message,
@@ -9,7 +9,7 @@ import {
   ScriptOverloaded,
   ScriptedProvider,
   newId,
-  texts,
+  sent,
 } from '../src/index'
 
 const step = (over: Partial<ModelStep>): ModelStep => ({
@@ -85,10 +85,10 @@ describe('the scripted provider', () => {
     expect(provider.transient(failed)).toBe(false)
   })
 
-  it("asks a function for each step, passing the request's texts", async () => {
-    const asked: (readonly string[])[] = []
-    const provider = new ScriptedProvider(async (sent) => {
-      asked.push(sent)
+  it("asks a function for each step, passing the request's parts as role and text", async () => {
+    const asked: (readonly Sent[])[] = []
+    const provider = new ScriptedProvider(async (parts) => {
+      asked.push(parts)
       return step({ text: 'ok' })
     })
     const messages: Message[] = [
@@ -106,10 +106,17 @@ describe('the scripted provider', () => {
         role: 'tool',
         parts: [{ kind: 'tool_result', callId: 'c', name: 'terminal', content: 'out' }],
       },
+      user('and b'),
+    ]
+    const want = [
+      ['user', 'first'],
+      ['assistant', 'hmm'],
+      ['tool', 'out'],
+      ['user', 'and b'],
     ]
     await collect(provider.stream(messages, [], {}))
-    expect(asked).toEqual([['first', 'hmm', 'out']])
-    expect(texts(messages)).toEqual(['first', 'hmm', 'out'])
+    expect(asked).toEqual([want])
+    expect(sent(messages)).toEqual(want)
   })
 
   it('stops on an abort after a delta, with no reply', async () => {

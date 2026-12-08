@@ -88,7 +88,7 @@ const chat = agent.session(ws)
 
 const out = await chat.say('make a flashcard app') // Outcome: status, text, head, events
 for await (const event of chat.stream('add a timer')) render(event) // TurnEvents as they happen
-chat.inbox.put('also add a shuffle button') // rides the next tool result
+chat.inbox.put('also add a shuffle button') // reaches the model after the next tool result
 chat.cancel('stopped by the user') // the turn ends cancelled, its work kept
 ```
 
@@ -282,9 +282,10 @@ session of the asking agent.
   with a note unread, it is woken when they come in, up to ten woken
   turns unless the ask sets a `budget`. Its reply then is its answer,
   and a turn that doesn't complete answers `failed`.
-- **Answers come back like notes.** One that lands during a turn rides
-  the next tool result; one that lands between turns waits for the
-  next, and `wake()` runs a turn that opens with it.
+- **Answers come back like notes.** One that lands during a turn goes
+  to the model with the next tool result, in a message of its own after
+  the round's results; one that lands between turns waits for the next,
+  and `wake()` runs a turn that opens with it.
 - **A delegate can be asked again while it works.** A resume of a
   running delegate (`sessions ask` with `resume`, or
   `chat.sessions?.ask(task, { resume })`) reaches it at its next tool

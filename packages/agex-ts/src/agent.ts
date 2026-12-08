@@ -11,8 +11,9 @@
  *
  * Each turn is one run inside `ws.turn`. The model is asked; the tools
  * it calls run against the workspace (each mutating call committed as it
- * lands); notes queued mid-turn ride the tool results; and the loop goes
- * round until the model answers without calling a tool. The turn's end
+ * lands); notes queued mid-turn go to the model in a message of their
+ * own after the round's tool results; and the loop goes round until the
+ * model answers without calling a tool. The turn's end
  * stores the run (agex's own record), settles the inbox, and lands one
  * commit stamped with how the run ended.
  */
@@ -96,6 +97,13 @@ export function limitReached(limit: number): string {
 }
 
 const notice = (limit: number) => `[${limitReached(limit)}]`
+
+/** The user message a round's notes go to the model in, after its tool
+ *  results: a model reads that slot as someone speaking, where text
+ *  inside a tool result reads as the tool's output, or as an injection. */
+function notesMessage(texts: readonly string[]): Message {
+  return { id: newId(), role: 'user', parts: [{ kind: 'text', text: texts.join('\n\n') }] }
+}
 
 /** The assistant message closing a cancelled or failed run. */
 export function closingNote(reason: string): Message {
@@ -217,8 +225,9 @@ export class Agent {
 }
 
 export interface SessionOptions {
-  /** Notes for the running turn, each landing on the next tool result.
-   *  The embedder's, so it outlives an agent replaced between turns. */
+  /** Notes for the running turn, each sent to the model after the next
+   *  round's tool results. The embedder's, so it outlives an agent
+   *  replaced between turns. */
   readonly inbox?: Inbox
   /** Tools of the embedder's own, in the world's tool shape; one named
    *  like a world tool replaces it. */
@@ -624,6 +633,8 @@ export class Session {
     let text = ''
     let calls: ToolCall[] = []
     let results: ToolResult[] = []
+    // the round's notes, rendered, for the message after its results
+    let held: string[] = []
     // the full images this turn has read, by SHA-256
     const fullImages = new Map<string, string>()
     // the ToolEnded a call still owes the stream, while it runs
@@ -636,7 +647,7 @@ export class Session {
       ...(opts.resume === true && { resume: true }),
       inbox: this.inbox,
       harness: HARNESS,
-      // a delegate's answer that lands mid-turn rides the next tool
+      // a delegate's answer that lands mid-turn goes with the next tool
       // result, as a note does; one that lands between turns waits for
       // the next
       ...(helper !== null && { sources: [(inbox: Inbox) => answerNotes(helper, inbox)] }),
@@ -773,17 +784,18 @@ export class Session {
             isError: called.isError,
             images: this.#vision ? await this.#kept(imagesOf(called)) : [],
           })
-          const delivered = await turn.deliver(called.text)
-          if (delivered.notes.length > 0) {
-            push({ kind: 'Delivered', notes: delivered.notes.map(deliveredNote) })
-            results[results.length - 1] = {
-              ...(results.at(-1) as ToolResult),
-              content: delivered.text,
+          done = this.#hooks.done?.() ?? false
+          if (!done) {
+            // a run that is done has no round left to read them in: they
+            // wait for the next turn
+            const delivered = await turn.deliverApart()
+            if (delivered.notes.length > 0) {
+              push({ kind: 'Delivered', notes: delivered.notes.map(deliveredNote) })
+              held.push(delivered.text)
             }
           }
           push(unended)
           unended = null
-          done = this.#hooks.done?.() ?? false
           if (done) break
         }
         if (done) {
@@ -798,6 +810,10 @@ export class Session {
           break
         }
         messages.push({ id: newId(), role: 'tool', parts: results })
+        if (held.length > 0) {
+          messages.push(notesMessage(held))
+          held = []
+        }
         calls = []
         if (limit !== null && spent >= limit && !told) {
           // a message of the person's, not a tool's result: models read a
@@ -842,6 +858,9 @@ export class Session {
               isError: true,
             }))
           messages.push({ id: newId(), role: 'tool', parts: [...results, ...left] })
+          // delivered: the stored run keeps them, as the turn's end
+          // settles them
+          if (held.length > 0) messages.push(notesMessage(held))
         }
         if (status === 'cancelled' || status === 'failed') messages.push(closingNote(note))
         if (cutting !== null && this.#calling !== null) await this.#stopCall(this.#calling)

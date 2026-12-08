@@ -6,7 +6,9 @@
  * (text, reasoning, tool calls, or a failure). Give a list of steps, or a
  * function that returns the next one (a conformance runner's
  * `clock.next`, which fires the scenario's outside events between
- * replies, and is passed the text of each message the request carried).
+ * replies, and is passed each part the request carried as
+ * `[role, text]`, the role `system`, `user`, `assistant`, or `tool` for
+ * a tool result).
  *
  * Tool calls get ids of their own (`call_1`, `call_2`, …), as a
  * provider's would. A step's `input_tokens` is the reply's reported
@@ -16,7 +18,7 @@
  * so a loop that asks once too often ends rather than hangs.
  */
 
-import { EXHAUSTED, type ModelStep } from '@agex-ts/world/conformance'
+import { EXHAUSTED, type ModelStep, type Sent } from '@agex-ts/world/conformance'
 import {
   type Provider,
   type ProviderEvent,
@@ -32,7 +34,8 @@ import { type Message, type Part, newId } from './record'
 function estimate(messages: readonly Message[]): number {
   return (
     50 +
-    texts(messages)
+    sent(messages)
+      .map(([, text]) => text)
       .join(' ')
       .split(/[\s",.:]+/)
       .filter((w) => w !== '').length
@@ -57,11 +60,11 @@ export class ScriptedProvider implements Provider {
   readonly name = SCRIPTED
   /** What each request sent, in order. */
   readonly seen: (readonly Message[])[] = []
-  readonly #next: (sent: readonly string[]) => ModelStep | Promise<ModelStep>
+  readonly #next: (sent: readonly Sent[]) => ModelStep | Promise<ModelStep>
   #calls = 0
 
   constructor(
-    steps: Iterable<ModelStep> | ((sent: readonly string[]) => ModelStep | Promise<ModelStep>),
+    steps: Iterable<ModelStep> | ((sent: readonly Sent[]) => ModelStep | Promise<ModelStep>),
   ) {
     if (typeof steps === 'function') {
       this.#next = steps
@@ -84,7 +87,7 @@ export class ScriptedProvider implements Provider {
     }
     check()
     this.seen.push([...messages])
-    const step = await untilAborted(this.#next(texts(messages)), signal)
+    const step = await untilAborted(this.#next(sent(messages)), signal)
     if (step.fail === 'provider') throw new ScriptOverloaded()
     if (step.fail === 'error') throw new Error('the scripted model failed')
     const parts: Part[] = []
@@ -151,10 +154,11 @@ function untilAborted<T>(value: T | Promise<T>, signal: AbortSignal | undefined)
   })
 }
 
-/** The text of each part a request carried, in order: what a script's
- *  `clock.next` is passed. */
-export function texts(messages: readonly Message[]): string[] {
-  const out: string[] = []
+/** Each part a request carried, in order, as a script's `clock.next`
+ *  is passed it: its role (a tool result's is `tool`, the rest their
+ *  message's) and its text. */
+export function sent(messages: readonly Message[]): Sent[] {
+  const out: Sent[] = []
   for (const message of messages) {
     for (const part of message.parts) {
       const text =
@@ -163,7 +167,7 @@ export function texts(messages: readonly Message[]): string[] {
           : part.kind === 'tool_result'
             ? part.content
             : ''
-      if (text !== '') out.push(text)
+      if (text !== '') out.push([part.kind === 'tool_result' ? 'tool' : message.role, text])
     }
   }
   return out

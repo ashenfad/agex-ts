@@ -125,7 +125,7 @@ export {
   toBase64,
   withFullImages,
 } from './media'
-export { SCRIPTED, ScriptOverloaded, ScriptedProvider, texts } from './scripted'
+export { SCRIPTED, ScriptOverloaded, ScriptedProvider, sent } from './scripted'
 export { AgexTraces } from './traces'
 export {
   Agent,

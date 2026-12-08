@@ -13,6 +13,7 @@ export {
   type Observation,
   type OpenOptions,
   type RunView,
+  type Sent,
   Clock,
   EXHAUSTED,
   applies,

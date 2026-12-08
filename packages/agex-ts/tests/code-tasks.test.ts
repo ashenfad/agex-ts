@@ -44,7 +44,7 @@ function routed(lead: Scripted[], helper: Scripted[] | ((brief: string) => Scrip
   const turns = new Map<string, number>()
   const briefs: string[] = []
   const provider = new ScriptedProvider((sent) => {
-    const first = sent[1] ?? ''
+    const first = sent[1]?.[1] ?? ''
     if (first.startsWith('LEAD')) {
       const next = lead.shift() ?? says('(the lead ran out)')
       return typeof next === 'function' ? next() : next

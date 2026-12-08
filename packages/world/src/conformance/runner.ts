@@ -117,6 +117,10 @@ export const EXHAUSTED: ModelStep = {
   input_tokens: 0,
 }
 
+/** One part of a request, as the clock takes it: its role (`system`,
+ *  `user`, `assistant`, or `tool` for a tool result) and its text. */
+export type Sent = readonly [role: string, text: string]
+
 /**
  * The scripted model: a harness calls {@link next} once per model call.
  * Events queued before the next model step fire inside that call
@@ -124,8 +128,9 @@ export const EXHAUSTED: ModelStep = {
  * `next` returns, and throws that step away).
  */
 export class Clock {
-  /** The texts of the last request, when the harness passed them. */
-  sent: readonly string[] | null = null
+  /** What the last request carried, part by part, when the harness
+   *  passed it. */
+  sent: readonly Sent[] | null = null
   /** More model calls were made than the script holds. */
   exhausted = false
   #steps: Step[] = []
@@ -149,8 +154,12 @@ export class Clock {
     this.#fire = fire
   }
 
-  async next(sent?: readonly string[]): Promise<ModelStep> {
-    if (sent !== undefined) this.sent = [...sent]
+  /** The next reply. `sent` is each part the request carried, as
+   *  `[role, text]`, when the harness passes it: what a scenario checks
+   *  to see whether a fold is in force (`folded`) and where notes went
+   *  (`notes_apart`). */
+  async next(sent?: readonly Sent[]): Promise<ModelStep> {
+    if (sent !== undefined) this.sent = sent.map(([role, text]) => [role, text] as const)
     while (this.#steps[0]?.kind === 'event') await this.#fire(this.#steps.shift() as EventStep)
     const step = this.#steps.shift()
     if (step === undefined) {
@@ -176,7 +185,7 @@ export interface Observation {
   readonly delegates: Readonly<Record<string, DelegateView>>
   /** Per turn, what its last model request carried, as the harness
    *  passed it to the clock (null: it passed nothing). */
-  readonly sent: readonly (readonly string[] | null)[]
+  readonly sent: readonly (readonly Sent[] | null)[]
   /** The folds the final workspace records, oldest first. */
   readonly folds: readonly Fold[]
   /** A fold's summary found in the stored conversation, which must
@@ -236,7 +245,7 @@ export async function runScenario(
   const turns: TurnEvent[][] = []
   const unused: number[] = []
   const endedAt: string[] = []
-  const sent: (readonly string[] | null)[] = []
+  const sent: (readonly Sent[] | null)[] = []
   const summaries: string[] = []
   const inForce: (string | null)[] = []
   let storedSummary: string | null = null
@@ -332,13 +341,13 @@ async function summaryStored(ws: Workspace): Promise<string | null> {
  *  of the first turn; one that isn't carries no summary. */
 function foldProblem(
   want: boolean,
-  sent: readonly string[] | null,
+  sent: readonly Sent[] | null,
   summaries: readonly string[],
   current: string | null,
   first: string,
 ): string | null {
   if (sent === null) return "the harness didn't pass the clock what it sent"
-  const text = sent.join('\n')
+  const text = sent.map(([, t]) => t).join('\n')
   const carried = summaries.filter((s) => s !== '' && text.includes(s))
   if (!want) return carried.length > 0 ? "its last request carried a fold's summary" : null
   if (current === null) return 'no fold is recorded to be in force'
@@ -348,6 +357,24 @@ function foldProblem(
   if (carried.length > 1) return "its last request carried another fold's summary too"
   if (first !== '' && text.includes(first)) {
     return `its last request still carried the first turn (${JSON.stringify(first)})`
+  }
+  return null
+}
+
+/** What's wrong with where a turn's last request put its notes: each
+ *  of `want` belongs in a user or system message, and in no tool
+ *  result. */
+function apartProblem(want: readonly string[], sent: readonly Sent[] | null): string | null {
+  if (sent === null) return "the harness didn't pass the clock what it sent"
+  for (const note of want) {
+    if (sent.some(([role, text]) => role === 'tool' && text.includes(note))) {
+      return `note ${JSON.stringify(note)} reached the model inside a tool result`
+    }
+    if (
+      !sent.some(([role, text]) => (role === 'user' || role === 'system') && text.includes(note))
+    ) {
+      return `note ${JSON.stringify(note)} didn't reach the model in a message of its own`
+    }
   }
   return null
 }
@@ -392,6 +419,10 @@ export function check(scenario: Scenario, seen: Observation): Map<string, string
         firstPrompt,
       )
       if (problem !== null) failures.set(`turn${n}.folded`, problem)
+    }
+    if (turn.notes_apart.length > 0) {
+      const problem = apartProblem(turn.notes_apart, seen.sent[i] ?? null)
+      if (problem !== null) failures.set(`turn${n}.notes_apart`, problem)
     }
     const starts = events.filter((e) => e.kind === 'RunStarted').length
     const ends = events.filter((e) => e.kind === 'RunEnded').length

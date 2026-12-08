@@ -20,6 +20,7 @@ import {
   Inbox,
   type Job,
   JobRunningError,
+  NOT_A_RUN,
   type RunOptions,
   SEPARATOR,
   ScopeClosedError,
@@ -29,10 +30,13 @@ import {
   type SessionsOptions,
   Store,
   type Workspace,
+  childRuns,
   coercePaths,
+  latestRun,
   noteId,
   petName,
   renderAnswer,
+  renderJobs,
   runAction,
   sessionsTool,
   untilSettled,
@@ -1672,6 +1676,322 @@ describe('an expired job', () => {
     await expect(sessions.result('scout')).rejects.toThrow(BranchExpiredError)
     await expect(sessions.pin('scout')).rejects.toThrow(/expired/)
     await expect(sessions.ask('again', { resume: 'scout' })).rejects.toThrow(BranchExpiredError)
+    await sessions.close()
+  })
+})
+
+/** Rewind when job `name` was last in use: its child's record and the
+ *  end of its latest run, both `ms` ago. A sweep measures idleness from
+ *  the later of the two. */
+async function age(sessions: Sessions, name: string, ms: number): Promise<void> {
+  const then = Date.now() - ms
+  await sessions.calls.records.change((rows) => {
+    const child = rows.children.get(name)
+    if (child !== undefined) rows.children.set(name, { ...child, touched: then })
+    const row = latestRun(rows, name)
+    if (row !== null && row.finished !== null) rows.calls.set(row.id, { ...row, finished: then })
+    return { result: undefined }
+  })
+}
+
+const IDLE = { idle: 60_000, minAge: 0 }
+const LONG_AGO = 120_000
+
+describe('the retention sweep', () => {
+  it('takes a finished, unpinned job past idle; the job stays and says why', async () => {
+    const sessions = helper(new Scripted({ '/workspace/notes.md': 'notes\n' }))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    expect(await store.sessions()).toContain(name)
+    await age(sessions, name, LONG_AGO)
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([name])
+    expect(await store.sessions()).not.toContain(name)
+    const [job] = await sessions.list()
+    expect(job?.status).toBe('expired')
+    expect(job?.finished).not.toBeNull() // when the run ended, not when it went
+    await expect(sessions.result(name)).rejects.toThrow(/sessions ask/)
+    await sessions.close()
+  })
+
+  it('spares a pinned job', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    await sessions.pin(name)
+    await age(sessions, name, LONG_AGO)
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([])
+    expect(await store.sessions()).toContain(name)
+    expect((await sessions.result(name)).text).toBe('done')
+    await sessions.close()
+  })
+
+  it('leaves a running job, whatever the clock says', async () => {
+    const runner = new Held()
+    const sessions = helper(runner)
+    const job = await sessions.ask('go')
+    await until(() => runner.started.length === 1)
+    await age(sessions, job.name, LONG_AGO)
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([])
+    expect(await store.sessions()).toContain(job.name)
+    runner.release()
+    await sessions.close()
+  })
+
+  it('leaves the idle clock alone on a read', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    await age(sessions, name, LONG_AGO)
+    await sessions.result(name)
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([name])
+    await sessions.close()
+  })
+
+  it('refuses a pin afterwards, and an un-pin changes nothing', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    await age(sessions, name, LONG_AGO)
+    await sessions.calls.sweep(IDLE)
+
+    await expect(sessions.pin(name)).rejects.toThrow(/already swept/)
+    expect((await sessions.list())[0]?.pinned).toBe(false)
+    const job = await sessions.pin(name, { pinned: false })
+    expect(job.status).toBe('expired')
+    expect(job.pinned).toBe(false)
+    await sessions.close()
+  })
+
+  it('takes a job again once it is un-pinned and idle from then', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    await sessions.pin(name)
+    await age(sessions, name, LONG_AGO)
+    expect(await sessions.calls.sweep(IDLE)).toEqual([])
+
+    const job = await sessions.pin(name, { pinned: false })
+    expect(job.pinned).toBe(false)
+    expect(await sessions.calls.sweep(IDLE)).toEqual([]) // touched just now
+
+    await age(sessions, name, LONG_AGO)
+    expect(await sessions.calls.sweep(IDLE)).toEqual([name])
+    await sessions.close()
+  })
+
+  it('leaves a spared job to the next sweep, unflagged', async () => {
+    const sessions = helper(new Scripted({}))
+    const first = (await sessions.ask('one', { name: 'beta', wait: true })).branch as string
+    const second = (await sessions.ask('two', { name: 'alpha', wait: true })).branch as string
+    for (const name of [first, second]) await age(sessions, name, LONG_AGO)
+
+    expect(await sessions.calls.sweep({ ...IDLE, spare: [first] })).toEqual([second])
+    expect(await store.sessions()).toContain(first)
+    const jobs = new Map((await sessions.list()).map((job) => [job.name, job]))
+    expect(jobs.get(first)?.status).not.toBe('expired')
+    expect(jobs.get(first)?.pinned).toBe(false)
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([first])
+    await sessions.close()
+  })
+
+  it('takes spared names in full: one name or a list, unknown ones ignored', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { name: 'backend', wait: true }))
+      .branch as string
+    expect(name).toBe('analyst.backend')
+    await age(sessions, name, LONG_AGO)
+
+    expect(await sessions.calls.sweep({ ...IDLE, spare: [name, 'nobody'] })).toEqual([])
+    expect(await sessions.calls.sweep({ ...IDLE, spare: name })).toEqual([])
+    expect(await sessions.calls.sweep(IDLE)).toEqual([name])
+    await sessions.close()
+  })
+
+  it('refuses a resume of what it took, and the fork point still answers', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    const base = await sessions.base(name)
+    await age(sessions, name, LONG_AGO)
+    await sessions.calls.sweep(IDLE)
+
+    await expect(sessions.ask('more notes', { resume: name })).rejects.toThrow(/nothing to resume/)
+    expect(await sessions.base(name)).toBe(base)
+    await sessions.close()
+  })
+
+  it('returns every name it took, sorted', async () => {
+    const sessions = helper(new Scripted({}))
+    const first = (await sessions.ask('one', { name: 'beta', wait: true })).branch as string
+    const second = (await sessions.ask('two', { name: 'alpha', wait: true })).branch as string
+    const third = (await sessions.ask('three', { name: 'gamma', wait: true })).branch as string
+    for (const name of [first, second]) await age(sessions, name, LONG_AGO)
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([second, first])
+    expect(await store.sessions()).toContain(third)
+    await sessions.close()
+  })
+
+  it('takes only what the table records, not what a name looks like', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    await (await store.fork(name, `${name}.finch`)).close()
+    const beside = await store.open(`${name}-notes`)
+    await beside.files.write('/workspace/mine.md', "a human's\n")
+    await beside.index.commit('mine')
+    await beside.close()
+
+    await age(sessions, name, LONG_AGO)
+    expect(await sessions.calls.sweep(IDLE)).toEqual([name])
+    const left = await store.sessions()
+    expect(left).not.toContain(name)
+    expect(left).toContain(`${name}.finch`)
+    expect(left).toContain(`${name}-notes`)
+    await sessions.close()
+  })
+
+  it('leaves an expired job alone the next time', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    await age(sessions, name, LONG_AGO)
+    expect(await sessions.calls.sweep(IDLE)).toEqual([name])
+    await age(sessions, name, LONG_AGO)
+    expect(await sessions.calls.sweep(IDLE)).toEqual([])
+    await sessions.close()
+  })
+
+  it('reads as expired through the tool, in prose', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    await age(sessions, name, LONG_AGO)
+    await sessions.calls.sweep(IDLE)
+
+    expect(renderJobs(await sessions.list())).toContain('expired')
+    const text = await runAction(sessions, { action: 'result', name })
+    expect(text).toContain('expired')
+    expect(text).toContain('sessions ask')
+    await sessions.close()
+  })
+
+  it('takes a held call’s scratch session and an idle delegate in one go', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    await age(sessions, name, LONG_AGO)
+    await (await store.fork('analyst', 'analyst.call-t9')).close()
+    const then = Date.now() - LONG_AGO
+    await sessions.calls.records.change((rows) => {
+      rows.calls.set('t9', {
+        ...NOT_A_RUN,
+        id: 't9',
+        tool: 'run_ts',
+        summary: 'print(1)',
+        state: 'held',
+        started: then,
+        finished: then,
+        error: false,
+        commit: null,
+        fork: 'analyst.call-t9',
+        owner: sessions.calls.owner,
+        locked: false,
+        beat: then,
+        killRequested: false,
+        landing: false,
+        detached: false,
+        noted: false,
+        heard: false,
+        scope: null,
+        run: null,
+        quiet: false,
+      })
+      return { result: undefined }
+    })
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([name, 'analyst.call-t9'].sort())
+    expect(await store.sessions()).not.toContain('analyst.call-t9')
+    expect((await sessions.calls.get('t9')).fork).toBeNull()
+    expect(await store.sessions()).not.toContain(name)
+    await sessions.close()
+  })
+
+  it('leaves a delegate its runner still holds', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    await age(sessions, name, LONG_AGO)
+    const job = (await sessions.list())[0] as Job
+    const live = sessions.calls.adopt(job.call as string, () => {})
+    try {
+      expect(await sessions.calls.sweep(IDLE)).toEqual([])
+    } finally {
+      live.forget()
+    }
+    expect(await sessions.calls.sweep(IDLE)).toEqual([name])
+    await sessions.close()
+  })
+
+  it('puts the record back when the delete fails, and throws', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    await age(sessions, name, LONG_AGO)
+    vi.spyOn(store, 'delete').mockRejectedValueOnce(new Error('disk full'))
+
+    await expect(sessions.calls.sweep(IDLE)).rejects.toThrow('disk full')
+    expect((await sessions.list())[0]?.status).not.toBe('expired')
+    expect(await store.sessions()).toContain(name)
+    expect(await sessions.calls.sweep(IDLE)).toEqual([name])
+    await sessions.close()
+  })
+
+  it('withdraws the answer it expires', async () => {
+    const sessions = helper(new Scripted({}))
+    const job = await sessions.ask('polish', { name: 'scout' })
+    await idle(sessions)
+    await age(sessions, job.name, LONG_AGO)
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([job.name])
+    expect(await sessions.inbox.pending()).toEqual([])
+    await sessions.close()
+  })
+
+  it('withdraws every run’s answer, and drops their outputs', async () => {
+    const sessions = helper(new Scripted({}))
+    const job = await sessions.ask('polish', { name: 'scout' })
+    await idle(sessions)
+    await sessions.ask('and the docs', { resume: job.name })
+    await idle(sessions)
+    expect(await answerNotes(sessions)).toHaveLength(2)
+    const runs = childRuns(await sessions.calls.records.rows(), job.name)
+    await age(sessions, job.name, LONG_AGO)
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([job.name])
+    expect(await sessions.inbox.pending()).toEqual([])
+    expect((await sessions.calls.records.outputs(runs.map((r) => r.id))).size).toBe(0)
+    await sessions.close()
+  })
+
+  it('leaves a job whose earlier answer a turn is reading', async () => {
+    const sessions = helper(new Scripted({}))
+    const job = await sessions.ask('polish', { name: 'scout' })
+    await idle(sessions)
+    await sessions.inbox.drain() // a turn is reading the first answer
+    await sessions.ask('and the docs', { resume: job.name })
+    await idle(sessions)
+    await age(sessions, job.name, LONG_AGO)
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([])
+    expect(await answerNotes(sessions)).toHaveLength(1) // the later answer stays too
+    await sessions.inbox.settle()
+    await sessions.close()
+  })
+
+  it('leaves a job while its answer is being read, and takes it once the turn ends', async () => {
+    const sessions = helper(new Scripted({}))
+    const job = await sessions.ask('polish', { name: 'scout' })
+    await idle(sessions)
+    await age(sessions, job.name, LONG_AGO)
+    await sessions.inbox.drain() // a turn is reading it now
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([])
+    await sessions.inbox.settle() // the turn ends
+    expect(await sessions.calls.sweep(IDLE)).toEqual([job.name])
     await sessions.close()
   })
 })

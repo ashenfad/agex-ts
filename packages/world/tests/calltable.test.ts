@@ -773,3 +773,51 @@ describe('turn scopes', () => {
     expect(await inbox.pending()).toEqual([])
   })
 })
+
+describe('the sweep', () => {
+  it('needs the store the table was built with', async () => {
+    await expect(new CallTable().sweep({ idle: 0 })).rejects.toThrow(/without store/)
+  })
+
+  it('deletes the scratch session a lost call left, once the call is over for idle', async () => {
+    const store = await Store.open(await newKV())
+    await (await store.open('s')).close()
+    await (await store.fork('s', 's.call-t1')).close()
+    const table = store.calls('s', { liveness: null })
+    const now = Date.now()
+    await table.records.change((rows) => {
+      rows.calls.set('t1', {
+        ...NOT_A_RUN,
+        id: 't1',
+        tool: 'run_ts',
+        summary: 'print(1)',
+        state: 'lost',
+        started: now,
+        finished: now,
+        error: false,
+        commit: null,
+        fork: 's.call-t1',
+        owner: 'gone',
+        locked: false,
+        beat: now,
+        killRequested: false,
+        landing: false,
+        detached: false,
+        noted: false,
+        heard: false,
+        scope: null,
+        run: null,
+        quiet: false,
+      })
+      rows.next = 2
+      return { result: undefined }
+    })
+
+    expect(await table.sweep({ idle: 3_600_000 })).toEqual([])
+    expect(await store.sessions()).toContain('s.call-t1')
+    expect(await table.sweep({ idle: 0, minAge: 0 })).toEqual(['s.call-t1'])
+    expect(await store.sessions()).not.toContain('s.call-t1')
+    expect((await table.get('t1')).fork).toBeNull()
+    table.close()
+  })
+})

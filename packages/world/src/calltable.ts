@@ -779,9 +779,11 @@ export interface CallTableOptions {
   /** The session's inbox, where the table tells the agent about a call
    *  it is owed a note about. */
   readonly inbox?: Inbox | null
-  /** Where each delegate child's inbox is (the `Store`), so a run found
-   *  lost has the follow-ups sent to it taken back out of its child's. */
-  readonly store?: InboxSource | null
+  /** The `Store` the session is in: where each delegate child's inbox
+   *  is, so a run found lost has the follow-ups sent to it taken back out
+   *  of its child's, and where {@link CallTable.sweep} deletes the
+   *  sessions finished work left behind. */
+  readonly store?: SessionSource | null
   /** How many finished calls are kept ({@link KEEP}). */
   readonly keep?: number
   /** The lease and polling periods, in milliseconds. */
@@ -795,16 +797,30 @@ export interface CallTableOptions {
   readonly liveness?: Liveness | null
 }
 
-/** What opens a session's inbox by name: the `Store`. */
-export interface InboxSource {
+/** What {@link CallTable.sweep} takes. */
+export interface SweepOptions {
+  /** How long, in milliseconds, a session goes unused before it goes. */
+  readonly idle: number
+  /** Children this sweep leaves alone, by their full names as
+   *  `store.sessions()` lists them; a name no child has is ignored. */
+  readonly spare?: string | Iterable<string>
+  /** `Store.delete`'s grace period, in seconds as it takes it, for the
+   *  commits a deleted session leaves behind (default an hour). */
+  readonly minAge?: number
+}
+
+/** The sessions a table reaches by name, besides its own: the `Store`. */
+export interface SessionSource {
   inbox(session: string): Inbox
+  exists(session: string): Promise<boolean>
+  delete(sessions: string | Iterable<string>, opts?: { minAge?: number }): Promise<void>
 }
 
 /** The calls one session's tools run: see the module's comment. */
 export class CallTable {
   readonly #records: CallStore
   readonly #inbox: Inbox | null
-  readonly #store: InboxSource | null
+  readonly #store: SessionSource | null
   readonly #keep: number
   readonly #beatEvery: number
   readonly #orphanAfter: number
@@ -1346,6 +1362,137 @@ export class CallTable {
         setTimeout(r, left === null ? this.#pollEvery : Math.min(left, this.#pollEvery)),
       )
     }
+  }
+
+  // ---------- sweeping ----------
+
+  /**
+   * Delete the sessions the table's finished work left behind once they
+   * have gone `idle` milliseconds unused; returns the sessions deleted,
+   * sorted. Needs the `store` the table was built with.
+   *
+   * Two kinds go. The scratch session of a call that ended `held` or
+   * `lost`, holding work that never landed, `idle` after the call ended;
+   * its row stays, without a {@link Call.fork}, until the table forgets
+   * it. And the branch of a delegate's child that is not pinned
+   * ({@link pin}), has no run in flight (anywhere on a shared table, or
+   * here until its runner lets go), has no answer a turn is reading (its
+   * note delivered and not yet settled), and has gone `idle` since the
+   * later of its last ask, pin or un-pin ({@link Child.touched}) and the
+   * end of its last run. Reads change nothing of that. The child's record
+   * stays, marked {@link Child.expired}, so a later resume is told why it
+   * cannot; its runs' answers go with the branch they describe, and so
+   * do their notes while pending.
+   *
+   * Only what the table records is swept: a delegate's own delegates are
+   * in its child's table, and a session whose name merely looks like a
+   * child's is not one. `spare` is for an embedder with retention rules
+   * of its own, where a pin would outlast the reason.
+   *
+   * A child is marked expired before its branch is deleted, in one
+   * change, so no run starts on a branch about to go: a run starting
+   * meanwhile is found in flight and spares it. A delete that fails puts
+   * the records back and throws. A scratch session that fails to go is
+   * left for the next sweep.
+   *
+   * @throws Error for a table built without `store`.
+   */
+  async sweep(opts: SweepOptions): Promise<string[]> {
+    const store = this.#store
+    if (store === null) {
+      throw new Error('this call table was built without store, so it has no sessions to sweep')
+    }
+    const grace = opts.minAge === undefined ? {} : { minAge: opts.minAge }
+    await this.reconcile()
+    const cutoff = this.#now() - opts.idle
+    const spare = opts.spare ?? []
+    const spared = new Set(typeof spare === 'string' ? [spare] : spare)
+    const states = await this.#noteStates()
+    const [forks, before] = await this.#records.change((rows) => {
+      // Read after the rows, so a run whose row reads finished but whose
+      // runner is still letting go of its branch counts as in flight.
+      const live = new Set(this.#live.keys())
+      const forks = new Map<string, string>()
+      for (const c of rows.calls.values()) {
+        if (
+          (c.state === 'held' || c.state === 'lost') &&
+          c.fork !== null &&
+          c.finished !== null &&
+          c.finished <= cutoff
+        ) {
+          forks.set(c.id, c.fork)
+        }
+      }
+      const before = new Map<string, Child>()
+      for (const [name, child] of rows.children) {
+        const runs = childRuns(rows, name)
+        const last = runs.at(-1)
+        if (
+          spared.has(name) ||
+          child.expired ||
+          child.pinned ||
+          last === undefined ||
+          runs.some((r) => r.state === 'running' || live.has(r.id)) ||
+          Math.max(child.touched, last.finished ?? 0) > cutoff ||
+          runs.some((r) => states.get(noteId(r.id, r.owner)) === 'delivered')
+        ) {
+          continue
+        }
+        before.set(name, child)
+      }
+      for (const [name, child] of before) rows.children.set(name, { ...child, expired: true })
+      return { result: [forks, before] as const }
+    })
+    const swept: string[] = []
+    for (const fork of new Set(forks.values())) {
+      try {
+        if (await store.exists(fork)) await store.delete(fork, grace)
+        swept.push(fork)
+      } catch (e) {
+        warn(`sweeping session ${fork} failed; the next sweep tries again`, e)
+      }
+    }
+    if (forks.size > 0) {
+      const gone = new Set(swept)
+      await this.#records.change((rows) => {
+        for (const [id, fork] of forks) {
+          const row = rows.calls.get(id)
+          if (row !== undefined && row.fork === fork && gone.has(fork)) {
+            rows.calls.set(id, { ...row, fork: null })
+          }
+        }
+        return { result: undefined, removed: this.trim(rows) }
+      })
+    }
+    if (before.size > 0) {
+      const names = [...before.keys()].sort()
+      try {
+        await store.delete(names, grace)
+      } catch (e) {
+        await this.#records.change((rows) => {
+          for (const [name, old] of before) {
+            if (rows.children.get(name)?.expired === true) rows.children.set(name, old)
+          }
+          return { result: undefined }
+        })
+        throw e
+      }
+      const rows = await this.#records.rows()
+      const gone = names.flatMap((name) => childRuns(rows, name))
+      await this.#withdraw(gone)
+      await this.#records.change(() => ({
+        result: undefined,
+        removed: new Set(gone.map((r) => r.id)),
+      }))
+      swept.push(...names)
+    }
+    return swept.sort()
+  }
+
+  /** Every note's state in the table's inbox, by id. */
+  async #noteStates(): Promise<Map<string, string>> {
+    if (this.#inbox === null) return new Map()
+    return new Map((await this.#inbox.store.rows()).map((row) => [row.id, row.state]))
   }
 
   // ---------- leases ----------

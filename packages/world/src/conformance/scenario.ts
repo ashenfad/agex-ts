@@ -84,9 +84,13 @@ export interface CommitExp {
 /** One delegate, by the name it was asked under: how its answer came
  *  back (its status, and words its text must hold), the woken turns it
  *  took (null: unchecked), and the delegates of its own it answered
- *  without hearing from. */
+ *  without hearing from. `killed` is a delegate a stop reached (a kill
+ *  of its row, or the stop of the turn that asked); its asker was told,
+ *  in a note, that it stopped before it answered. `unsaid` is one asked
+ *  in a turn a checkout cut: no answer came back, and its helper no
+ *  longer lists it. */
 export interface DelegateExp {
-  readonly status: 'answered' | 'declined' | 'capped' | 'failed'
+  readonly status: 'answered' | 'declined' | 'capped' | 'failed' | 'killed' | 'unsaid'
   readonly mentions: readonly string[]
   readonly wakes: number | null
   readonly unread: readonly string[]

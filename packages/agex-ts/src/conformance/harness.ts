@@ -94,6 +94,14 @@ export class AgexHarnessSession implements HarnessSession {
 export const agexHarness: Harness = {
   name: 'agex',
   capabilities: new Set(['resume', 'keeps-aborted-runs', 'compaction', 'delegation']),
+  knownGaps: {
+    'a-cancel-stops-the-turns-own-delegates': {
+      'delegate.scout.status':
+        "a cancelled turn doesn't stop the delegates it asked: the session doesn't attach its sessions helper's call table to the workspace, so ending the turn cancelled closes no scope there",
+      'delegate.scout.mentions':
+        'the same gap: the delegate the cancel should have stopped answers, so no note says it stopped',
+    },
+  },
   async open(ws, clock, opts) {
     return new AgexHarnessSession(ws, clock, opts)
   },

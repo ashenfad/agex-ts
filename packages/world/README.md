@@ -826,10 +826,15 @@ exported scenarios, synced with `scripts/sync-corpus.mjs`) and a runner:
 through a scripted model, and `check` says how it differs from what the
 scenario expects (including a turn that leaves script steps unused:
 a harness that stops early). A harness declares its capabilities, and the
-scenarios it covers apply. The package's own reference harness passes
-every scenario, tiers 0 to 5; with `delegation`, a harness hands
-the runner a `CorpusDelegates`, which runs each delegate as a session of
-that harness through `untilSettled`.
+scenarios it covers apply, and `knownGaps` names the checks a harness is
+known to fail, so a gap that closes is noticed. The package's own
+reference harness passes every scenario, tiers 0 to 5; with
+`delegation`, a harness hands the runner a `CorpusDelegates`, which runs
+each delegate as a session of that harness through `untilSettled`, and
+attaches its helper's call table to the workspace
+(`ws.attachCalls(sessions.calls)`), so a turn that ends cancelled stops
+the delegates it asked. A checkout act unsays the turns it cuts, as a
+host's edit does: a quiet cancel of their runs on that table.
 
 The same script syncs nontainer's ws-git scripts and trace cases into
 `tests/`, which the ws-git verb and the trace renderer replay.

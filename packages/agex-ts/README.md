@@ -369,8 +369,9 @@ for a key in the page.
 corpora, so the two stay aligned on meaning: nontainer's harness corpus
 (sessions, endings, the inbox, folding and delegation; `agexHarness`)
 and agex's shape corpus (tasks, `AgexTasks`; agent-defined tasks,
-`runCodeScenario`). Every scenario that applies passes; tables and
-arrays aren't carried yet.
+`runCodeScenario`). Every scenario that applies passes, except the
+checks `agexHarness.knownGaps` names (a cancelled turn doesn't yet stop
+the delegates it asked); tables and arrays aren't carried yet.
 
 `scripts/smoke.mjs` runs sessions, folding, delegation, tasks and
 agent-defined tasks on each real provider whose key is set

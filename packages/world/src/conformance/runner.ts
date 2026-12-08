@@ -78,7 +78,8 @@ export interface Harness {
 }
 
 /** One delegate as the scenario saw it: the answer its asker got
- *  (`status` empty when none came), the woken turns it took, the
+ *  (`status` empty when none came, `unsaid` for one a checkout's cut
+ *  took back), the woken turns it took, the
  *  delegates of its own it answered without hearing from, whether its
  *  runner returned with writes uncommitted, and the steps of its
  *  script it left unused. */
@@ -239,6 +240,7 @@ export async function runScenario(
   })
 
   const turns: TurnEvent[][] = []
+  const runIds: (string | null)[] = []
   const unused: number[] = []
   const endedAt: string[] = []
   const sent: (readonly Sent[] | null)[] = []
@@ -249,7 +251,9 @@ export async function runScenario(
     for (const act of scenario.acts) {
       if (act.kind === 'turn') {
         clock.load(act.steps)
-        turns.push(act.resume ? await session.resume() : await session.turn(act.prompt))
+        const events = act.resume ? await session.resume() : await session.turn(act.prompt)
+        turns.push(events)
+        runIds.push(events.find((e) => e.kind === 'RunStarted')?.runId ?? null)
         unused.push(clock.left)
         endedAt.push(ws.head)
         sent.push(clock.sent)
@@ -259,6 +263,7 @@ export async function runScenario(
           if (!summaries.includes(fold.summary)) summaries.push(fold.summary)
         inForce.push(recorded.at(-1)?.summary ?? null)
       } else if (act.kind === 'checkout') {
+        await unsay(ws, helper, runIds, act.after_turn)
         await ws.checkout(endedAt[act.after_turn - 1] as string)
       } else {
         const child = await ws.fork(act.name, { inherit: act.inherit })
@@ -312,6 +317,23 @@ export async function runScenario(
       await ws.close()
     }
   }
+}
+
+/** Unsay the turns after the `afterTurn`-th, as a host's edit that cuts
+ *  them does: a quiet cancel of their runs on the session's call table,
+ *  the `sessions` helper's when there is one. A run a kept turn also ran
+ *  under (a resume continues one in place) is not cut. */
+async function unsay(
+  ws: Workspace,
+  helper: Sessions | null,
+  runIds: readonly (string | null)[],
+  afterTurn: number,
+): Promise<void> {
+  const kept = new Set(runIds.slice(0, afterTurn))
+  const cut = new Set<string>()
+  for (const run of runIds.slice(afterTurn)) if (run !== null && !kept.has(run)) cut.add(run)
+  const table = helper?.calls ?? ws.calls
+  if (cut.size > 0 && table !== null) await table.cancel({ runs: [...cut].sort(), quiet: true })
 }
 
 /** A summary of one of `ws`'s folds that its stored conversation holds,

@@ -1000,7 +1000,10 @@ export class Inbox {
 
   /** Renew every delivery under an attempt this object holds that has
    *  made progress within `maxHold`: what the beat does every
-   *  `beatEvery`. */
+   *  `beatEvery`. A delivery another owner has taken up (a claim this
+   *  object made, which another adopted) is that owner's to renew: its
+   *  owner stays, so it is recovered when that owner is gone, not this
+   *  one. */
   async renew(): Promise<void> {
     const now = this.#now()
     const cap = this.#maxHold
@@ -1012,8 +1015,9 @@ export class Inbox {
     await this.#change((rows) => {
       const at = this.#now()
       for (const row of rows) {
-        if (row.state === 'delivered' && held.has(row.attempt as string))
-          Object.assign(row, { owner, at })
+        if (row.state !== 'delivered' || !held.has(row.attempt as string)) continue
+        if (row.owner !== null && row.owner !== owner) continue
+        Object.assign(row, { owner: owner ?? row.owner, at })
       }
       return { result: undefined }
     })

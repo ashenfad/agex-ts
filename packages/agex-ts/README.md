@@ -295,6 +295,10 @@ session of the asking agent.
   `chat.sessions?.ask(task, { resume })`) reaches it at its next tool
   result, from its own session's inbox; one it never reads starts its
   next run. Either way an answer covers the follow-up.
+- **A turn that ends cancelled stops the delegates it asked,** as does
+  one that ends interrupted, and the session's inbox gets a note for
+  each saying it stopped before it answered (its job reads `killed`).
+  Delegates an earlier turn asked run on.
 - **The jobs are the workspace's, not the agent's.** A new `Agent` for
   the next turn finds the same helper (`Sessions.of(ws)`, from
   `@agex-ts/world`): its new
@@ -369,9 +373,8 @@ for a key in the page.
 corpora, so the two stay aligned on meaning: nontainer's harness corpus
 (sessions, endings, the inbox, folding and delegation; `agexHarness`)
 and agex's shape corpus (tasks, `AgexTasks`; agent-defined tasks,
-`runCodeScenario`). Every scenario that applies passes, except the
-checks `agexHarness.knownGaps` names (a cancelled turn doesn't yet stop
-the delegates it asked); tables and arrays aren't carried yet.
+`runCodeScenario`). Every scenario that applies passes; tables and
+arrays aren't carried yet.
 
 `scripts/smoke.mjs` runs sessions, folding, delegation, tasks and
 agent-defined tasks on each real provider whose key is set

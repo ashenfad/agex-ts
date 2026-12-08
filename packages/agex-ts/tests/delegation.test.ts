@@ -112,6 +112,15 @@ async function landed(session: Session): Promise<void> {
   }
 }
 
+/** Until `check` holds, or ten seconds pass. */
+async function until(check: () => Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 10_000
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error('timed out')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
 describe('delegation', () => {
   it('a delegate does the work, and its answer comes back', async () => {
     const { agent } = routed({
@@ -269,10 +278,10 @@ describe('asking a delegate still working', () => {
 })
 
 describe('a cancel', () => {
-  it('stops waiting on a delegate, which runs on and answers the next turn', async () => {
+  it('stops the delegate the turn asked, and tells the parent in a note', async () => {
     const hold = held(says('found it'))
     const { agent } = routed({
-      LEAD: [ask('scout', 'SCOUT take your time', { wait: true }), says('heard')],
+      LEAD: [ask('scout', 'SCOUT take your time', { wait: true }), says('unreachable')],
       SCOUT: [hold.step],
     })
     const chat = delegating(agent)
@@ -281,13 +290,41 @@ describe('a cancel', () => {
     chat.cancel('stopped by the person')
     const outcome = await running
     expect([outcome.status, outcome.message]).toEqual(['cancelled', 'stopped by the person'])
-    expect((await helperOf(chat).list())[0]?.status).toBe('running')
+    // the scout's model call is held: once it returns, its run sees the stop
     hold.release()
     await landed(chat)
-    const woken = await chat.wake()
-    expect(woken.text).toBe('heard')
-    const opening = messageText((await chat.runs()).at(-1)?.messages[0] as never)
-    expect(opening).toMatch(/found it/)
+    expect((await helperOf(chat).list())[0]?.status).toBe('killed')
+    const [note, ...rest] = await chat.inbox.pending()
+    expect(rest).toEqual([])
+    expect(note?.text).toContain('stopped before it answered')
+  })
+
+  it('leaves running a delegate an earlier turn asked', async () => {
+    const hold = held(says('found it'))
+    const { agent } = routed({
+      LEAD: [
+        ask('scout', 'SCOUT take your time'),
+        says('asked'),
+        ask('other', 'OTHER take your time', { wait: true }),
+        says('unreachable'),
+      ],
+      SCOUT: [hold.step],
+      OTHER: [async () => new Promise<never>(() => {})],
+    })
+    const chat = delegating(agent)
+    await chat.say('LEAD start the scout')
+    await hold.started
+    const running = chat.say('LEAD and the other')
+    await until(async () => (await helperOf(chat).list()).length === 2)
+    chat.cancel()
+    expect((await running).status).toBe('cancelled')
+    const jobs = new Map((await helperOf(chat).list()).map((j) => [j.name, j.status]))
+    expect(jobs.get('lead.scout')).toBe('running')
+    hold.release()
+    await until(async () => (await helperOf(chat).list()).some((j) => j.status === 'answered'))
+    expect(
+      new Map((await helperOf(chat).list()).map((j) => [j.name, j.status])).get('lead.scout'),
+    ).toBe('answered')
   })
 })
 

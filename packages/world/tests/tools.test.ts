@@ -99,6 +99,38 @@ describe('ws.terminal', () => {
     await ws.close()
   })
 
+  it('calls run beside each other inside one each keep their own cwd', async () => {
+    const ws = await open({
+      commands: {
+        both: commandFactory(({ ws: w }) => async (ctx) => {
+          const runs = await Promise.all([
+            w.terminal('pwd && echo a > out.txt && ls', { cwd: 'a' }),
+            w.terminal('cd ../b && pwd && echo b > out.txt', { cwd: 'a' }),
+          ])
+          ctx.stdout.write(
+            runs.map((r) => `${r.cwd} ${r.stdout.trim().replace(/\n/g, ' ')}`).join('\n'),
+          )
+        }),
+        twice: commandFactory(({ ws: w }) => async (ctx) => {
+          for (const dir of ['a', 'b'])
+            ctx.stdout.write((await w.terminal('pwd', { cwd: dir })).stdout)
+        }),
+      },
+    })
+    await ws.files.write('a/keep.txt', '')
+    await ws.files.write('b/keep.txt', '')
+    expect((await ws.terminal('both')).stdout).toBe(
+      '/workspace/a /workspace/a keep.txt out.txt\n/workspace/b /workspace/b',
+    )
+    expect(await ws.files.readText('a/out.txt')).toBe('a\n')
+    expect(await ws.files.readText('b/out.txt')).toBe('b\n')
+    expect((await ws.terminal('twice && twice')).stdout).toBe(
+      '/workspace/a\n/workspace/b\n/workspace/a\n/workspace/b\n',
+    )
+    expect(ws.files.fs.getcwd()).toBe('/workspace')
+    await ws.close()
+  })
+
   it('reports failures as results: not found, parse errors, failing commands', async () => {
     const ws = await open()
     expect(await ws.terminal('nope')).toMatchObject({

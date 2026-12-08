@@ -34,7 +34,7 @@ import {
   parseBlob,
   virtualParents,
 } from './agentgit'
-import { AttachFS, SubtreeFS } from './attach'
+import { AttachFS, CallFS, type Stance, SubtreeFS } from './attach'
 import { WorkspaceCache } from './cache'
 import type { CallTable } from './calltable'
 import { WorkspaceCompaction } from './compaction'
@@ -401,9 +401,10 @@ export class Workspace {
   readonly #hostObjects: Map<string, HostEntry>
   readonly #reader: KeyReader
   readonly #commands: Map<string, CommandHandler>
-  /** Stops the shell script running, while one is. */
-  #shell: AbortController | null = null
-  /** The call a shell script runs in, while one does: the commands'
+  /** Stop the shell scripts running: more than one while a command
+   *  runs another script inside its own (its `ws`). */
+  readonly #shells = new Set<AbortController>()
+  /** The call shell scripts run in, while any does: the commands'
    *  workspace is part of it. */
   #shellCall: symbol | null = null
   /** The call-table row of the tool call running here now, if its
@@ -450,7 +451,8 @@ export class Workspace {
         : new ViewFS(this.#fs, settings.root, (record) =>
             wt.set(VIEW_KEY, encodeView(record.paths, record.seed)),
           )
-    this.#top = new AttachFS(this.#view ?? this.#fs, settings.root)
+    const own = this.#fs
+    this.#top = new AttachFS(this.#view ?? own, settings.root, (abs) => own.resetCwd(abs))
     this.#patterns = new Patterns(settings.ignore)
     this.#cache = settings.cache ? new WorkspaceCache(reader, open) : null
 
@@ -675,15 +677,14 @@ export class Workspace {
 
   async #runCode(code: string, cwd: string | undefined): Promise<CodeResult> {
     this.#checkOpen()
-    const outer = this.#outerCwd()
-    const refused = await this.#enterCwd(cwd)
-    if (refused !== null) {
+    const entered = await this.#enterCwd(cwd)
+    if (typeof entered === 'string') {
       return {
         stdout: '',
         stderr: '',
         images: [],
         value: null,
-        error: { name: 'Error', message: refused },
+        error: { name: 'Error', message: entered },
         truncated: false,
         duration: 0,
         commit: null,
@@ -694,14 +695,13 @@ export class Workspace {
     }
     let ended: string
     let out: Awaited<ReturnType<Kernel['run']>>
-    this.#running += 1
     try {
       const active = this.#queue.active
       const call: HostCall = { ws: this.#asPartOf(() => active) }
       // one read: the run's env and its secrets' names checked together
       const config = this.configuration()
       out = await this.#kernelFor().run(code, {
-        fs: this.#top,
+        fs: entered,
         cache: this.#cache,
         env: { ...config.variables },
         secrets: Object.keys(config.secrets).sort(),
@@ -711,8 +711,7 @@ export class Workspace {
         settings: this.#settings.profile.code ?? {},
       })
     } finally {
-      this.#running -= 1
-      ended = await this.#leaveCwd(outer)
+      ended = await this.#leaveCwd(entered)
     }
     const { ui, ...rest } = out
     const { artifacts, notes } =
@@ -721,45 +720,38 @@ export class Workspace {
     return { ...rest, commit, artifacts, uiNotes: notes, cwd: ended }
   }
 
-  /** Move to where a call starts: `cwd`, absolute or relative to the
-   *  root, or the root itself. Why it can't, or null once it has. */
-  async #enterCwd(cwd: string | undefined): Promise<string | null> {
-    const target = normalize(resolve(cwd ?? this.root, this.root))
-    if (this.#top.getcwd() === target) return null
+  /**
+   * Where a call starts, as a filesystem of its own (a {@link CallFS}):
+   * at `cwd`, absolute or relative to the root, or at the root itself
+   * (`/` when there is none). Its working directory is the call's alone,
+   * so a call run inside it or beside it doesn't move it. Why it can't
+   * start there, or the filesystem.
+   */
+  async #enterCwd(cwd: string | undefined): Promise<CallFS | string> {
+    let stance: Stance
     try {
-      if (!(await this.#top.isDir(target))) return `cwd: no such directory: ${cwd}`
-      await this.#top.chdir(target)
+      if (cwd === undefined) {
+        const home = (await this.#top.isDir(this.root)) ? this.root : '/'
+        stance = await this.#top.stanceAt(home)
+      } else {
+        const target = normalize(resolve(cwd, this.root))
+        if (!(await this.#top.isDir(target))) return `cwd: no such directory: ${cwd}`
+        stance = await this.#top.stanceAt(target, cwd)
+      }
     } catch (e) {
       if (e instanceof FsError) return `cwd: ${describeFsError(e)}`
       throw e
     }
-    return null
+    this.#running += 1
+    return new CallFS(this.#top, stance)
   }
 
-  /** Where the call running now stands, for one starting inside it
-   *  (a host method's `call.ws`) to move back to; null with none
-   *  running. */
-  #outerCwd(): string | null {
-    return this.#running === 0 ? null : this.#top.getcwd()
-  }
-
-  /** After a call: where it ended, with the filesystem moved back to
-   *  where the call it ran inside stands (`outer`), or else to where
-   *  the next call starts (the root, or `/` without one). */
-  async #leaveCwd(outer: string | null): Promise<string> {
-    const ended = this.#top.getcwd()
-    if (outer === null) {
-      await this.#homeCwd()
-      return ended
-    }
-    try {
-      await this.#top.chdir(outer)
-    } catch (e) {
-      // the inner call removed where the outer one stood
-      if (!(e instanceof FsError)) throw e
-      await this.#homeCwd()
-    }
-    return ended
+  /** After a call: where it ended. Once no call runs, the session's
+   *  filesystem stands where the host's next look expects it: the root. */
+  async #leaveCwd(fs: CallFS): Promise<string> {
+    this.#running -= 1
+    if (this.#running === 0) await this.#homeCwd()
+    return fs.getcwd()
   }
 
   /** Stand at the root, or at `/` when there is none to stand in. */
@@ -801,8 +793,8 @@ export class Workspace {
    */
   interrupt(opts: CallMark = {}): boolean {
     if (opts.call !== undefined && opts.call !== this.#callId) return false
-    if (this.#shell !== null) {
-      this.#shell.abort()
+    if (this.#shells.size > 0) {
+      for (const shell of this.#shells) shell.abort()
       return true
     }
     return this.#kernel?.interrupt() ?? false
@@ -963,20 +955,18 @@ export class Workspace {
 
   async #terminal(command: string, cwd: string | undefined): Promise<TerminalResult> {
     this.#checkOpen()
-    const outer = this.#outerCwd()
-    const refused = await this.#enterCwd(cwd)
-    if (refused !== null) {
-      return { stdout: '', exitCode: 1, stderr: refused, truncated: false, commit: null, cwd: null }
+    const entered = await this.#enterCwd(cwd)
+    if (typeof entered === 'string') {
+      return { stdout: '', exitCode: 1, stderr: entered, truncated: false, commit: null, cwd: null }
     }
     const controller = new AbortController()
-    this.#shell = controller
+    this.#shells.add(controller)
     this.#shellCall = this.#queue.active
     let stdout = ''
     let stderr = ''
     let exitCode = 0
-    this.#running += 1
     try {
-      stdout = await execute(command, this.#top, {
+      stdout = await execute(command, entered, {
         commands: this.#commands,
         env: shellEnv(this.configuration(), this.root),
         signal: controller.signal,
@@ -997,11 +987,10 @@ export class Workspace {
         throw e
       }
     } finally {
-      this.#running -= 1
-      this.#shell = null
-      this.#shellCall = null
+      this.#shells.delete(controller)
+      if (this.#shells.size === 0) this.#shellCall = null
     }
-    const ended = await this.#leaveCwd(outer)
+    const ended = await this.#leaveCwd(entered)
     const limit = this.#settings.profile.code?.maxObservation ?? DEFAULT_MAX_OBSERVATION
     const cut = stdout.length > limit || stderr.length > limit
     const commit = this.#wt === null ? null : await this.autoCommit({ tool: 'terminal' })

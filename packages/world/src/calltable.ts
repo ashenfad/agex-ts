@@ -748,17 +748,19 @@ export class CallTable {
   }
 
   /**
-   * Forget the oldest finished calls in `rows` past `keep`, inside a
-   * change of {@link records}; the ids whose outputs go with them, for
-   * the change to remove. A call whose work is kept on a scratch session
-   * stays, and with an inbox, so does a call the agent is still owed a
-   * note about, until a reconcile has told it: the note is made from the
-   * row.
+   * Forget the calls in `rows` that finished longest ago, past `keep`,
+   * inside a change of {@link records}; the ids whose outputs go with
+   * them, for the change to remove. Oldest by when each ended, not when
+   * it started, so a long call isn't forgotten as it finishes. A call
+   * whose work is kept on a scratch session stays, and with an inbox, so
+   * does a call the agent is still owed a note about, until a reconcile
+   * has told it: the note is made from the row.
    */
   trim(rows: CallRows): Set<string> {
-    const finished = [...rows.calls.values()].filter(
-      (c) => c.state !== 'running' && c.fork === null && !(this.#inbox !== null && owed(c)),
-    )
+    const finished = [...rows.calls.values()]
+      .filter((c) => c.state !== 'running' && c.fork === null && !(this.#inbox !== null && owed(c)))
+      // stable: calls that ended together go in the order they started
+      .sort((a, b) => (a.finished ?? a.started) - (b.finished ?? b.started))
     const doomed = finished.slice(0, Math.max(0, finished.length - this.#keep))
     for (const call of doomed) rows.calls.delete(call.id)
     return new Set(doomed.map((c) => c.id))

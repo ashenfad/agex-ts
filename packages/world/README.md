@@ -35,8 +35,9 @@ await ws.close() // stops its code worker: a Node process waits on it
 - **A store** is one kvgit repository on any `KVStore` (memory,
   IndexedDB, SQLite). Each session is a branch named by its id, and
   exists exactly when its branch does. `store.sessions()`, `exists`,
-  `delete` (with its tags, then garbage collection), `clean`, `fork`,
-  and `resolve('session@ref')` for a frozen view.
+  `delete` (the session's name, tags, inbox and calls), `clean` (collect
+  the commits deletes leave, when the embedder chooses), `fork`, and
+  `resolve('session@ref')` for a frozen view.
 - **A workspace** is one session, opened with `store.open(id)`. A new
   session starts with its root directory (`/workspace` by default),
   committed as `{tool: 'init'}`. No commit holds a working directory:
@@ -617,7 +618,7 @@ await calls.wait('t3') // the call once it has ended
   record per child (its fork point, pin, last touch, and the run that
   asked for it), and `calls.pin(name)` exempts one from the sweep. A
   quiet cancel of `runs` unsays the children those runs asked for.
-- **The sweep:** `calls.sweep({idle, spare, minAge})` deletes the
+- **The sweep:** `calls.sweep({idle, spare})` deletes the
   sessions finished work left behind once they go `idle` ms unused, and
   returns their names. Two kinds go: the scratch session of a call that
   ended `held` or `lost`, and the branch of a delegate's child that is

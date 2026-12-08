@@ -2446,7 +2446,7 @@ export class WorkspaceTags {
   }
 
   /**
-   * Delete a tag, and collect what only it kept.
+   * Delete a tag. What only it kept stays until `store.clean()`.
    *
    * @throws UnknownTagError if there's no such tag.
    */
@@ -2455,7 +2455,6 @@ export class WorkspaceTags {
     await this.#inner.run('tag', async () => {
       await this.#inner.store.repo.tags.delete(this.#stored(name))
     })
-    await this.#inner.store.repo.gc()
   }
 
   /**

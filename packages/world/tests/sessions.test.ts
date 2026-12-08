@@ -641,7 +641,7 @@ describe('what an answer names', () => {
   it('a landing that fails answers failed, with the reply kept', async () => {
     const sessions = helper({
       async run(session) {
-        await store.delete(session, { minAge: 0 })
+        await store.delete(session)
         return 'all done'
       },
     })
@@ -1715,7 +1715,7 @@ async function age(sessions: Sessions, name: string, ms: number): Promise<void> 
   })
 }
 
-const IDLE = { idle: 60_000, minAge: 0 }
+const IDLE = { idle: 60_000 }
 const LONG_AGO = 120_000
 
 describe('the retention sweep', () => {
@@ -2000,12 +2000,12 @@ describe('the retention sweep', () => {
     const name = (await sessions.ask('write notes', { wait: true })).branch as string
     await age(sessions, name, LONG_AGO)
     const remove = store.delete.bind(store)
-    vi.spyOn(store, 'delete').mockImplementationOnce(async (names, opts) => {
-      await remove(names, opts)
-      throw new Error('gc failed')
+    vi.spyOn(store, 'delete').mockImplementationOnce(async (names) => {
+      await remove(names)
+      throw new Error('dropping its calls failed')
     })
 
-    await expect(sessions.calls.sweep(IDLE)).rejects.toThrow('gc failed')
+    await expect(sessions.calls.sweep(IDLE)).rejects.toThrow('dropping its calls failed')
     expect(await store.sessions()).not.toContain(name)
     expect((await sessions.list())[0]?.status).toBe('expired')
     expect(await sessions.calls.sweep(IDLE)).toEqual([])

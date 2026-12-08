@@ -39,8 +39,8 @@ export interface StoreOptions {
   readonly traces?: Readonly<Record<string, TraceSource>>
 }
 
-/** How long, in seconds, deleting or cleaning leaves unreachable
- *  commits alone: work another writer may still be landing. */
+/** How long, in seconds, cleaning leaves unreachable commits alone:
+ *  work another writer may still be landing. */
 export const DEFAULT_MIN_AGE = 3600
 
 /**
@@ -212,16 +212,15 @@ export class Store {
   }
 
   /**
-   * Delete sessions with their tags, inboxes and calls, then collect what
-   * nothing else keeps. A workspace still open on a deleted session
-   * fails its next commit.
+   * Delete sessions with their tags, inboxes and calls. Only their names
+   * go: the commits nothing else keeps stay until {@link clean} collects
+   * them, so a delete is quick however much the sessions hold. A
+   * workspace still open on a deleted session fails its next commit.
    *
-   * @param opts.minAge Commits younger than this many seconds stay
-   *   (default an hour).
    * @throws UnknownSessionError if one doesn't exist; nothing is
    *   deleted then.
    */
-  async delete(sessions: string | Iterable<string>, opts: { minAge?: number } = {}): Promise<void> {
+  async delete(sessions: string | Iterable<string>): Promise<void> {
     const names = typeof sessions === 'string' ? [sessions] : [...sessions]
     for (const name of names) {
       if (!(await this.exists(name))) throw new UnknownSessionError(name)
@@ -233,12 +232,10 @@ export class Store {
     }
     await dropInboxes(this.#kv, names)
     await dropCalls(this.#kv, names)
-    await this.repo.gc({ minAge: opts.minAge ?? DEFAULT_MIN_AGE })
   }
 
   /** @internal Delete a scratch session a call ran on: its branch, tags,
-   *  inbox and calls, leaving what it kept to the next collection rather
-   *  than collecting on every call. */
+   *  inbox and calls, whether or not its branch is still there. */
   async _dropScratch(name: string): Promise<void> {
     for (const tag of await this.repo.tags.list()) {
       if (tag.startsWith(`${name}/`)) await this.repo.tags.delete(tag)
@@ -248,8 +245,16 @@ export class Store {
     await dropCalls(this.#kv, [name])
   }
 
-  /** Collect what no session or tag keeps; returns how many commits
-   *  went. */
+  /**
+   * Collect what no session or tag keeps, which deletes leave behind;
+   * returns how many commits went. A collection reads the whole history
+   * and holds the repository's collection lease while it does, so every
+   * commit waits for it: the embedder chooses when, such as while no
+   * turn is running.
+   *
+   * @param opts.minAge Commits younger than this many seconds stay
+   *   (default an hour).
+   */
   async clean(opts: { minAge?: number } = {}): Promise<number> {
     return this.repo.gc({ minAge: opts.minAge ?? DEFAULT_MIN_AGE })
   }
@@ -393,13 +398,12 @@ export class StoreTags {
   }
 
   /**
-   * Delete a tag, and collect what only it kept.
+   * Delete a tag. What only it kept stays until `store.clean()`.
    *
    * @throws UnknownTagError if there's no such tag.
    */
   async delete(name: string): Promise<void> {
     await this.#store.repo.tags.delete(STORE_TAG_SCOPE + checkStoreTagName(name))
-    await this.#store.repo.gc()
   }
 
   /**

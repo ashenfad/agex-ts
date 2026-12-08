@@ -817,16 +817,13 @@ export interface SweepOptions {
   /** Children this sweep leaves alone, by their full names as
    *  `store.sessions()` lists them; a name no child has is ignored. */
   readonly spare?: string | Iterable<string>
-  /** `Store.delete`'s grace period, in seconds as it takes it, for the
-   *  commits a deleted session leaves behind (default an hour). */
-  readonly minAge?: number
 }
 
 /** The sessions a table reaches by name, besides its own: the `Store`. */
 export interface SessionSource {
   inbox(session: string): Inbox
   exists(session: string): Promise<boolean>
-  delete(sessions: string | Iterable<string>, opts?: { minAge?: number }): Promise<void>
+  delete(sessions: string | Iterable<string>): Promise<void>
 }
 
 /** The calls one session's tools run: see the module's comment. */
@@ -1432,7 +1429,6 @@ export class CallTable {
     if (store === null) {
       throw new Error('this call table was built without store, so it has no sessions to sweep')
     }
-    const grace = opts.minAge === undefined ? {} : { minAge: opts.minAge }
     await this.reconcile()
     const cutoff = this.#now() - opts.idle
     const spare = opts.spare ?? []
@@ -1474,15 +1470,7 @@ export class CallTable {
       for (const [name, child] of before) rows.children.set(name, { ...child, expired: true })
       return { result: [forks, before] as const }
     })
-    const swept: string[] = []
-    for (const fork of new Set(forks.values())) {
-      try {
-        if (await store.exists(fork)) await store.delete(fork, grace)
-        swept.push(fork)
-      } catch (e) {
-        warn(`sweeping session ${fork} failed; the next sweep tries again`, e)
-      }
-    }
+    const swept = await this.#dropForks(store, new Set(forks.values()))
     if (forks.size > 0) {
       const gone = new Set(swept)
       await this.#records.change((rows) => {
@@ -1495,17 +1483,36 @@ export class CallTable {
         return { result: undefined, removed: this.trim(rows) }
       })
     }
-    if (before.size > 0) swept.push(...(await this.#expire(store, before, grace)))
+    if (before.size > 0) swept.push(...(await this.#expire(store, before)))
     return swept.sort()
+  }
+
+  /** Delete calls' scratch sessions, in one delete while they all go;
+   *  the names that are gone. After a failure each is tried alone, and
+   *  one that still fails is left for the next sweep. */
+  async #dropForks(store: SessionSource, forks: ReadonlySet<string>): Promise<string[]> {
+    try {
+      const present: string[] = []
+      for (const fork of forks) if (await store.exists(fork)) present.push(fork)
+      if (present.length > 0) await store.delete(present)
+      return [...forks]
+    } catch {
+      const swept: string[] = []
+      for (const fork of forks) {
+        try {
+          if (await store.exists(fork)) await store.delete(fork)
+          swept.push(fork)
+        } catch (e) {
+          warn(`sweeping session ${fork} failed; the next sweep tries again`, e)
+        }
+      }
+      return swept
+    }
   }
 
   /** Delete the branches of the children a sweep marked expired, given
    *  their records from before; the names whose branches are gone. */
-  async #expire(
-    store: SessionSource,
-    before: ReadonlyMap<string, Child>,
-    grace: { minAge?: number },
-  ): Promise<string[]> {
+  async #expire(store: SessionSource, before: ReadonlyMap<string, Child>): Promise<string[]> {
     const unexpire = (names: Iterable<string>) =>
       this.#records.change((rows) => {
         for (const name of names) {
@@ -1538,7 +1545,7 @@ export class CallTable {
     try {
       const present: string[] = []
       for (const name of doomed) if (await store.exists(name)) present.push(name)
-      if (present.length > 0) await store.delete(present, grace)
+      if (present.length > 0) await store.delete(present)
     } catch (error) {
       failure = { error }
     }

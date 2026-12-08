@@ -7,12 +7,15 @@ import type { KVStore } from '@agex-ts/kvgit'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CALLS_PREFIX,
+  type CallStore,
   CallTable,
   type CallTableOptions,
   Inbox,
   KvCallStore,
   type Liveness,
   MAX_SUMMARY,
+  MemoryCallStore,
+  ScopeClosedError,
   Store,
   UnknownCallError,
   defaultFrame,
@@ -272,6 +275,9 @@ describe('stopping calls', () => {
         landing: false,
         detached: false,
         noted: false,
+        scope: null,
+        run: null,
+        quiet: false,
       })
       return { result: id }
     })
@@ -523,5 +529,207 @@ describe('a shared table', () => {
     liveness.open()
     expect((await leasing).locked).toBe(false)
     expect(liveness.held.size).toBe(0)
+  })
+})
+
+/** `store` with its first change followed by `then`, before the change's
+ *  caller hears it went in. */
+function afterFirstChange(store: CallStore, then: () => Promise<unknown>): CallStore {
+  const change = store.change.bind(store)
+  let first = true
+  store.change = async (decide) => {
+    const out = await change(decide)
+    if (first) {
+      first = false
+      await then()
+    }
+    return out
+  }
+  return store
+}
+
+describe('turn scopes', () => {
+  it('stops a scope’s calls and refuses its later starts', async () => {
+    const table = new CallTable()
+    const mine = await table.start('terminal', 'sleep 9', { scope: 'turn-a', run: 'r1' })
+    const theirs = await table.start('terminal', 'sleep 9', { scope: 'turn-b', run: 'r2' })
+    const unscoped = await table.start('terminal', 'sleep 9')
+    expect(await table.cancel({ scopes: ['turn-a'] })).toEqual([mine.id])
+    expect([mine.killed, theirs.killed, unscoped.killed]).toEqual([true, false, false])
+    expect(mine.signal.aborted).toBe(true)
+    await expect(table.start('terminal', 'echo late', { scope: 'turn-a' })).rejects.toThrow(
+      ScopeClosedError,
+    )
+    // nothing was recorded for the refused start
+    expect((await table.calls()).map((c) => c.id)).toEqual([mine.id, theirs.id, unscoped.id])
+    await (await table.start('terminal', 'echo', { scope: 'turn-b' })).finish('done')
+    for (const live of [mine, theirs, unscoped]) await live.finish(live.killed ? 'killed' : 'done')
+  })
+
+  it('closes a scope before any call starts in it', async () => {
+    const table = new CallTable()
+    expect(await table.cancel({ scopes: ['turn-a'] })).toEqual([])
+    expect(await table.closed('turn-a')).toBe(true)
+    expect(await table.closed(null)).toBe(false)
+    await expect(table.start('terminal', 'echo', { scope: 'turn-a' })).rejects.toThrow(
+      /turn attempt "turn-a" was stopped: terminal did not start/,
+    )
+  })
+
+  it('reaches every attempt of a run it stops', async () => {
+    const table = new CallTable()
+    const first = await table.start('terminal', 'echo', { scope: 'turn-a', run: 'r1' })
+    await first.finish('done')
+    const second = await table.start('terminal', 'sleep 9', { scope: 'turn-b', run: 'r1' })
+    const other = await table.start('terminal', 'sleep 9', { scope: 'turn-c', run: 'r2' })
+    expect(await table.cancel({ runs: ['r1'] })).toEqual([second.id])
+    expect([second.killed, other.killed]).toEqual([true, false])
+    for (const scope of ['turn-a', 'turn-b']) {
+      await expect(table.start('terminal', 'echo', { scope })).rejects.toThrow(ScopeClosedError)
+    }
+    await second.finish('killed')
+    await other.finish('done')
+  })
+
+  it('forgets a closed scope after orphanAfter', async () => {
+    let now = 0
+    const table = new CallTable({ now: () => now, beatEvery: 10, orphanAfter: 100 })
+    await table.cancel({ scopes: ['turn-a'] })
+    await expect(table.start('terminal', 'echo', { scope: 'turn-a' })).rejects.toThrow(
+      ScopeClosedError,
+    )
+    now += 100
+    await (await table.start('terminal', 'echo', { scope: 'turn-a' })).finish('done')
+    // a reconcile forgets it too
+    await table.cancel({ scopes: ['turn-b'] })
+    now += 100
+    expect(await table.reconcile()).toBe(false)
+    expect(await table.closed('turn-b')).toBe(false)
+  })
+
+  it('marks finished and running calls quiet when it unsays them', async () => {
+    const table = new CallTable()
+    const done = await table.start('terminal', 'echo', { scope: 'turn-a', run: 'r1' })
+    await done.finish('done')
+    const running = await table.start('terminal', 'sleep 9', { scope: 'turn-a', run: 'r1' })
+    expect(await table.cancel({ runs: ['r1'], quiet: true })).toEqual([running.id])
+    await running.finish('killed')
+    expect(await table.get(done.id)).toMatchObject({ quiet: true, state: 'done' })
+    expect(await table.get(running.id)).toMatchObject({ quiet: true, state: 'killed' })
+  })
+
+  it('asks another table’s call to stop, and closes the scope for it too', async () => {
+    const { make } = await shared()
+    const owner = make()
+    const live = await owner.start('terminal', 'sleep 9', { scope: 'turn-a', run: 'r1' })
+    const other = make()
+    expect(await other.cancel({ scopes: ['turn-a'] })).toEqual([live.id])
+    expect((await other.get(live.id)).killRequested).toBe(true)
+    for (let i = 0; !live.killed; i++) {
+      expect(i, 'the owner never stopped its call').toBeLessThan(500)
+      await nap(5)
+    }
+    await live.finish('killed')
+    await expect(owner.start('terminal', 'echo', { scope: 'turn-a' })).rejects.toThrow(
+      ScopeClosedError,
+    )
+    owner.close()
+  })
+
+  it('names a run named late on the calls already started', async () => {
+    const table = new CallTable()
+    const live = await table.start('terminal', 'sleep 9', { scope: 'turn-a' })
+    expect((await table.get(live.id)).run).toBeNull()
+    void table.bindRun('turn-a', 'r1')
+    expect((await table.get(live.id)).run).toBe('r1')
+    expect(await table.cancel({ runs: ['r1'] })).toEqual([live.id])
+    await live.finish('killed')
+  })
+
+  it('names a run named late on a call that starts after', async () => {
+    const table = new CallTable()
+    await table.bindRun('turn-a', 'r1')
+    const live = await table.start('terminal', 'echo', { scope: 'turn-a' })
+    expect((await table.get(live.id)).run).toBe('r1')
+    await live.finish('done')
+    // named while the row goes in
+    let named: Promise<void> | null = null
+    const records = new KvCallStore(await newKV(), 's')
+    const midway = new CallTable({ records, liveness: null })
+    const change = records.change.bind(records)
+    records.change = (decide) =>
+      change(async (rows, read) => {
+        const out = await decide(rows, read)
+        named ??= midway.bindRun('turn-b', 'r2')
+        return out
+      })
+    const late = await midway.start('terminal', 'echo', { scope: 'turn-b' })
+    await named
+    expect((await midway.get(late.id)).run).toBe('r2')
+    await late.finish('done')
+  })
+
+  it('kills a call cancelled before its handle is registered', async () => {
+    const kv = await newKV()
+    for (const records of [new MemoryCallStore(), new KvCallStore(kv, 's')]) {
+      let table: CallTable | null = null
+      let stopped: string[] = []
+      afterFirstChange(records, async () => {
+        // the row is in; the live handle isn't registered yet
+        stopped = await (table as CallTable).cancel({ scopes: ['turn-a'] })
+      })
+      table = new CallTable({ records, liveness: null })
+      const live = await table.start('terminal', 'sleep 9', { scope: 'turn-a', run: 'r1' })
+      expect(stopped).toEqual([live.id])
+      expect(live.killed).toBe(true)
+      expect(await live.decide()).toBe('drop')
+      await live.finish('killed')
+    }
+  })
+
+  it('keeps scopes and quiet in the shared encoding', async () => {
+    const kv = await newKV()
+    const table = new CallTable({ records: new KvCallStore(kv, 's'), liveness: null })
+    const live = await table.start('terminal', 'echo', { scope: 'turn-a', run: 'r1' })
+    await live.finish('done')
+    await table.cancel({ runs: ['r1'], quiet: true })
+    const again = new CallTable({ records: new KvCallStore(kv, 's'), liveness: null })
+    expect(await again.get(live.id)).toMatchObject({ scope: 'turn-a', run: 'r1', quiet: true })
+    expect(await again.closed('turn-a')).toBe(true)
+  })
+
+  it('withdraws the pending note of a call it unsays, and tells of it no more', async () => {
+    const inbox = new Inbox()
+    const table = new CallTable({ inbox })
+    const live = await table.start('terminal', 'slow', { scope: 'turn-a', run: 'r1' })
+    await live.finish('done', { output: 'slow done', detached: true })
+    expect(await table.tell()).toBe(1)
+    expect((await inbox.pending()).map((n) => n.call)).toEqual([live.id])
+    expect(await table.cancel({ runs: ['r1'], quiet: true })).toEqual([])
+    expect(await inbox.pending()).toEqual([])
+    expect(await table.reconcile()).toBe(false)
+    expect(await inbox.pending()).toEqual([])
+  })
+
+  it('takes back a note that goes in as its call is unsaid', async () => {
+    const inbox = new Inbox()
+    const table = new CallTable({ inbox })
+    const put = inbox.put.bind(inbox)
+    const withdraw = inbox.withdraw.bind(inbox)
+    inbox.put = async (text, opts = {}) => {
+      const note = await put(text, opts)
+      if (opts.call != null) {
+        // the cancel looked for the note just before it went in
+        inbox.withdraw = async () => false
+        await table.cancel({ runs: ['r1'], quiet: true })
+        inbox.withdraw = withdraw
+      }
+      return note
+    }
+    const live = await table.start('terminal', 'slow', { scope: 'turn-a', run: 'r1' })
+    await live.finish('done', { detached: true })
+    expect(await table.tell()).toBe(1)
+    expect(await table.get(live.id)).toMatchObject({ quiet: true, noted: false })
+    expect(await inbox.pending()).toEqual([])
   })
 })

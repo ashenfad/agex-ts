@@ -349,6 +349,13 @@ await turn.end('completed', { body: runMessages })
 - **One turn at a time** per workspace; a fork has its own.
   `ws.runTurn(fn)` ends the turn however `fn` does (an abort is
   `cancelled`, any other error `failed`).
+- **Its scope:** every turn attempt has one of its own (`turn.scope`), a
+  resume included. Calls recorded in the call table attached to the
+  workspace (`ws.attachCalls(table)`) carry the scope of
+  `ws.turnForCall()` and its run (`turn.bind` names a run minted
+  late). A turn that ends cancelled or interrupted stops its calls
+  there and closes its scope, so a tool call still on its way runs
+  nothing; calls an earlier turn left running go on.
 
 **The inbox** carries words to an agent that is already working.
 Anyone may `await inbox.put(text)` at any moment; a turn opened with
@@ -458,7 +465,15 @@ await calls.wait('t3') // the call once it has ended
   it has claimed the landing a kill is too late.
 - **A runner of its own** (a delegate's runs) writes rows through
   `calls.records` with `calls.lease()`, then `calls.adopt(id, onKill)`
-  for the live handle.
+  for the live handle. It checks `calls.admit(rows, scope, run, what)`
+  in the change that adds the row, as `start` does.
+- **Turn scopes:** `start(tool, command, {scope, run})` records the
+  turn attempt and run a call started in. `calls.cancel({scopes,
+  runs})` stops the calls of those scopes and runs and closes the
+  scopes (for `orphanAfter`), so a start in one throws
+  `ScopeClosedError`. `{quiet: true}` unsays them besides, for an edit
+  that cuts their turns: a running one ends without a note, and a
+  finished one's pending note is withdrawn.
 
 ## Compaction's record
 

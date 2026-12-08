@@ -33,10 +33,20 @@
  * is a fencing token: a forked call lands only while its row is still
  * running and still names its owner, so a call that was merely slow
  * lands nothing over the loss.
+ *
+ * **Turn scopes.** A call a turn starts is recorded under the turn
+ * attempt's scope (`turn.scope`) and the turn's run. {@link
+ * CallTable.cancel} stops the calls of the scopes or runs it names and
+ * closes those scopes, so a call on its way when the stop came is
+ * refused (`ScopeClosedError`) and runs nothing. A turn that ends
+ * cancelled or interrupted closes its own scope this way; calls of
+ * earlier turns are in other scopes and go on. A quiet cancel unsays
+ * them besides, for an edit that cuts their turns from the
+ * conversation: the agent is never told of them.
  */
 
 import type { KVStore } from '@agex-ts/kvgit'
-import { UnknownCallError } from './errors'
+import { ScopeClosedError, UnknownCallError } from './errors'
 import { CALLS_LABEL, type Inbox, warn } from './inbox'
 import {
   type Decide,
@@ -67,6 +77,10 @@ export const MAX_OUTPUT = 256 * 1024
 
 /** The most of a command a call's summary keeps, in characters. */
 export const MAX_SUMMARY = 80
+
+/** How many runs a table remembers turns naming after their calls
+ *  started: a workspace has one turn open at a time. */
+const BOUND_RUNS = 8
 
 /**
  * The id of the one note that tells of call `callId`, run by the table
@@ -135,13 +149,27 @@ export interface Call {
   /** Whether the session's agent was told how the call ended in a note:
    *  a detached call's end, or a lost call's loss. */
   readonly noted: boolean
+  /** The turn attempt it started in (`turn.scope`), which
+   *  {@link CallTable.cancel} selects by; null for a call started
+   *  outside any turn. */
+  readonly scope: string | null
+  /** The run of the turn it started in, which {@link CallTable.cancel}
+   *  also selects by; null outside a turn, or until the turn names its
+   *  run. */
+  readonly run: string | null
+  /** Whether the agent is never to be told of it: a quiet cancel, which
+   *  unsaid its turn, withdrew any note about it, and none is put
+   *  afterwards. */
+  readonly quiet: boolean
 }
 
 /** What a {@link CallStore} holds besides outputs: every call by id,
- *  oldest first, and the number the next call takes. */
+ *  oldest first, the number the next call takes, and the scopes
+ *  {@link CallTable.cancel} closed, with when. */
 export interface CallRows {
   next: number
   readonly calls: Map<string, Call>
+  readonly closed: Map<string, number>
 }
 
 /** A change to a table's rows (a copy it may edit in place), with the
@@ -163,7 +191,13 @@ export interface CallStore {
   change<R>(decide: CallChange<R>): Promise<R>
 }
 
-const copyRows = (rows: CallRows): CallRows => ({ next: rows.next, calls: new Map(rows.calls) })
+const copyRows = (rows: CallRows): CallRows => ({
+  next: rows.next,
+  calls: new Map(rows.calls),
+  closed: new Map(rows.closed),
+})
+
+const emptyRows = (): CallRows => ({ next: 1, calls: new Map(), closed: new Map() })
 
 /** The order calls started in: `t12` is 12. */
 function numberOf(call: Call): number {
@@ -174,7 +208,7 @@ function numberOf(call: Call): number {
 export class MemoryCallStore implements CallStore {
   readonly shared = false
   readonly #doc: Document<CallRows, string> = new MemoryDocument<CallRows, string>(
-    { next: 1, calls: new Map() },
+    emptyRows(),
     copyRows,
   )
 
@@ -194,20 +228,27 @@ export class MemoryCallStore implements CallStore {
 const STATES: readonly CallState[] = ['running', 'done', 'held', 'killed', 'failed', 'lost']
 
 function encodeRows(rows: CallRows): Uint8Array {
-  return compactJson({ v: 1, next: rows.next, calls: [...rows.calls.values()] })
+  return compactJson({
+    v: 1,
+    next: rows.next,
+    calls: [...rows.calls.values()],
+    closed: Object.fromEntries(rows.closed),
+  })
 }
 
 function decodeRows(raw: Uint8Array): CallRows {
   const data = JSON.parse(new TextDecoder().decode(raw)) as {
     next: number
     calls: Record<string, unknown>[]
+    closed?: Record<string, unknown>
   }
   const calls = new Map<string, Call>()
   for (const c of data.calls) {
     const call = decodeCall(c)
     calls.set(call.id, call)
   }
-  return { next: Number(data.next), calls }
+  const closed = new Map(Object.entries(data.closed ?? {}).map(([k, at]) => [k, Number(at)]))
+  return { next: Number(data.next), calls, closed }
 }
 
 function decodeCall(c: Record<string, unknown>): Call {
@@ -232,6 +273,9 @@ function decodeCall(c: Record<string, unknown>): Call {
     landing: c.landing === true,
     detached: c.detached === true,
     noted: c.noted === true,
+    scope: str(c.scope),
+    run: str(c.run),
+    quiet: c.quiet === true,
   }
 }
 
@@ -252,7 +296,7 @@ export class KvCallStore implements CallStore {
     this.session = session
     this.#doc = new KvDocument<CallRows, string>(kv, `${CALLS_PREFIX}${session}/`, {
       bodyDir: 'out/',
-      empty: () => ({ next: 1, calls: new Map() }),
+      empty: emptyRows,
       encode: encodeRows,
       decode: decodeRows,
       dump: (text) => new TextEncoder().encode(text),
@@ -497,6 +541,27 @@ export interface Lease {
   readonly beat: number
 }
 
+/** Where a call {@link CallTable.start}s. */
+export interface StartOptions {
+  /** The scratch session it runs on, for a forked call. */
+  readonly fork?: string | null
+  /** The turn attempt that started it (`turn.scope`). */
+  readonly scope?: string | null
+  /** That turn's run, once known; the table fills it in from the
+   *  turn's naming otherwise. */
+  readonly run?: string | null
+}
+
+/** What {@link CallTable.cancel} stops. */
+export interface CancelOptions {
+  /** Turn attempts whose calls stop, and which are closed. */
+  readonly scopes?: Iterable<string>
+  /** Runs whose calls stop, in every attempt of each. */
+  readonly runs?: Iterable<string>
+  /** Unsay them besides: the agent is never told of them. */
+  readonly quiet?: boolean
+}
+
 export interface CallTableOptions {
   /** Where the rows live: in memory unless one is given
    *  (`store.calls(session)` builds a table on the store's KV). */
@@ -531,6 +596,9 @@ export class CallTable {
    *  unique across tabs. */
   readonly #owner = mint()
   readonly #live = new Map<string, LiveCall>()
+  /** The runs turns named late ({@link bindRun}), by scope, for a call
+   *  whose row goes in after the naming. Only the newest few. */
+  readonly #bound = new Map<string, string>()
   readonly #seat: Seat
   #locked: Promise<boolean> | null = null
   #watcher: ReturnType<typeof setInterval> | null = null
@@ -623,21 +691,23 @@ export class CallTable {
 
   /**
    * Record a call starting: `tool` runs `command` (summarized with
-   * {@link summarize}), on scratch session `fork` when it runs on one.
-   * Returns the live handle the code running it watches and finishes,
-   * and (for a forked call) asks whether its change lands.
+   * {@link summarize}), on scratch session `fork` when it runs on one,
+   * in turn attempt `scope` of run `run` when a turn started it. Returns
+   * the live handle the code running it watches and finishes, and (for
+   * a forked call) asks whether its change lands.
+   *
+   * @throws ScopeClosedError when {@link cancel} closed `scope`: the
+   *   turn was stopped, and the call runs nothing.
    */
-  async start(
-    tool: string,
-    command: string,
-    opts: { fork?: string | null } = {},
-  ): Promise<LiveCall> {
+  async start(tool: string, command: string, opts: StartOptions = {}): Promise<LiveCall> {
     const fork = opts.fork ?? null
+    const scope = opts.scope ?? null
     const lease = await this.lease()
     const lost = await this.#lostOwners(await this.#records.rows())
     const now = this.#now()
     const [id, owed] = await this.#records.change((rows) => {
       const owed = this.#markLapsed(rows, now, lost)
+      const run = this.admit(rows, scope, opts.run ?? null, tool)
       const id = `t${rows.next}`
       rows.next += 1
       rows.calls.set(id, {
@@ -657,14 +727,24 @@ export class CallTable {
         landing: false,
         detached: false,
         noted: false,
+        scope,
+        run,
+        quiet: false,
       })
       return { result: [id, owed] as const, removed: this.trim(rows) }
     })
     const live = new LiveCall(this, this.#seat, id, fork)
     this.#live.set(id, live)
-    // a kill between the row and the handle found no handle to stop,
-    // and left its request in the row
-    if ((await this.#records.rows()).calls.get(id)?.killRequested === true) live.kill()
+    const bound = scope === null ? undefined : this.#bound.get(scope)
+    const row = (await this.#records.rows()).calls.get(id)
+    // a kill or cancel between the row and the handle found no handle
+    // to stop, and left its request in the row
+    if (row?.killRequested === true) live.kill()
+    // A run named while the row went in: the naming missed the row, or
+    // the row missed the naming; whichever came second names it.
+    if (row !== undefined && row.run === null && scope !== null && bound !== undefined) {
+      await this.bindRun(scope, bound)
+    }
     if (this.shared) this.#watch()
     if (owed) await this.tell()
     return live
@@ -682,6 +762,50 @@ export class CallTable {
     this.#live.set(id, live)
     if (this.shared) this.#watch()
     return live
+  }
+
+  /** Whether {@link cancel} closed turn attempt `scope`, so a call
+   *  starting in it is refused. A read, for a runner that checks before
+   *  it prepares anything; {@link admit} checks again in the change that
+   *  adds the row. */
+  async closed(scope: string | null): Promise<boolean> {
+    return scope !== null && (await this.#records.rows()).closed.has(scope)
+  }
+
+  /**
+   * For a row about to be added to `rows` in turn attempt `scope` of
+   * run `run`, inside a change of {@link records}: the run it records
+   * (`run`, or the one the turn named after the attempt began).
+   *
+   * @throws ScopeClosedError when {@link cancel} closed `scope`, naming
+   *   `what` as what did not start.
+   */
+  admit(rows: CallRows, scope: string | null, run: string | null, what: string): string | null {
+    if (scope !== null && rows.closed.has(scope)) {
+      throw new ScopeClosedError(
+        `turn attempt ${JSON.stringify(scope)} was stopped: ${what} did not start`,
+      )
+    }
+    if (run !== null || scope === null) return run
+    return this.#bound.get(scope) ?? null
+  }
+
+  /** Name run `run` on the calls of turn attempt `scope` that started
+   *  before the turn named it, and on those that start after: what
+   *  `turn.bind` does on the table attached to its workspace. */
+  bindRun(scope: string, run: string): Promise<void> {
+    this.#bound.delete(scope)
+    this.#bound.set(scope, run)
+    while (this.#bound.size > BOUND_RUNS) {
+      this.#bound.delete(this.#bound.keys().next().value as string)
+    }
+    // asked for at once, so a read after this call sees the naming
+    return this.#records.change((rows) => {
+      for (const [id, call] of rows.calls) {
+        if (call.scope === scope && call.run === null) rows.calls.set(id, { ...call, run })
+      }
+      return { result: undefined }
+    })
   }
 
   async #finish(live: LiveCall, state: CallState, opts: FinishOptions): Promise<void> {
@@ -826,6 +950,71 @@ export class CallTable {
     })
   }
 
+  /**
+   * Stop the calls started in turn attempts `scopes` (`turn.scope`) and
+   * in runs `runs`; the ids of the running ones it stopped, or asked
+   * another table to stop.
+   *
+   * Each running call selected is killed as {@link kill} kills it. The
+   * scopes named, and those of the calls selected, are closed: a
+   * {@link start} in one throws `ScopeClosedError`, so a tool call
+   * already on its way when the stop came runs nothing, whichever of
+   * the two comes first. A closed scope is forgotten after
+   * `orphanAfter`. A turn that ends cancelled or interrupted closes its
+   * own scope this way, so a host stops a turn by stopping its loop;
+   * calls of earlier turns, left running in the background, are in
+   * other scopes and go on.
+   *
+   * `quiet` is for unsaying turns, as an edit that cuts them from the
+   * conversation does: the agent is never told of a call selected. A
+   * running one is killed and puts no note when it ends, and a finished
+   * one's note, if still pending in the table's inbox, is withdrawn.
+   */
+  async cancel(opts: CancelOptions): Promise<string[]> {
+    const scopes = new Set(opts.scopes ?? [])
+    const runs = new Set(opts.runs ?? [])
+    const quiet = opts.quiet ?? false
+    const now = this.#now()
+    const [picked, stopping] = await this.#records.change((rows) => {
+      const picked = [...rows.calls.values()].filter(
+        (c) => (c.scope !== null && scopes.has(c.scope)) || (c.run !== null && runs.has(c.run)),
+      )
+      for (const scope of scopes) rows.closed.set(scope, now)
+      for (const call of picked) if (call.scope !== null) rows.closed.set(call.scope, now)
+      const stopping: string[] = []
+      for (const call of picked) {
+        let row = quiet ? { ...call, quiet: true } : call
+        if (call.state === 'running' && !call.landing) {
+          stopping.push(call.id)
+          row = { ...row, killRequested: true }
+        }
+        rows.calls.set(call.id, row)
+      }
+      return { result: [picked, stopping] as const }
+    })
+    const stopped: string[] = []
+    for (const id of stopping) {
+      const live = this.#live.get(id)
+      // another table's call: the request in the row is its stop
+      if (live === undefined || live.kill()) stopped.push(id)
+    }
+    if (quiet) await this.#withdraw(picked)
+    return stopped
+  }
+
+  /** Take back the notes about `calls` still pending. */
+  async #withdraw(calls: Iterable<Call>): Promise<void> {
+    const inbox = this.#inbox
+    if (inbox === null) return
+    for (const call of calls) {
+      try {
+        await inbox.withdraw(noteId(call.id, call.owner))
+      } catch (e) {
+        warn(`withdrawing call ${call.id}'s note failed`, e)
+      }
+    }
+  }
+
   /** Wait up to `timeout` milliseconds (none: for as long as it takes)
    *  for call `id` to end; the call as it is then, still `running` if it
    *  did not.
@@ -902,9 +1091,13 @@ export class CallTable {
     return new Set([...owners].filter((owner) => !alive.has(owner)))
   }
 
-  /** Mark lost every call whose lease lapsed, on a shared table;
-   *  whether the agent is owed a note about a call it has not had. */
+  /** Mark lost every call whose lease lapsed, on a shared table, and
+   *  forget scopes closed longer ago than `orphanAfter`; whether the
+   *  agent is owed a note about a call it has not had. */
   #markLapsed(rows: CallRows, now: number, lost: ReadonlySet<string> | null): boolean {
+    for (const [scope, at] of rows.closed) {
+      if (now - at >= this.#orphanAfter) rows.closed.delete(scope)
+    }
     if (this.shared) {
       for (const [id, call] of rows.calls) {
         if (this.lapsed(call, now, lost)) {
@@ -919,7 +1112,8 @@ export class CallTable {
    * On a shared table, mark lost the calls whose lease lapsed; on any
    * table, tell the agent about every call it is owed a note about (a
    * lost call, or a detached call whose own note telling of its end did
-   * not go in). Whether it marked a call lost or told of one.
+   * not go in), and forget scopes closed longer ago than `orphanAfter`.
+   * Whether it marked a call lost or told of one.
    *
    * The one way rows change without a call running here. The table does
    * it when it starts a call, kills or waits for one, and on its
@@ -933,7 +1127,8 @@ export class CallTable {
     const now = this.#now()
     const calls = [...rows.calls.values()]
     const lapsed = calls.some((c) => this.lapsed(c, now, lost))
-    if (!lapsed && !calls.some(owed)) return false
+    const stale = [...rows.closed.values()].some((at) => now - at >= this.#orphanAfter)
+    if (!lapsed && !calls.some(owed) && !stale) return false
     const owes = await this.#records.change((rows) => ({
       result: this.#markLapsed(rows, now, lost),
     }))
@@ -972,15 +1167,20 @@ export class CallTable {
       }
     }
     if (told.length > 0) {
-      await this.#records.change((rows) => {
+      const unsaid = await this.#records.change((rows) => {
+        const unsaid: Call[] = []
         for (const call of told) {
           const row = rows.calls.get(call.id)
-          if (row !== undefined && row.state === call.state && owed(row)) {
+          if (row?.quiet === true) unsaid.push(row)
+          else if (row !== undefined && row.state === call.state && owed(row)) {
             rows.calls.set(call.id, { ...row, noted: true })
           }
         }
-        return { result: undefined }
+        return { result: unsaid }
       })
+      // A quiet cancel while the note went in may have looked for it
+      // before it was there: take it back here.
+      await this.#withdraw(unsaid)
     }
     return told.length
   }
@@ -1077,9 +1277,9 @@ function unknown(id: string): string {
 }
 
 /** Whether the agent is owed a note about `call` it has not had: a lost
- *  call, or a detached call that ended, neither told of yet. */
+ *  call, or a detached call that ended, neither told of yet nor unsaid. */
 function owed(call: Call): boolean {
-  if (call.noted) return false
+  if (call.noted || call.quiet) return false
   if (call.state === 'lost') return true
   return call.detached && call.state !== 'running'
 }

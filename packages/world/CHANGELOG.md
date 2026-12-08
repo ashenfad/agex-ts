@@ -1,5 +1,11 @@
 # @agex-ts/world
 
+## 0.7.0
+
+### Minor Changes
+
+- eb244a6: **Breaking: deletes no longer collect.** `store.delete`, `store.tags.delete` and `ws.tags.delete` drop names only; `store.clean()` collects what they leave. `store.delete` and `CallTable.sweep` lose `minAge`.
+
 ## 0.6.0
 
 ### Minor Changes

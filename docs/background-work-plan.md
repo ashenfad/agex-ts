@@ -47,12 +47,17 @@ for markup.
   what was delivered is in the synced transcript. If delegate branches
   ever sync, the sweep must count a branch's latest commit as activity,
   or one device sweeps what another is using.
-- **Liveness by owner tokens and beats (proposed).** Each helper, so
-  each tab, writes under an owner token and beats; a row whose owner
-  stopped beating for `orphanAfter` is lost. This is nontainer's model
-  and works in Node tests. A hidden tab's timers can be throttled to
-  about once a minute, so the default `orphanAfter` must allow for it;
-  Web Locks could tell a closed tab sooner, later.
+- **Liveness by Web Locks, with beats behind them (decided).** Each
+  helper, so each tab or worker, writes under an owner token and holds
+  a Web Lock named by it for as long as it lives. The browser lets go
+  of the lock when the page closes or reloads or the worker ends, so
+  reconcile marks an owner lost as soon as `navigator.locks.query()`
+  no longer shows its lock; a reload settles at once rather than after
+  `orphanAfter`. A throttled or frozen tab keeps its lock, so it is
+  never marked lost while it can come back. Beats stay, at nontainer's
+  30 s and 300 s: they decide where Web Locks are missing, and they
+  give `ws-ps` how long a call has gone without one. Web Locks are per
+  origin, as the device-local tables are.
 - **Notes apart ship early (proposed).** A1 lands with Phase 1: it is
   the change a person notices.
 - **Semantics, not bytes,** as for the rest of the world: rows and
@@ -81,6 +86,10 @@ CHANGELOG 0.18, 0.19, 0.21). Size M.
   backends (`store.calls(session)`).
 - Owner tokens, beats and `orphanAfter`; `reconcile()` marks a lost row
   and puts the note about it. Reads change nothing.
+- A liveness seam the store passes in: Web Locks where
+  `navigator.locks` exists, beats alone where it doesn't, and a fake
+  for tests. Node 25 has `navigator.locks`; whether CI's Node 24 and
+  the world's Node 22 floor do is to check.
 - `start`/`adopt` give a `LiveCall` (bind, kill, finish, forget, wait).
   An `AbortController` stands in for the thread nontainer interrupts.
 - One note per row, `call-<id>.<owner>`, put before the row ends.

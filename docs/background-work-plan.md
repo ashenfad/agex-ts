@@ -19,7 +19,9 @@ Phases 1 to 3 have shipped. Phase 1, with the loop's part of Phase 3,
 went out as `@agex-ts/world` 0.5.0 and `agex-ts` 0.10.0 (repo tag
 v0.7.0). Phase 2 went out as world 0.6.0 and agex-ts 0.11.0 (tag
 v0.8.0). agex-studio adopted both: S1, then S2a and S2b
-(ashenfad/agex-studio#288, ashenfad/agex-studio#289).
+(ashenfad/agex-studio#288, ashenfad/agex-studio#289), the retention
+sweep on a timer (ashenfad/agex-studio#291), and S3, two tabs on one
+store (ashenfad/agex-studio#292).
 
 - **There:**
   - the durable shared inbox, and the call table with a row for every
@@ -29,11 +31,11 @@ v0.8.0). agex-studio adopted both: S1, then S2a and S2b
   - `ws-ps`, detach, calls on forks and `ws.land`;
   - a `sessions` wait that ends when the person speaks;
   - the harness corpus at nontainer 0.21.1.
-- **Left, all in agex-studio:**
-  - the retention sweep on a timer (ashenfad/agex-studio#291);
-  - S3, two tabs on one store;
-  - handing back an answer that a cut turn had read but the person
-    never saw.
+- **Left, in agex-studio:** giving back an answer that a `sessions`
+  call collected as the person stopped its turn. The stop cut the
+  call's result off, so no turn read the answer
+  (ashenfad/agex-studio#293). With it the port is done, and its
+  decisions move into `design.md`.
 
 ## Decisions
 

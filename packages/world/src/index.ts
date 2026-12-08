@@ -25,7 +25,9 @@ export { Patterns, isIgnored, whyIgnored } from './ignore'
 export { ViewFS, type ViewRecord, normalizeView } from './views'
 export {
   CommitConflictError,
+  HeadMovedError,
   InvalidNameError,
+  LandConflictError,
   ReadOnlyError,
   ScopeClosedError,
   SessionExistsError,
@@ -69,6 +71,7 @@ export {
   type ForkOptions,
   type Inherit,
   type ExecOptions,
+  type LandOptions,
   type RemoveOutcome,
   Workspace,
   type WorkspaceDiff,

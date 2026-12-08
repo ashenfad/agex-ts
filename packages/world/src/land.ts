@@ -1,0 +1,140 @@
+/**
+ * What `ws.land` applies: the change between two exact states, read as
+ * the session's state alone, resolved against the session's head.
+ *
+ * A land moves a session's STATE: its files (content and metadata,
+ * directories among them) and its cache. Everything else a change
+ * holds is the other session's bookkeeping (the agent's git, a
+ * narrowed view, the conversation, compaction's record, planes) and
+ * stays out, whatever it holds. The keys are an allowlist, so a kind of
+ * record added later stays put until it is named here.
+ *
+ * The resolve is a three-way with no text merge: a file or cache key
+ * both the change and the head changed, to different values, is a
+ * conflict, and the whole land is refused. File and directory records
+ * merge field by field, so two writers into one directory don't collide
+ * on its record.
+ */
+
+import type { Repo } from '@agex-ts/kvgit'
+import { LandConflictError } from './errors'
+import { CACHE_PREFIX, FILE_PREFIX, META_PREFIX, mergeFileRecords } from './layout'
+
+/** A key a land removes. */
+export const GONE: unique symbol = Symbol('gone')
+
+/** What a land writes: each key's new value, or {@link GONE}. */
+export type LandPlan = Map<string, unknown>
+
+/** Whether a land moves `key`: a file's content or metadata, or a
+ *  cache entry. */
+export function landsKey(key: string): boolean {
+  return key.startsWith(FILE_PREFIX) || key.startsWith(META_PREFIX) || key.startsWith(CACHE_PREFIX)
+}
+
+/** A key as a conflict names it: a file or directory by its path, a
+ *  cache entry as `cache:<key>`. */
+export function shownKey(key: string): string {
+  if (key.startsWith(CACHE_PREFIX)) return `cache:${key.slice(CACHE_PREFIX.length)}`
+  if (key.startsWith(FILE_PREFIX)) return key.slice(FILE_PREFIX.length)
+  if (key.startsWith(META_PREFIX)) return key.slice(META_PREFIX.length)
+  return key
+}
+
+/** What a land reads the head through: a worktree, with nothing pending. */
+interface HeadReader {
+  getMany(keys: Iterable<string>): Promise<Map<string, unknown>>
+}
+
+/**
+ * The writes that bring the change from `base` to `theirs` onto the
+ * state `ours` reads; empty when the head already holds all of it.
+ *
+ * @throws LandConflictError naming what both sides changed differently.
+ */
+export async function planLand(
+  repo: Repo<unknown>,
+  base: string,
+  theirs: string,
+  ours: HeadReader,
+  session: string,
+): Promise<LandPlan> {
+  const diff = await repo.diff(base, theirs)
+  const keys = [...diff.added, ...diff.removed, ...diff.modified].filter(landsKey).sort()
+  const plan: LandPlan = new Map()
+  if (keys.length === 0) return plan
+  const [atBase, atTheirs, atOurs] = await Promise.all([
+    repo.snapshot({ commit: base }).then((s) => s.getMany(keys)),
+    repo.snapshot({ commit: theirs }).then((s) => s.getMany(keys)),
+    ours.getMany(keys),
+  ])
+  const conflicts = new Set<string>()
+  for (const key of keys) {
+    const b = atBase.get(key)
+    const t = atTheirs.get(key)
+    const o = atOurs.get(key)
+    if (same(o, t)) continue
+    if (same(o, b)) {
+      plan.set(key, t === undefined ? GONE : t)
+      continue
+    }
+    if (key.startsWith(META_PREFIX)) {
+      // two writers into one directory, or of one file alike: merge
+      // field by field; a removal on either side is a conflict
+      try {
+        const merged = mergeFileRecords(b, o, t)
+        if (!same(merged, o)) plan.set(key, merged)
+        continue
+      } catch {
+        // falls through to the conflict
+      }
+    }
+    conflicts.add(shownKey(key))
+  }
+  if (conflicts.size > 0) {
+    const shown = [...conflicts].sort()
+    throw new LandConflictError(
+      session,
+      shown,
+      `can't land ${theirs.slice(0, 7)} on session '${session}': this session changed the same things differently since ${base.slice(0, 7)} (${shown.join(', ')}). Nothing was written.`,
+    )
+  }
+  return plan
+}
+
+/** Whether two stored values are equal: bytes by content, the rest by
+ *  structure. */
+export function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (a instanceof Uint8Array || b instanceof Uint8Array) {
+    return (
+      a instanceof Uint8Array &&
+      b instanceof Uint8Array &&
+      a.length === b.length &&
+      a.every((x, i) => x === b[i])
+    )
+  }
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((x, i) => same(x, b[i]))
+    )
+  }
+  if (a instanceof Map || b instanceof Map) {
+    if (!(a instanceof Map && b instanceof Map) || a.size !== b.size) return false
+    for (const [k, v] of a) if (!b.has(k) || !same(v, b.get(k))) return false
+    return true
+  }
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime()
+  }
+  const ka = Object.keys(a)
+  const kb = Object.keys(b)
+  if (ka.length !== kb.length) return false
+  const rb = b as Record<string, unknown>
+  const ra = a as Record<string, unknown>
+  return ka.every((k) => Object.hasOwn(rb, k) && same(ra[k], rb[k]))
+}

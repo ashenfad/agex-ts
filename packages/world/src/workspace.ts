@@ -1,4 +1,5 @@
 import {
+  BranchMovedError,
   type Commit,
   type CommitInfo,
   MergeConflict,
@@ -49,6 +50,7 @@ import {
 import { EditError, type EditMode, applyEdit } from './editing'
 import {
   CommitConflictError,
+  HeadMovedError,
   ReadOnlyError,
   SessionExistsError,
   UnknownRefError,
@@ -60,7 +62,9 @@ import { Patterns, whyIgnored } from './ignore'
 import type { Inbox } from './inbox'
 import { DEFAULT_MAX_OBSERVATION, Kernel } from './kernel/kernel'
 import type { Image, SerializedError } from './kernel/messages'
+import { GONE, type LandPlan, planLand, shownKey } from './land'
 import {
+  CACHE_PREFIX,
   COMPACTION_PREFIX,
   CONVERSATION_PREFIX,
   FILE_PREFIX,
@@ -147,6 +151,21 @@ export interface ForkOptions {
    *  pending. Left out, the child sees the whole tree. */
   readonly paths?: readonly string[]
 }
+
+/** How {@link Workspace.land} records and guards its commit. */
+export interface LandOptions {
+  /** Recorded on the commit, readable through `log`: `tool` is
+   *  `'land'` unless it names its own. `landed` is land's own. */
+  readonly info?: CommitInfo
+  /** Land only if this session's head is this commit (a hash, or a
+   *  unique prefix of one): anything else throws `HeadMovedError` with
+   *  nothing written, decided by the commit's own compare-and-swap. */
+  readonly expectHead?: string
+}
+
+/** How many times a land without `expectHead` starts again on a head
+ *  another writer moved before it gives up. */
+const LAND_ATTEMPTS = 5
 
 /** The files two commits differ in, as absolute paths, sorted. A file
  *  whose content is unchanged is not modified, whatever its times
@@ -1113,7 +1132,10 @@ export class Workspace {
    * its latest if it never used ws-git, as a merge reads it), or a whole
    * commit id.
    */
-  async #resolveAny(ref: string): Promise<{ commit: string; label: string }> {
+  async #resolveAny(
+    ref: string,
+    opts: { readonly exact?: boolean } = {},
+  ): Promise<{ commit: string; label: string }> {
     const repo = this.store.repo
     const at = ref.lastIndexOf('@')
     if (at > 0) {
@@ -1135,6 +1157,13 @@ export class Workspace {
       return { commit, label: `@store/tag/${ref}@${commit}` }
     }
     if (ref !== this.session && (await this.store.exists(ref))) {
+      if (opts.exact === true) {
+        throw new UnknownRefError(
+          ref,
+          '',
+          `'${ref}' names a session, which moves, not a state: spell one exactly (${ref}@<commit>)`,
+        )
+      }
       const head = await repo.branches.get(ref)
       const commit = (await this.index.sourceState(ref, head)).commit
       return { commit, label: `${ref}@${commit}` }
@@ -1331,6 +1360,121 @@ export class Workspace {
       await this.#loadState()
       return outcome
     })
+  }
+
+  /**
+   * Apply the change from `base` to `theirs` onto this session as one
+   * commit; returns it, or null when the change holds nothing this
+   * session lacks.
+   *
+   * The host's verb for work run apart: open a session at the commit
+   * the work starts from (`store.scratch`), let the work commit its
+   * result there, then land that change here. What moves is the
+   * session's STATE: files (writes, removals, directories, their
+   * records) and cache entries. Its own bookkeeping stays as it is,
+   * whatever `theirs` holds: the agent's git, a narrowed view's seed,
+   * the conversation, compaction's record, planes. The commit is not
+   * the agent's, so its `ws-git status` shows the landed files as
+   * working-tree changes, as if the work had run here.
+   *
+   * `base` and `theirs` are exact states: `session@commit` on any
+   * session, a store tag, a commit (or a prefix, or a tag) of this
+   * session, or a whole commit id. `info` is recorded as given, with
+   * `landed`, the two states spelled whole, which the caller may not
+   * set.
+   *
+   * Without `expectHead` the change lands on the head as it is now,
+   * moved to the branch's tip first if another writer moved it; a
+   * file or cache key this session changed differently since `base`
+   * refuses the whole change (`LandConflictError`, nothing written).
+   * File and directory records merge field by field. No conflict
+   * markers, no merge state. Pending changes are refused, so they
+   * can't ride into the commit. A narrowed session's view holds: a path
+   * it hides is refused, and one the change creates joins it.
+   *
+   * @throws LandConflictError, HeadMovedError, as above.
+   * @throws WorldError with changes pending, or a hidden path.
+   * @throws UnknownRefError, UnknownSessionError for a ref that names
+   *   no state.
+   */
+  async land(base: string, theirs: string, opts: LandOptions = {}): Promise<string | null> {
+    return this.#run('land', (wt) => this.#land(wt, base, theirs, opts))
+  }
+
+  async #land(
+    wt: Worktree<unknown>,
+    base: string,
+    theirs: string,
+    opts: LandOptions,
+  ): Promise<string | null> {
+    const given = { ...(opts.info ?? {}) }
+    if (Object.hasOwn(given, 'landed')) {
+      throw new WorldError(
+        "info key 'landed' is land's own: it records the two states the change was read between. Name yours something else.",
+      )
+    }
+    this.#requireNothingPending(wt, 'land')
+    const from = await this.#resolveAny(base, { exact: true })
+    const to = await this.#resolveAny(theirs, { exact: true })
+    const expected = opts.expectHead === undefined ? null : await this.#expand(opts.expectHead)
+    const info: CommitInfo = { tool: 'land', ...given, landed: [from.label, to.label] }
+    const repo = this.store.repo
+    for (let attempt = 1; ; attempt++) {
+      // Judged against the branch, not this handle's last look at it: a
+      // handle another writer moved past may already hold the change.
+      // Nothing is pending, so moving to the tip loses nothing.
+      if ((await repo.branches.get(this.session)) !== wt.head) {
+        await wt.refresh()
+        await this.#loadState()
+      }
+      const head = wt.head
+      if (expected !== null && head !== expected) {
+        throw new HeadMovedError(this.session, expected, head)
+      }
+      const plan = await planLand(repo, from.commit, to.commit, wt, this.session)
+      if (plan.size === 0) return null
+      try {
+        await this.#admit(plan)
+        for (const [key, value] of plan) {
+          if (value === GONE) await wt.delete(key)
+          else wt.set(key, value)
+        }
+        await wt.commit({ info, onMoved: 'raise' })
+      } catch (e) {
+        // the buffer holds only what this land put there
+        wt.discard()
+        await this.#loadState()
+        if (!(e instanceof BranchMovedError)) throw e
+        if (expected !== null) throw new HeadMovedError(this.session, expected, e.head)
+        if (attempt >= LAND_ATTEMPTS) {
+          throw new WorldError(
+            `land on session '${this.session}' could not settle in ${LAND_ATTEMPTS} attempts: another writer keeps moving its head. Nothing was written; landing again once that writer is done lands the change.`,
+          )
+        }
+        continue
+      }
+      await this.#loadState()
+      return wt.head
+    }
+  }
+
+  /** A narrowed session's rule over what a land writes: a path the view
+   *  hides is refused, before anything is written; one it doesn't hold
+   *  yet joins it. */
+  async #admit(plan: LandPlan): Promise<void> {
+    const view = this.#view
+    if (view === null || view.view === null) return
+    const paths = new Map<string, 'write' | 'remove'>()
+    for (const [key, value] of plan) {
+      if (key.startsWith(CACHE_PREFIX)) continue
+      const path = shownKey(key)
+      if (paths.get(path) !== 'write') paths.set(path, value === GONE ? 'remove' : 'write')
+    }
+    for (const [path, change] of paths) {
+      const refused = await view.refused(path, change)
+      if (refused !== null) throw new WorldError(`can't land: ${refused.message}`)
+    }
+    for (const [path, change] of paths) if (change === 'write') view.include(path)
   }
 
   /**

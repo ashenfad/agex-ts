@@ -63,6 +63,39 @@ export class CommitConflictError extends WorldError {
   }
 }
 
+/** A land refused because the session's head is not the commit it was
+ *  told to expect (`expectHead`): another writer moved it. Nothing was
+ *  written. */
+export class HeadMovedError extends WorldError {
+  override readonly name: string = 'HeadMovedError'
+  constructor(
+    readonly session: string,
+    /** The commit the land expected the head to be. */
+    readonly expected: string,
+    /** The head it found. */
+    readonly head: string,
+  ) {
+    super(
+      `session '${session}' moved to ${head.slice(0, 7)} from ${expected.slice(0, 7)}, where the land expected it: nothing was written`,
+    )
+  }
+}
+
+/** A land refused because the session changed some of the same files
+ *  or cache keys differently since the change's base: no conflict
+ *  markers, no merge state, nothing written. `conflicts` names them,
+ *  files by path and cache keys as `cache:<key>`. */
+export class LandConflictError extends WorldError {
+  override readonly name: string = 'LandConflictError'
+  constructor(
+    readonly session: string,
+    readonly conflicts: readonly string[],
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
 /** A call table holds no call by that id: never started, or forgotten
  *  as newer ones finished. */
 export class UnknownCallError extends WorldError {

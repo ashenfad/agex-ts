@@ -7,10 +7,10 @@ import {
   UnknownTagError,
 } from '@agex-ts/kvgit'
 import { CallTable, type CallTableOptions, KvCallStore, dropCalls } from './calltable'
-import { UnknownSessionError } from './errors'
+import { SessionExistsError, UnknownSessionError, WorldError } from './errors'
 import { Patterns } from './ignore'
 import { Inbox, type InboxOptions, dropInboxes } from './inbox'
-import { WORLD_MERGE_FNS, WORLD_MERGE_PREFIXES } from './layout'
+import { WORLD_MERGE_FNS, WORLD_MERGE_PREFIXES, isFileRecord, metaKey } from './layout'
 import { MediaStore } from './media'
 import {
   STORE_TAG_SCOPE,
@@ -92,15 +92,74 @@ export class Store {
    */
   async open(session: string, opts: WorkspaceOptions = {}): Promise<Workspace> {
     checkSessionName(session)
-    const settings: WorkspaceSettings = {
+    const settings = this.#liveSettings(opts)
+    const wt = await this.repo.worktree(session, { create: true })
+    return Workspace._live(this, session, settings, wt)
+  }
+
+  /**
+   * Create session `name` at the exact commit `ref` names, and open it
+   * writable: the counterpart of {@link resolve} for running one piece
+   * of work from an exact state. The new session's head IS that commit,
+   * so opening it writes nothing, and the first commit made in it has
+   * that commit as its only parent. The source isn't touched: its owner
+   * takes the work back with `ws.land(ref, name@<its head>)` when it
+   * chooses to, and the scratch session is deleted like any other.
+   *
+   * It is the commit's state as it is: files, cache, and everything
+   * else, the conversation and the agent's git among them, which a land
+   * leaves where they are. A delegate with its own conversation is
+   * `ws.fork`, which seeds the child's bookkeeping.
+   *
+   * `ref` is what {@link resolve} takes. `opts` are {@link open}'s:
+   * a commit holds files under the root of the session that made them,
+   * so a session at another's passes its root. One opened at a root the
+   * commit holds no directory for would commit one of its own, so that
+   * is refused.
+   *
+   * @throws SessionExistsError if a session by that name exists; of two
+   *   callers asking for one name, one creates it.
+   * @throws UnknownSessionError, UnknownRefError as `resolve` does.
+   * @throws WorldError for a root the commit holds no directory for.
+   */
+  async scratch(ref: string, name: string, opts: WorkspaceOptions = {}): Promise<Workspace> {
+    checkSessionName(name)
+    const settings = this.#liveSettings(opts)
+    const view = await this.resolve(ref, opts)
+    const commit = view.head
+    await view.close()
+    const snapshot = await this.repo.snapshot({ commit })
+    const rootRecord = await snapshot.get(metaKey(settings.root))
+    if (settings.root !== '/' && !(isFileRecord(rootRecord) && rootRecord.isDir)) {
+      throw new WorldError(
+        `'${ref}' holds no directory at the root '${settings.root}': a session opened there would commit one of its own, and its head would no longer be the commit. Pass the root the commit's session uses.`,
+      )
+    }
+    try {
+      await this.repo.branches.create(name, commit)
+    } catch (e) {
+      if (await this.exists(name)) throw new SessionExistsError(name)
+      throw e
+    }
+    try {
+      return await Workspace._live(this, name, settings, await this.repo.worktree(name))
+    } catch (e) {
+      // gone again, unless another caller has committed to it meanwhile
+      if ((await this.repo.branches.get(name).catch(() => null)) === commit) {
+        await this.repo.branches.delete(name)
+      }
+      throw e
+    }
+  }
+
+  #liveSettings(opts: WorkspaceOptions): WorkspaceSettings {
+    return {
       root: normalizeRoot(opts.root ?? '/workspace'),
       autocommit: opts.autocommit ?? true,
       cache: opts.cache ?? true,
       profile: checkProfile(opts.profile ?? {}),
       ignore: new Patterns(opts.ignore ?? []).source,
     }
-    const wt = await this.repo.worktree(session, { create: true })
-    return Workspace._live(this, session, settings, wt)
   }
 
   /**

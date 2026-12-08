@@ -371,7 +371,9 @@ A `sessions` ask with `wait=true` gives the turn back before the answer
 once a note from the person has waited the grace window, once its turn
 is stopped, or after `waitLimit` (`WAIT_LIMIT`, 10 minutes; `null` for
 none), saying why; the delegate goes on, and its answer comes as a
-note. `wakes: true`, for a harness that starts a turn when a note lands
+note. An extra tool is handed the same rule with each call (`until` and
+`wakes` in its call options), so one that wraps `sessionsTool` ends its
+waits the same way. `wakes: true`, for a harness that starts a turn when a note lands
 while the agent is idle, tells the agent to end its turn rather than
 sleep or poll for such work (`WAKE_HINT`).
 

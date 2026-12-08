@@ -107,7 +107,25 @@ export interface CallOptions {
    *  outside the workspace (a delegate, say) stops waiting. Code and
    *  commands are stopped through the workspace (`ws.interrupt()`). */
   readonly signal?: AbortSignal
+  /** From a {@link Toolset}: what ends a wait on a delegate early (a
+   *  `sessions` ask with `wait`), the toolset's own rule, for an
+   *  embedder's tool that asks as the world's `sessions` does. */
+  readonly until?: WaitStop
+  /** From a {@link Toolset} with `wakes`: the harness starts a turn when
+   *  a note lands, so a tool whose work goes on after it returns tells
+   *  the agent to end its turn rather than wait ({@link WAKE_HINT}). */
+  readonly wakes?: boolean
 }
+
+/**
+ * What ends a wait on a delegate early: called with the call's signal
+ * as the wait starts, it gives what the wait asks on every look, which
+ * returns why to stop (words that go on from "stopped waiting for it",
+ * such as "after 41 s: the run was cancelled") or null to wait on.
+ */
+export type WaitStop = (
+  signal: AbortSignal | undefined,
+) => () => string | null | Promise<string | null>
 
 export interface ToolOptions {
   /** Offer `view_image` (default true). */
@@ -366,10 +384,25 @@ export class Toolset {
     return Object.hasOwn(this.ws.settings.profile.commands ?? {}, 'ws-ps')
   }
 
-  /** An embedder's tool, recorded when it says how to name a call. */
+  /** An embedder's tool: handed the toolset's wait rule and `wakes`
+   *  with each call, and recorded when it says how to name a call. */
   #extra(tool: Tool): Tool {
     const summary = tool.summary
-    if (summary === undefined) return tool
+    const given = (opts: CallOptions): CallOptions => ({
+      ...opts,
+      until: (signal) => this.#waitStop(signal),
+      wakes: this.wakes,
+    })
+    if (summary === undefined) {
+      return {
+        name: tool.name,
+        get description() {
+          return tool.description
+        },
+        parameters: tool.parameters,
+        call: (args, opts = {}) => tool.call(args, given(opts)),
+      }
+    }
     const detaches = tool.detachable === true && this.detach !== null
     const toolset = this
     return {
@@ -389,7 +422,7 @@ export class Toolset {
           ({ signal }) => {
             const signals = [opts.signal, signal].filter((s): s is AbortSignal => s !== undefined)
             const both = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
-            return tool.call(args, { ...opts, ...(both !== undefined && { signal: both }) })
+            return tool.call(args, { ...given(opts), ...(both !== undefined && { signal: both }) })
           },
           detaches ? { turn: opts.signal } : null,
         ),

@@ -574,6 +574,22 @@ describe('turn scopes', () => {
     for (const live of [mine, theirs, unscoped]) await live.finish(live.killed ? 'killed' : 'done')
   })
 
+  it('with stop forked, stops only the forked calls and still closes the scope', async () => {
+    const table = new CallTable()
+    const inPlace = await table.start('terminal', 'sleep 9', { scope: 'turn-a' })
+    const forked = await table.start('run_ts', 'while (true) {}', {
+      scope: 'turn-a',
+      fork: 's.call-1',
+    })
+    expect(await table.cancel({ scopes: ['turn-a'], stop: 'forked' })).toEqual([forked.id])
+    expect([inPlace.killed, forked.killed]).toEqual([false, true])
+    await expect(
+      table.start('run_ts', 'late', { scope: 'turn-a', fork: 's.call-2' }),
+    ).rejects.toThrow(ScopeClosedError)
+    await inPlace.finish('done')
+    await forked.finish('killed')
+  })
+
   it('closes a scope before any call starts in it', async () => {
     const table = new CallTable()
     expect(await table.cancel({ scopes: ['turn-a'] })).toEqual([])

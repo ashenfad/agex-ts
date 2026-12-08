@@ -1,5 +1,16 @@
 # agex-ts
 
+## 0.12.0
+
+### Minor Changes
+
+- **Breaking: built on world 0.7.** Hand a session world 0.7 objects; deletes there leave collecting to `store.clean()`.
+
+### Patch Changes
+
+- Updated dependencies [eb244a6]
+  - @agex-ts/world@0.7.0
+
 ## 0.11.0
 
 ### Minor Changes

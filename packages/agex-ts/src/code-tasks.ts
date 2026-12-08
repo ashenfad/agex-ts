@@ -432,11 +432,8 @@ export class AgentTasks {
     this.#stopped = true
     for (const run of this.#runs) run.abort()
     for (const [name, helper] of this.#jobs) {
-      try {
-        helper.cancel(name)
-      } catch {
-        // answered or gone meanwhile
-      }
+      // answered or gone meanwhile: nothing to stop
+      helper.cancel(name).catch(() => {})
     }
     return this.#runs.size + this.#jobs.size
   }
@@ -503,30 +500,21 @@ export class AgentTasks {
         this.#jobs.set(name, helper)
         started.push([name, run])
         // a cancel that came while it forked didn't see it
-        if (this.#stopped) helper.cancel(name)
+        if (this.#stopped) await helper.cancel(name).catch(() => {})
       }
       for (const [name, run] of started) {
-        // until it settles: a job cancelled before it ran never runs,
-        // and one that ran settles once its answer has landed (a real
-        // wait: an answer lands through I/O, which a loop on settled
-        // promises would starve)
-        for (;;) {
-          const job = helper.list().find((j) => j.name === name)
-          if (job?.status !== 'running') break
-          await (run.ended ? sleep(10) : Promise.race([run.done, sleep(50)]))
-        }
-        if (helper.list().find((j) => j.name === name)?.status === 'cancelled') {
-          run.reply = failed(CANCELLED)
-          continue
-        }
-        // the run is over; its answer is landing
+        // until its answer has landed (a real wait: an answer lands
+        // through I/O, which a loop on settled promises would starve),
+        // then collected, so its note never reaches the caller's model;
+        // a stopped job's answer is the stop, at once
         for (;;) {
           try {
-            helper.result(name)
+            const answer = await helper.collect(name)
+            if (answer.provenance.killed === true) run.reply = failed(CANCELLED)
             break
           } catch (e) {
             if (e instanceof JobRunningError) {
-              await sleep(10)
+              await (run.ended ? sleep(10) : Promise.race([run.done, sleep(50)]))
               continue
             }
             if (e instanceof SessionsError) {

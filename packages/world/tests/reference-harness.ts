@@ -25,12 +25,10 @@ import {
   Inbox,
   Policy,
   type RunStatus,
-  type Sessions,
   type Tool,
   type Turn,
   type TurnEvent,
   type Workspace,
-  answerNotes,
   deliveredNote,
   summaryMessage,
   summaryRequest,
@@ -61,18 +59,16 @@ export class ReferenceSession implements HarnessSession {
   readonly #ws: Workspace
   readonly #clock: Clock
   readonly #tools: Map<string, Tool>
-  readonly #sessions: Sessions | undefined
   readonly #budget: number | undefined
   #cancelled = false
   #interrupted: string | null = null
   #runId: string | null = null
 
   constructor(ws: Workspace, clock: Clock, opts: OpenOptions = {}) {
-    this.inbox = opts.inbox ?? new Inbox()
+    this.inbox = opts.sessions?.inbox ?? new Inbox()
     const { sessions, budget } = opts
     this.#ws = ws
     this.#clock = clock
-    this.#sessions = sessions
     this.#budget = budget
     this.#tools = new Map(
       worldTools(ws, sessions === undefined ? {} : { sessions }).map((t) => [t.name, t]),
@@ -91,17 +87,7 @@ export class ReferenceSession implements HarnessSession {
   }
 
   #begin(): Promise<Turn> {
-    return this.#ws.turn(crypto.randomUUID(), {
-      harness: HARNESS,
-      inbox: this.inbox,
-      sources: this.#sources(),
-    })
-  }
-
-  /** A delegate's answers, delivered as they land. */
-  #sources() {
-    const sessions = this.#sessions
-    return sessions === undefined ? [] : [(inbox: Inbox) => answerNotes(sessions, inbox)]
+    return this.#ws.turn(crypto.randomUUID(), { harness: HARNESS, inbox: this.inbox })
   }
 
   async resume(): Promise<TurnEvent[]> {
@@ -112,7 +98,6 @@ export class ReferenceSession implements HarnessSession {
       resume: true,
       harness: HARNESS,
       inbox: this.inbox,
-      sources: this.#sources(),
     })
     return this.#run(turn, [...body.messages])
   }

@@ -393,11 +393,10 @@ a visible mark, for a loop that can't add a message.
   remembered for a day (`doneTtl`). A turn's `sources` add notes of
   their own at each delivery; `onDelivered` hears of every delivery,
   and so does each `inbox.listen(fn)` until the function it returns is
-  called (for an inbox someone else made, such as the one a delegate's
-  helper keeps).
+  called (for an inbox someone else made).
 - **Named notes:** `put(text, {id})` returns the note already held
   under `id`, in whatever state, rather than queueing it twice; the same
-  id with different text, kind, label, job or images is refused, unless
+  id with different text, kind, label, call or images is refused, unless
   `{ifAbsent: true}`, which keeps whichever came first. Unnamed notes
   get random ids.
 - **Events:** an `event` note is from a system the session is connected
@@ -474,6 +473,12 @@ await calls.wait('t3') // the call once it has ended
   `ScopeClosedError`. `{quiet: true}` unsays them besides, for an edit
   that cuts their turns: a running one ends without a note, and a
   finished one's pending note is withdrawn.
+- **Delegates' runs** are rows too (`tool: 'sessions'`): the child,
+  the task, the follow-ups asked of the run, and its answer as the
+  row's output, told in the run's note. `calls.children()` holds a
+  record per child (its fork point, pin, last touch, and the run that
+  asked for it), and `calls.pin(name)` exempts one from the sweep. A
+  quiet cancel of `runs` unsays the children those runs asked for.
 
 ## Compaction's record
 
@@ -707,14 +712,14 @@ collects what it says back. The loop is the embedder's, a
 
 ```ts
 const sessions = new Sessions(ws, {
-  async run(session, task, { budget, forkedAt, signal, inbox }) {
-    // open `session` with `inbox`, run its turns until it settles
+  async run(session, task, { budget, forkedAt, signal }) {
+    // open `session`, run its turns on its own ws.inbox() until it settles
     return reply // a string, or {text, status, artifacts, provenance}
   },
-})
+}, { inbox: ws.inbox() })
 const job = await sessions.ask('polish the report', { paths: ['report.md'] })
-// … later
-const answer = sessions.result(job.name) // JobRunningError until it lands
+// … later: the answer comes back as a note in ws.inbox(), or
+const answer = await sessions.result(job.name) // JobRunningError until it lands
 await ws.merge(answer.branch) // or checkout(answer.branch, {paths}), or leave it
 ```
 
@@ -727,17 +732,26 @@ await ws.merge(answer.branch) // or checkout(answer.branch, {paths}), or leave i
   state's conversation unless `inherit: 'fresh'`; `resume` gives a child
   its next task on the same branch. A child runs one task at a time, and
   at most `maxWorkers` (4) run at once.
+- **Every run is a row** of the helper's call table (`calls`, or one of
+  its own in memory), so `ws-ps` lists it and a kill stops it. An ask
+  made in a turn records the turn's scope and run: with the table
+  attached to the workspace (`ws.attachCalls`), a turn that ends
+  cancelled or interrupted stops the delegates it asked for, and an ask
+  in a stopped turn starts nothing (`ScopeClosedError`).
+- **An answer comes back as a note:** each run's answer is put in the
+  session's inbox (`inbox`, which the helper needs) as one `mechanism`
+  note, the answer with it (`note.answer`), so a harness delivers it as
+  any note. `result` reads the latest run's answer and changes nothing;
+  `collect` reads it and takes its note back while still pending, for
+  the `sessions result` verb, an ask that waited, and a host that hands
+  the answer on itself. `list()` shows the jobs.
 - **Asking a delegate still working:** a `resume` while the child's run
-  is in flight goes into that run, as a `principal` note in the inbox
-  the helper keeps for the child (`sessions.inbox(name)`, handed to the
-  runner as `inbox`, which the delegate's turns must read from). The
-  ask returns the job, with the follow-up in `job.asks`. When the run
-  lands, a follow-up it delivered is `read`; one it never read is
-  `carried` into the next run of the same job, started at once, with
-  every such ask in its prompt. The job's answer covers them all: the
-  answers of every run the caller hasn't heard, oldest first, folded
-  into one. A resume of an answer that landed but wasn't collected goes
-  on the same way, so that answer isn't lost. Options that would shape
+  is in flight goes into that run, as a `principal` note in the child's
+  own inbox (`store.inbox(child)`, which the delegate's turns read from).
+  The ask returns the job, with the follow-up in `job.asks`. When the
+  run lands, a follow-up it delivered is `read`; one it never read is
+  `carried` into the next run, started at once, with every such ask in
+  its prompt. Each run answers in its own note. Options that would shape
   a new run (`paths`, `budget`, `forkFrom`, `inherit: 'full'`) are
   refused while one is working; a `runner` is used only by a run the
   ask starts.
@@ -747,26 +761,17 @@ await ws.merge(answer.branch) // or checkout(answer.branch, {paths}), or leave i
   unresolved (then `answer.uncommitted`, and a merge refuses it).
   `answer.changed` groups its paths into `seed` and `elsewhere`, and
   `provenance.chain` names every hop behind it.
-- **Collecting:** `result` and `take()` share one mark, so an answer is
-  handed over once; `wait()`, `answers()` and `onAnswer` say when one
-  lands. `answerNotes(sessions, inbox)` as a turn's source
-  (`sources: [(inbox) => answerNotes(sessions, inbox)]`) delivers each
-  with the next tool result, framed as the mechanism speaking.
-  `sessions.list()` shows the jobs, and `outstanding()` the ones not
-  yet answered, which `untilSettled` waits on.
 - **`untilSettled(runTurn, sessions, inbox, {prompt})`** is the loop a
   runner drives a delegate with: a reply given while the delegate's own
   delegates are out, or a note is waiting, is it waiting, so it's woken
   (`runTurn(null)`, which opens with `turn.opening()`) until nothing is
   outstanding, or its wakes run out.
-- **`cancel`** aborts the run's signal and discards its answer; the
-  branch stays. Follow-ups the run was to answer are left `unanswered`
-  and their notes withdrawn. An earlier answer the caller never heard
-  is kept as the cancelled job's answer (`job.answerKept`), naming
-  what was left unanswered, and handed over as any answer. **`sweep(idle)`** deletes the branches of finished,
-  unkept jobs left untouched that long (`keep` exempts one); the
-  embedder schedules it. The job table is the helper's, in memory: what
-  survives a restart is the branches.
+- **`cancel`** kills the run's row: its signal is aborted, its answer
+  discarded, and once it has ended a note says it was stopped (the job
+  reads `killed`). The branch stays. Follow-ups the run was to answer
+  are left `unanswered` and their notes withdrawn; an earlier run's
+  answer keeps its own note. **`pin(name)`** exempts a child from the
+  retention sweep (`{pinned: false}` puts it back).
 - **From code,** a host method declared `withCall` asks with `{call}`,
   so the fork runs as part of the code's call; `Sessions.of(ws)` finds
   the session's helper.

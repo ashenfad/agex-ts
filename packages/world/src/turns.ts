@@ -370,9 +370,11 @@ export interface DeliveredNote {
   readonly text: string
   readonly kind: NoteKind
   readonly label: string
-  readonly job: string | null
+  /** The call table row the note tells of (`t3`); null otherwise. */
+  readonly call: string | null
   /** The answer behind a delegate's note, so a transcript can show what
-   *  the delegate said and did without its job table; null otherwise. */
+   *  the delegate said and did without asking its helper; null
+   *  otherwise. */
   readonly answer: Answer | null
 }
 
@@ -383,7 +385,7 @@ export function deliveredNote(note: Note): DeliveredNote {
     text: note.text,
     kind: note.kind,
     label: note.label,
-    job: note.job,
+    call: note.call,
     answer: note.answer,
   }
 }

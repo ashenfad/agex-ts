@@ -43,10 +43,29 @@
  * earlier turns are in other scopes and go on. A quiet cancel unsays
  * them besides, for an edit that cuts their turns from the
  * conversation: the agent is never told of them.
+ *
+ * **Delegates.** Each run of a delegate (`sessions.ts`) is a row too,
+ * tool `sessions`, naming the child session it drives, what it was
+ * asked and the follow-ups sent to it, and once it answers, how; its
+ * answer is its output, and the agent hears it in the row's note.
+ * Beside the rows the table keeps a {@link Child} record of each
+ * delegate's child: what belongs to the child rather than to one run.
+ * A turn's stop reaches its delegates' runs as it reaches its calls.
  */
 
 import type { KVStore } from '@agex-ts/kvgit'
-import { ScopeClosedError, UnknownCallError } from './errors'
+import {
+  type Answer,
+  type AnswerStatus,
+  type Ask,
+  type Changed,
+  NOTHING_CHANGED,
+  killedAnswer,
+  leaveUnanswered,
+  lostAnswer,
+  renderAnswer,
+} from './answers'
+import { BranchExpiredError, ScopeClosedError, SessionsError, UnknownCallError } from './errors'
 import { CALLS_LABEL, type Inbox, warn } from './inbox'
 import {
   type Decide,
@@ -114,7 +133,8 @@ export type CallState = 'running' | 'done' | 'held' | 'killed' | 'failed' | 'los
 export interface Call {
   /** `t1`, `t2` and on, unique within the session. */
   readonly id: string
-  /** The tool that ran it: `terminal`, `run_ts`, or one of a loop's own. */
+  /** The tool that ran it: `terminal`, `run_ts`, one of a loop's own,
+   *  or `sessions` (a delegate's run). */
   readonly tool: string
   /** The start of the command or code: its first line, cut short. */
   readonly summary: string
@@ -165,15 +185,106 @@ export interface Call {
    *  unsaid its turn, withdrew any note about it, and none is put
    *  afterwards. */
   readonly quiet: boolean
+  /** For a delegate's run (tool `sessions`): the child session it
+   *  drives, whose record is in {@link CallRows.children}; null for
+   *  every other call. */
+  readonly child: string | null
+  /** For a delegate's run: the run's own id, unique across tabs, which
+   *  an answer lands under only while the row still names it. */
+  readonly childRun: string | null
+  /** For a delegate's run: what it was asked, verbatim. */
+  readonly task: string
+  /** For a delegate's run: the follow-ups sent to it while it ran, and
+   *  those the last run never read that it was started to answer
+   *  (`carried` into it), each with what became of it. */
+  readonly asks: readonly Ask[]
+  /** For a delegate's run that answered: how the answer resolved. The
+   *  answer itself is the row's output. */
+  readonly answered: AnswerStatus | null
+  /** For a delegate's run that answered: `session@commit` the answer
+   *  came from. */
+  readonly ref: string | null
+  /** For a delegate's run that answered: the paths the child changed. */
+  readonly changed: Changed
+  /** For a delegate's run that answered: whether it left work its own
+   *  ws-git head does not hold. */
+  readonly uncommitted: boolean
+}
+
+/** What a row that is no delegate's run holds in the delegate's fields. */
+export const NOT_A_RUN = {
+  child: null,
+  childRun: null,
+  task: '',
+  asks: [],
+  answered: null,
+  ref: null,
+  changed: NOTHING_CHANGED,
+  uncommitted: false,
+} as const satisfies Partial<Call>
+
+/** A delegate's child session, as the table that runs its delegate's
+ *  runs keeps it: what belongs to the child rather than to one run of
+ *  it. Plain data, which `Sessions` gives meaning to. Times are
+ *  milliseconds since the epoch. */
+export interface Child {
+  /** The child session: `parent.sleepy-otter`. */
+  readonly name: string
+  /** The commit the child was forked from: the merge base for its work. */
+  readonly base: string | null
+  /** The ref the child's answers descend from, for a child forked
+   *  somewhere other than the asking session. */
+  readonly source: string | null
+  /** Where the child was forked from when that was not the asking
+   *  session: the fork point as spelled, and the commit it resolved to. */
+  readonly origin: readonly [string, string] | null
+  /** Whether a sweep spares the child's branch until this is taken back. */
+  readonly pinned: boolean
+  /** When the child was last asked something, or pinned or un-pinned:
+   *  with the end of its last run, where its idle time counts from. */
+  readonly touched: number
+  /** Whether a sweep took the child's branch. The record stays, so a
+   *  later resume is told so. */
+  readonly expired: boolean
+  /** The turn's run that asked for the child ({@link Call.run}), or that
+   *  resumed it once it was unsaid; null for one asked outside a turn. A
+   *  quiet {@link CallTable.cancel} of that run unsays it. */
+  readonly run: string | null
+  /** The turn attempt that asked for the child ({@link Call.scope}), so
+   *  a run the turn names only later is recorded as {@link run} then, as
+   *  it is on the attempt's rows. */
+  readonly scope: string | null
+  /** Whether an edit cut the run that asked for the child ({@link run}):
+   *  as far as the agent knows it never asked for it, so it is not
+   *  listed. A resume says it again. */
+  readonly unsaid: boolean
 }
 
 /** What a {@link CallStore} holds besides outputs: every call by id,
- *  oldest first, the number the next call takes, and the scopes
- *  {@link CallTable.cancel} closed, with when. */
+ *  oldest first, the number the next call takes, the scopes
+ *  {@link CallTable.cancel} closed, with when, and every delegate's
+ *  child by name, kept as long as the table. */
 export interface CallRows {
   next: number
   readonly calls: Map<string, Call>
   readonly closed: Map<string, number>
+  readonly children: Map<string, Child>
+}
+
+/** Child `child`'s runs that `rows` still hold, oldest first. */
+export function childRuns(rows: CallRows, child: string): Call[] {
+  return [...rows.calls.values()]
+    .filter((call) => call.child === child)
+    .sort((a, b) => numberOf(a) - numberOf(b))
+}
+
+/** Child `child`'s latest run in `rows`, or null when no row names it. */
+export function latestRun(rows: CallRows, child: string): Call | null {
+  let found: Call | null = null
+  for (const call of rows.calls.values()) {
+    if (call.child === child && (found === null || numberOf(call) > numberOf(found))) found = call
+  }
+  return found
 }
 
 /** A change to a table's rows (a copy it may edit in place), with the
@@ -199,9 +310,15 @@ const copyRows = (rows: CallRows): CallRows => ({
   next: rows.next,
   calls: new Map(rows.calls),
   closed: new Map(rows.closed),
+  children: new Map(rows.children),
 })
 
-const emptyRows = (): CallRows => ({ next: 1, calls: new Map(), closed: new Map() })
+const emptyRows = (): CallRows => ({
+  next: 1,
+  calls: new Map(),
+  closed: new Map(),
+  children: new Map(),
+})
 
 /** The order calls started in: `t12` is 12. */
 function numberOf(call: Call): number {
@@ -231,12 +348,21 @@ export class MemoryCallStore implements CallStore {
 
 const STATES: readonly CallState[] = ['running', 'done', 'held', 'killed', 'failed', 'lost']
 
+/** A row as stored: a call that is no delegate's run leaves the
+ *  delegate's fields out. */
+function encodeCall(call: Call): Record<string, unknown> {
+  if (call.child !== null) return { ...call }
+  const { child, childRun, task, asks, answered, ref, changed, uncommitted, ...plain } = call
+  return plain
+}
+
 function encodeRows(rows: CallRows): Uint8Array {
   return compactJson({
     v: 1,
     next: rows.next,
-    calls: [...rows.calls.values()],
+    calls: [...rows.calls.values()].map(encodeCall),
     closed: Object.fromEntries(rows.closed),
+    children: [...rows.children.values()],
   })
 }
 
@@ -245,6 +371,7 @@ function decodeRows(raw: Uint8Array): CallRows {
     next: number
     calls: Record<string, unknown>[]
     closed?: Record<string, unknown>
+    children?: Record<string, unknown>[]
   }
   const calls = new Map<string, Call>()
   for (const c of data.calls) {
@@ -252,7 +379,48 @@ function decodeRows(raw: Uint8Array): CallRows {
     calls.set(call.id, call)
   }
   const closed = new Map(Object.entries(data.closed ?? {}).map(([k, at]) => [k, Number(at)]))
-  return { next: Number(data.next), calls, closed }
+  const children = new Map<string, Child>()
+  for (const c of data.children ?? []) {
+    const child = decodeChild(c)
+    children.set(child.name, child)
+  }
+  return { next: Number(data.next), calls, closed, children }
+}
+
+function decodeChild(c: Record<string, unknown>): Child {
+  const str = (v: unknown) => (typeof v === 'string' ? v : null)
+  if (typeof c.name !== 'string') {
+    throw new TypeError(`a child record doesn't read as one: ${JSON.stringify(c.name)}`)
+  }
+  const origin = Array.isArray(c.origin) ? [String(c.origin[0]), String(c.origin[1])] : null
+  return {
+    name: c.name,
+    base: str(c.base),
+    source: str(c.source),
+    origin: origin as readonly [string, string] | null,
+    pinned: c.pinned === true,
+    touched: Number(c.touched ?? 0),
+    expired: c.expired === true,
+    run: str(c.run),
+    scope: str(c.scope),
+    unsaid: c.unsaid === true,
+  }
+}
+
+function decodeAsk(a: Record<string, unknown>): Ask {
+  return {
+    id: String(a.id),
+    task: String(a.task ?? ''),
+    state: a.state as Ask['state'],
+    asked: Number(a.asked ?? 0),
+    run: String(a.run ?? ''),
+  }
+}
+
+function decodeChanged(c: unknown): Changed {
+  const paths = (v: unknown) => (Array.isArray(v) ? v.map(String) : [])
+  const data = (c ?? {}) as { seed?: unknown; elsewhere?: unknown }
+  return { seed: paths(data.seed), elsewhere: paths(data.elsewhere) }
 }
 
 function decodeCall(c: Record<string, unknown>): Call {
@@ -281,6 +449,43 @@ function decodeCall(c: Record<string, unknown>): Call {
     scope: str(c.scope),
     run: str(c.run),
     quiet: c.quiet === true,
+    child: str(c.child),
+    childRun: str(c.childRun),
+    task: String(c.task ?? ''),
+    asks: Array.isArray(c.asks) ? c.asks.map((a) => decodeAsk(a as Record<string, unknown>)) : [],
+    answered: str(c.answered) as AnswerStatus | null,
+    ref: str(c.ref),
+    changed: decodeChanged(c.changed),
+    uncommitted: c.uncommitted === true,
+  }
+}
+
+/** A delegate's answer as its run's row output: the whole answer, as
+ *  JSON, its text cut to keep it within {@link MAX_OUTPUT}. */
+export function encodeAnswer(answer: Answer): string {
+  const text = JSON.stringify(answer)
+  const over = text.length - MAX_OUTPUT
+  if (over <= 0) return text
+  const marker = `\n[... the rest of the answer, ${over} characters, was not kept]`
+  const keep = Math.max(0, answer.text.length - over - marker.length - 64)
+  return JSON.stringify({ ...answer, text: answer.text.slice(0, keep) + marker })
+}
+
+/** The answer {@link encodeAnswer} kept. */
+export function decodeAnswer(text: string): Answer {
+  const data = JSON.parse(text) as Record<string, unknown>
+  const artifacts = Array.isArray(data.artifacts)
+    ? data.artifacts.map((p) => [String((p as unknown[])[0]), String((p as unknown[])[1])] as const)
+    : []
+  return {
+    text: String(data.text ?? ''),
+    status: (data.status as AnswerStatus | undefined) ?? 'answered',
+    ref: typeof data.ref === 'string' ? data.ref : null,
+    branch: typeof data.branch === 'string' ? data.branch : null,
+    changed: decodeChanged(data.changed),
+    artifacts,
+    provenance: (data.provenance ?? {}) as Record<string, unknown>,
+    uncommitted: data.uncommitted === true,
   }
 }
 
@@ -574,6 +779,9 @@ export interface CallTableOptions {
   /** The session's inbox, where the table tells the agent about a call
    *  it is owed a note about. */
   readonly inbox?: Inbox | null
+  /** Where each delegate child's inbox is (the `Store`), so a run found
+   *  lost has the follow-ups sent to it taken back out of its child's. */
+  readonly store?: InboxSource | null
   /** How many finished calls are kept ({@link KEEP}). */
   readonly keep?: number
   /** The lease and polling periods, in milliseconds. */
@@ -587,10 +795,16 @@ export interface CallTableOptions {
   readonly liveness?: Liveness | null
 }
 
+/** What opens a session's inbox by name: the `Store`. */
+export interface InboxSource {
+  inbox(session: string): Inbox
+}
+
 /** The calls one session's tools run: see the module's comment. */
 export class CallTable {
   readonly #records: CallStore
   readonly #inbox: Inbox | null
+  readonly #store: InboxSource | null
   readonly #keep: number
   readonly #beatEvery: number
   readonly #orphanAfter: number
@@ -625,6 +839,7 @@ export class CallTable {
     if (!(keep >= 0)) throw new RangeError(`keep must not be negative: ${keep}`)
     this.#records = opts.records ?? new MemoryCallStore()
     this.#inbox = opts.inbox ?? null
+    this.#store = opts.store ?? null
     this.#keep = keep
     this.#beatEvery = beatEvery
     this.#orphanAfter = orphanAfter
@@ -710,8 +925,8 @@ export class CallTable {
     const lease = await this.lease()
     const lost = await this.#lostOwners(await this.#records.rows())
     const now = this.#now()
-    const [id, owed] = await this.#records.change((rows) => {
-      const owed = this.#markLapsed(rows, now, lost)
+    const [id, owed, left] = await this.#records.change((rows) => {
+      const [owed, left] = this.#markLapsed(rows, now, lost)
       const run = this.admit(rows, scope, opts.run ?? null, tool)
       const id = `t${rows.next}`
       rows.next += 1
@@ -736,9 +951,11 @@ export class CallTable {
         scope,
         run,
         quiet: false,
+        ...NOT_A_RUN,
       })
-      return { result: [id, owed] as const, removed: this.trim(rows) }
+      return { result: [id, owed, left] as const, removed: this.trim(rows) }
     })
+    await this.#retireAsks(left)
     const live = new LiveCall(this, this.#seat, id, fork)
     this.#live.set(id, live)
     const bound = scope === null ? undefined : this.#bound.get(scope)
@@ -809,6 +1026,9 @@ export class CallTable {
     return this.#records.change((rows) => {
       for (const [id, call] of rows.calls) {
         if (call.scope === scope && call.run === null) rows.calls.set(id, { ...call, run })
+      }
+      for (const [name, child] of rows.children) {
+        if (child.scope === scope && child.run === null) rows.children.set(name, { ...child, run })
       }
       return { result: undefined }
     })
@@ -882,18 +1102,26 @@ export class CallTable {
    * inside a change of {@link records}; the ids whose outputs go with
    * them, for the change to remove. Oldest by when each ended, not when
    * it started, so a long call isn't forgotten as it finishes. A call
-   * whose work is kept on a scratch session stays, and with an inbox, so
-   * does a call the agent is still owed a note about, until a reconcile
-   * has told it (the note is made from the row), and one whose note is
-   * still queued, until a reconcile finds it gone (a quiet cancel finds
-   * the note by the row).
+   * whose work is kept on a scratch session stays, and so does a
+   * delegate's latest run, as long as its child's record. With an inbox,
+   * so does a call the agent is still owed a note about, until a
+   * reconcile has told it (the note is made from the row), and one whose
+   * note is still queued, until a reconcile finds it gone (a quiet cancel
+   * finds the note by the row).
    */
   trim(rows: CallRows): Set<string> {
+    const latest = new Set<string>()
+    for (const name of new Set([...rows.calls.values()].map((c) => c.child))) {
+      if (name === null) continue
+      const run = latestRun(rows, name)
+      if (run !== null) latest.add(run.id)
+    }
     const finished = [...rows.calls.values()]
       .filter(
         (c) =>
           c.state !== 'running' &&
           c.fork === null &&
+          !latest.has(c.id) &&
           !(this.#inbox !== null && (owed(c) || unheard(c))),
       )
       // stable: calls that ended together go in the order they started
@@ -925,6 +1153,49 @@ export class CallTable {
   async output(id: string): Promise<string | null> {
     await this.get(id)
     return (await this.#records.outputs([id])).get(id) ?? null
+  }
+
+  /** Every delegate's child the table records, by name. A read. */
+  async children(): Promise<Map<string, Child>> {
+    return new Map((await this.#records.rows()).children)
+  }
+
+  /** Child `name`'s record. A read.
+   *  @throws SessionsError for a child the table has no record of. */
+  async child(name: string): Promise<Child> {
+    const child = (await this.#records.rows()).children.get(name)
+    if (child === undefined) throw new SessionsError(noChild(name))
+    return child
+  }
+
+  /**
+   * Spare child `name`'s branch from the sweep until it is un-pinned
+   * (`pinned: false`); returns its record. Either way the child is
+   * touched: un-pinned, it is idle from now.
+   *
+   * @throws BranchExpiredError for pinning a child the sweep already
+   *   took: there is no branch left to spare. Un-pinning one changes
+   *   nothing.
+   * @throws SessionsError for a child the table has no record of.
+   */
+  pin(name: string, opts: { pinned?: boolean } = {}): Promise<Child> {
+    const pinned = opts.pinned ?? true
+    const now = this.#now()
+    return this.#records.change((rows) => {
+      const child = rows.children.get(name)
+      if (child === undefined) throw new SessionsError(noChild(name))
+      if (child.expired) {
+        if (pinned) {
+          throw new BranchExpiredError(
+            `delegate ${JSON.stringify(name)} expired: its branch was swept, so there is nothing to pin`,
+          )
+        }
+        return { result: child }
+      }
+      const marked = { ...child, pinned, touched: now }
+      rows.children.set(name, marked)
+      return { result: marked }
+    })
   }
 
   /**
@@ -981,7 +1252,9 @@ export class CallTable {
    * `quiet` is for unsaying turns, as an edit that cuts them from the
    * conversation does: the agent is never told of a call selected. A
    * running one is killed and puts no note when it ends, and a finished
-   * one's note, if still pending in the table's inbox, is withdrawn.
+   * one's note, if still pending in the table's inbox, is withdrawn. A
+   * delegate's child asked in one of `runs` ({@link Child.run}) is
+   * unsaid ({@link Child.unsaid}).
    */
   async cancel(opts: CancelOptions): Promise<string[]> {
     const scopes = new Set(opts.scopes ?? [])
@@ -1002,6 +1275,13 @@ export class CallTable {
           row = { ...row, killRequested: true }
         }
         rows.calls.set(call.id, row)
+      }
+      if (quiet) {
+        for (const [name, child] of rows.children) {
+          if (child.run !== null && runs.has(child.run)) {
+            rows.children.set(name, { ...child, unsaid: true })
+          }
+        }
       }
       return { result: [picked, stopping] as const }
     })
@@ -1105,28 +1385,60 @@ export class CallTable {
   }
 
   /** Mark lost every call whose lease lapsed, on a shared table, and
-   *  forget scopes closed longer ago than `orphanAfter`; whether the
-   *  agent is owed a note about a call it has not had. */
-  #markLapsed(rows: CallRows, now: number, lost: ReadonlySet<string> | null): boolean {
+   *  forget scopes closed longer ago than `orphanAfter`. Returns whether
+   *  the agent is owed a note about a call it has not had, and the asks
+   *  to take back out of children's inboxes ({@link #retireAsks}), by
+   *  child. A delegate's run marked lost leaves the follow-ups it was to
+   *  answer unanswered, in the same change. */
+  #markLapsed(
+    rows: CallRows,
+    now: number,
+    lost: ReadonlySet<string> | null,
+  ): [boolean, [string, string[]][]] {
     for (const [scope, at] of rows.closed) {
       if (now - at >= this.#orphanAfter) rows.closed.delete(scope)
     }
+    const left: [string, string[]][] = []
     if (this.shared) {
       for (const [id, call] of rows.calls) {
-        if (this.lapsed(call, now, lost)) {
-          rows.calls.set(id, { ...call, state: 'lost', finished: now, error: true })
+        if (!this.lapsed(call, now, lost)) continue
+        let marked: Call = { ...call, state: 'lost', finished: now, error: true }
+        if (call.child !== null && call.childRun !== null) {
+          const [asks, unanswered] = leaveUnanswered(call.asks, call.childRun)
+          marked = { ...marked, asks }
+          if (unanswered.length > 0) left.push([call.child, unanswered.map((a) => a.id)])
         }
+        rows.calls.set(id, marked)
       }
     }
-    return [...rows.calls.values()].some(owed)
+    return [[...rows.calls.values()].some(owed), left]
+  }
+
+  /** End the notes of asks a lost run left unanswered, in each child's
+   *  inbox: the dead run may live on (a tab suspended past its lease)
+   *  and read a note at a tool result, and must not get one requeued to
+   *  it when its delivery lease lapses. Needs the `store` the table was
+   *  built with. Never throws: a note left behind is retired as a stray
+   *  when the child's next run starts. */
+  async #retireAsks(left: readonly [string, string[]][]): Promise<void> {
+    if (left.length === 0 || this.#store === null) return
+    for (const [child, ids] of left) {
+      try {
+        await this.#store.inbox(child).retire(ids)
+      } catch (e) {
+        warn(`could not retire ${child}'s unanswered asks`, e)
+      }
+    }
   }
 
   /**
    * On a shared table, mark lost the calls whose lease lapsed; on any
    * table, tell the agent about every call it is owed a note about (a
-   * lost call, or a detached call whose own note telling of its end did
-   * not go in), and forget scopes closed longer ago than `orphanAfter`.
-   * Whether it marked a call lost or told of one.
+   * lost call, a delegate's run that ended, or a detached call whose own
+   * note telling of its end did not go in), and forget scopes closed
+   * longer ago than `orphanAfter`. Whether it marked a call lost or told
+   * of one. A delegate's run found lost leaves the follow-ups sent to it
+   * unanswered, and their notes are taken back out of the child's inbox.
    *
    * The one way rows change without a call running here. The table does
    * it when it starts a call, kills or waits for one, and on its
@@ -1145,9 +1457,10 @@ export class CallTable {
       await this.#markHeard(calls)
       return false
     }
-    const owes = await this.#records.change((rows) => ({
+    const [owes, left] = await this.#records.change((rows) => ({
       result: this.#markLapsed(rows, now, lost),
     }))
+    await this.#retireAsks(left)
     const told = owes ? await this.tell() : 0
     await this.#markHeard([...(await this.#records.rows()).calls.values()])
     return lapsed || told > 0
@@ -1184,7 +1497,7 @@ export class CallTable {
    * id is its call's ({@link noteId}) and goes in only if absent: a put
    * a reload repeats queues one note, and a call whose end was told
    * before it was found lost is not told of again. A runner that
-   * records a row's end itself tells of it with this.
+   * records a row's end itself (a delegate's run) tells of it with this.
    */
   async tell(ids?: Iterable<string>): Promise<number> {
     const inbox = this.#inbox
@@ -1193,15 +1506,20 @@ export class CallTable {
     const due = [...(await this.#records.rows()).calls.values()].filter(
       (c) => owed(c) && (wanted === null || wanted.has(c.id)),
     )
+    const outputs = await this.#records.outputs(
+      due.filter((c) => c.child !== null && c.state === 'done').map((c) => c.id),
+    )
     const told: Call[] = []
     for (const call of due) {
       try {
-        await inbox.put(noteText(call), {
+        const note = noteParts(call, outputs.get(call.id) ?? null)
+        await inbox.put(note.text, {
           id: noteId(call.id, call.owner),
           kind: 'mechanism',
-          label: CALLS_LABEL,
+          label: note.label,
           call: call.id,
           ifAbsent: true,
+          ...(note.answer !== null && { answer: note.answer }),
         })
         told.push(call)
       } catch (e) {
@@ -1318,11 +1636,17 @@ function unknown(id: string): string {
   return `no call ${JSON.stringify(id)} is kept here`
 }
 
+function noChild(name: string): string {
+  return `no delegate ${JSON.stringify(name)} is recorded here`
+}
+
 /** Whether the agent is owed a note about `call` it has not had: a lost
- *  call, or a detached call that ended, neither told of yet nor unsaid. */
+ *  call, a delegate's run that ended, or a detached call that ended,
+ *  none of them told of yet nor unsaid. */
 function owed(call: Call): boolean {
   if (call.noted || call.quiet) return false
   if (call.state === 'lost') return true
+  if (call.child !== null) return call.state !== 'running'
   return call.detached && call.state !== 'running'
 }
 
@@ -1330,6 +1654,24 @@ function owed(call: Call): boolean {
  *  cancel of its turn would take it back. */
 function unheard(call: Call): boolean {
   return call.noted && !call.heard && !call.quiet
+}
+
+/** The note that tells of `call`'s end or loss, given its output: its
+ *  text, its label, and the answer it carries. A delegate's run is told
+ *  of with its answer: the one it gave, or, for one lost or stopped, an
+ *  answer saying so. */
+export function noteParts(
+  call: Call,
+  output: string | null,
+): { text: string; label: string; answer: Answer | null } {
+  if (call.child === null) return { text: noteText(call), label: CALLS_LABEL, answer: null }
+  const answer =
+    call.state === 'done' && output !== null
+      ? decodeAnswer(output)
+      : call.state === 'lost'
+        ? lostAnswer(call)
+        : killedAnswer(call)
+  return { text: renderAnswer(answer), label: `delegate ${call.child}`, answer }
 }
 
 /** The note that tells of `call`'s end or loss. */

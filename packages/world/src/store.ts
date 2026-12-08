@@ -127,13 +127,21 @@ export class Store {
    * the session deletes its calls. Each call returns a new table on the
    * same calls, with an owner of its own.
    */
-  calls(session: string, opts: Omit<CallTableOptions, 'records' | 'inbox'> = {}): CallTable {
+  calls(
+    session: string,
+    opts: Omit<CallTableOptions, 'records' | 'inbox' | 'store'> = {},
+  ): CallTable {
     checkSessionName(session)
     const inbox = this.inbox(session, {
       ...(opts.now !== undefined && { now: opts.now }),
       ...(opts.liveness !== undefined && { liveness: opts.liveness }),
     })
-    return new CallTable({ ...opts, records: new KvCallStore(this.#kv, session), inbox })
+    return new CallTable({
+      ...opts,
+      records: new KvCallStore(this.#kv, session),
+      inbox,
+      store: this,
+    })
   }
 
   /** Every session's id, sorted. */

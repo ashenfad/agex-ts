@@ -6,7 +6,7 @@
  */
 
 import { Memory } from '@agex-ts/kvgit/backends/memory'
-import { Store, type Workspace } from '@agex-ts/world'
+import { type Sessions, Store, type Workspace } from '@agex-ts/world'
 import type { ModelStep } from '@agex-ts/world/conformance'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Agent, Runner, ScriptedProvider, type Session, messageText } from '../src/index'
@@ -89,6 +89,29 @@ function delegating(agent: Agent, on: Workspace = ws): Session {
   return session
 }
 
+/** The session's helper, which a session made with `sessions: true`
+ *  always has. */
+function helperOf(session: Session): Sessions {
+  const helper = session.sessions
+  if (helper === null) throw new Error('the session has no helper')
+  return helper
+}
+
+/** Until every delegate `session` asked has ended, and the session has
+ *  been told of it in its inbox. */
+async function landed(session: Session): Promise<void> {
+  const helper = helperOf(session)
+  const deadline = Date.now() + 10_000
+  const done = async () =>
+    (await helper.calls.calls()).every(
+      (c) => c.child === null || (c.state !== 'running' && c.noted),
+    )
+  while (!(await done())) {
+    if (Date.now() > deadline) throw new Error('timed out')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
 describe('delegation', () => {
   it('a delegate does the work, and its answer comes back', async () => {
     const { agent } = routed({
@@ -98,9 +121,9 @@ describe('delegation', () => {
     const chat = delegating(agent)
     const outcome = await chat.say('LEAD get it written')
     expect([outcome.status, outcome.text]).toEqual(['completed', 'the scout wrote it'])
-    const [job] = chat.sessions?.list() ?? []
+    const [job] = await helperOf(chat).list()
     expect([job?.name, job?.status]).toEqual(['lead.scout', 'answered'])
-    const answer = chat.sessions?.result('lead.scout')
+    const answer = await helperOf(chat).result('lead.scout')
     expect(answer?.text).toBe('wrote s.txt')
     expect(answer?.changed.seed).toEqual(['/workspace/s.txt'])
     // the caller's world is its own: the work is on the delegate's branch
@@ -124,7 +147,7 @@ describe('delegation', () => {
     })
     const chat = delegating(agent)
     await chat.say('LEAD find it')
-    expect(chat.sessions?.result('lead.scout').text).toBe('sub found it')
+    expect((await helperOf(chat).result('lead.scout')).text).toBe('sub found it')
     expect(await store.exists('lead.scout.sub')).toBe(true)
   })
 
@@ -135,7 +158,7 @@ describe('delegation', () => {
     })
     const chat = delegating(agent)
     await chat.say('LEAD try it')
-    const answer = chat.sessions?.result('lead.scout')
+    const answer = await helperOf(chat).result('lead.scout')
     expect(answer?.status).toBe('failed')
     expect(answer?.text).toMatch(/ended failed/)
   })
@@ -147,14 +170,14 @@ describe('delegation', () => {
     })
     const chat = delegating(agent)
     await chat.say('LEAD have it noted')
-    expect(await chat.sessions?.wait(10_000)).toEqual(['lead.scout'])
+    await landed(chat)
     const outcome = await chat.wake()
     expect(outcome.text).toBe('the scout noted it')
     const opening = messageText((await chat.runs()).at(-1)?.messages[0] as never)
     expect(opening).toMatch(/noted/)
     expect(opening).toMatch(/scout/)
     // delivered once: nothing is left waiting
-    expect(chat.sessions?.outstanding()).toEqual([])
+    expect(await chat.inbox.pending()).toEqual([])
   })
 
   it('a delegate holds its parent’s profile', async () => {
@@ -184,7 +207,7 @@ describe('delegation', () => {
     const chat = delegating(agent)
     await chat.say('LEAD start it')
     await hold.started
-    expect(chat.sessions?.cancel('lead.scout').status).toBe('cancelled')
+    expect((await helperOf(chat).cancel('lead.scout')).status).toBe('killed')
     await chat.close() // waits for the scout's run to wind down
     const scout = await store.open('lead.scout')
     const [run] = await agent.session(scout).runs()
@@ -203,10 +226,10 @@ describe('asking a delegate still working', () => {
     const chat = delegating(agent)
     await chat.say('LEAD get it written')
     await work.started
-    await chat.sessions?.ask('add a footnote', { resume: 'scout' })
+    await helperOf(chat).ask('add a footnote', { resume: 'scout' })
     work.release()
-    expect(await chat.sessions?.wait(10_000)).toEqual(['lead.scout'])
-    const answer = chat.sessions?.result('lead.scout')
+    await landed(chat)
+    const answer = await helperOf(chat).result('lead.scout')
     expect(answer?.text).toBe('wrote s.txt, with the footnote')
     expect(answer?.provenance.asks).toEqual([{ task: 'add a footnote', state: 'read' }])
     // the scout read it after the result of its file write, in a
@@ -238,8 +261,8 @@ describe('asking a delegate still working', () => {
     const result = run?.messages[2]?.parts[0]
     expect(result?.kind === 'tool_result' && result.content).toMatch(/^sent to lead\.scout/)
     work.release()
-    expect(await chat.sessions?.wait(10_000)).toEqual(['lead.scout'])
-    expect(chat.sessions?.result('lead.scout').provenance.asks).toEqual([
+    await landed(chat)
+    expect((await helperOf(chat).result('lead.scout')).provenance.asks).toEqual([
       { task: 'add a footnote', state: 'read' },
     ])
   })
@@ -258,9 +281,9 @@ describe('a cancel', () => {
     chat.cancel('stopped by the person')
     const outcome = await running
     expect([outcome.status, outcome.message]).toEqual(['cancelled', 'stopped by the person'])
-    expect(chat.sessions?.list()[0]?.status).toBe('running')
+    expect((await helperOf(chat).list())[0]?.status).toBe('running')
     hold.release()
-    expect(await chat.sessions?.wait(10_000)).toEqual(['lead.scout'])
+    await landed(chat)
     const woken = await chat.wake()
     expect(woken.text).toBe('heard')
     const opening = messageText((await chat.runs()).at(-1)?.messages[0] as never)
@@ -285,16 +308,13 @@ describe('across agents', () => {
     })
     const next = delegating(b.agent)
     expect(next.sessions).toBe(lead.sessions)
-    expect(next.sessions?.outstanding()).toEqual(['lead.one'])
+    const helper = helperOf(next)
+    expect((await helper.list()).map((j) => [j.name, j.status])).toEqual([['lead.one', 'running']])
     await next.say('LEAD start two')
     hold.release()
-    const helper = next.sessions
-    // wait() returns at once while an answer is uncollected: poll
-    while (helper?.list().some((job) => job.status === 'running')) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
-    }
-    expect(helper?.result('lead.one').text).toBe('one done')
-    expect(helper?.result('lead.two').text).toBe('two done')
+    await landed(next)
+    expect((await helper.result('lead.one')).text).toBe('one done')
+    expect((await helper.result('lead.two')).text).toBe('two done')
     // each delegate's model is its asker's (the order is the runs')
     expect([a.asked.sort(), b.asked.sort()]).toEqual([
       ['LEAD', 'LEAD', 'ONE'],

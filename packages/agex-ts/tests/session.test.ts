@@ -521,6 +521,27 @@ describe('cancel, with code running', () => {
     expect(tool?.kind === 'tool_result' && tool.content).toBe(cutOff('stopped by the user'))
   })
 
+  it('stops a call run on a fork, whose change is dropped', async () => {
+    const forked = await coder()
+    const session = agent([
+      calls('run_ts', { code: "await fs.write('half.txt', 'x')\nwhile (true) {}" }),
+      says('never said'),
+    ]).session(forked, { toolOptions: { calls: 'fork' } })
+    const began = Date.now()
+    const outcome = await session.say('loop', {
+      onEvent: (e) => {
+        if (e.kind === 'ToolStarted') setTimeout(() => session.cancel('stopped by the user'), 300)
+      },
+    })
+    expect(outcome.status).toBe('cancelled')
+    expect(Date.now() - began).toBeLessThan(10_000)
+    expect(ended(outcome.events)[0]?.result).toBe(cutOff('stopped by the user'))
+    expect(await forked.files.exists('half.txt')).toBe(false)
+    const rows = (await forked.calls?.calls()) ?? []
+    expect(rows.map((r) => [r.tool, r.state])).toEqual([['run_ts', 'killed']])
+    expect((await store.sessions()).filter((name) => name.includes('.call-'))).toEqual([])
+  })
+
   it('stops a call that had not reached its kernel when the stop came', async () => {
     const session = agent([loop]).session(await coder())
     const began = Date.now()

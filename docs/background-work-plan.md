@@ -38,11 +38,15 @@ for markup.
 
 - **Phased (decided).** Phase 1, then the loop's A1 and A2 and the
   studio's S1; Phase 2 with A3 and S2 later.
-- **Device-local state (proposed).** Call tables and shared inboxes live
-  in the store's raw KV, as media does, and sync leaves them alone. A
-  delegate branch synced in from another device has no row: it is
-  listed as unknown and never swept, as nontainer-studio treats a
-  delegate from before the call table.
+- **Device-local state (decided).** Call tables and shared inboxes live
+  in the store's raw KV, as media does, and sync leaves them alone: a
+  checkout unsays rows rather than rewinding them, and beats and leases
+  cost no history. agex-studio's sync already skips delegate and task
+  branches, so a session's delegates and their rows stay on one device
+  together. A note still pending on one device doesn't reach another;
+  what was delivered is in the synced transcript. If delegate branches
+  ever sync, the sweep must count a branch's latest commit as activity,
+  or one device sweeps what another is using.
 - **Liveness by owner tokens and beats (proposed).** Each helper, so
   each tab, writes under an owner token and beats; a row whose owner
   stopped beating for `orphanAfter` is lost. This is nontainer's model

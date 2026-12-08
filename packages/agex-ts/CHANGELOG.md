@@ -1,5 +1,30 @@
 # agex-ts
 
+## 0.10.0
+
+### Minor Changes
+
+- f5ddca2: **Delegates on the world's call table:** a session's helper takes the session's inbox, where each delegate's answer comes back as a note, and a delegate reads follow-ups from its own `ws.inbox()`. Helpers agent code runs collect their answers so the caller's model never reads them, and a stopped one reads `killed`.
+- e3c9b31: **A stopped turn stops its delegates:** a turn that ends cancelled or interrupted stops the delegates it asked, and each leaves a note saying it stopped before it answered; delegates an earlier turn asked run on. agex-ts passes every scenario of nontainer's 0.21.1 harness corpus that applies.
+- 75a0c22: **The session's shared inbox by default:** a session takes its notes from `ws.inbox()` unless given one, so a note put from another tab reaches the running turn, and the line naming a note's images says whether the model takes them.
+- 21aaa16: **Note images reach the model:** with vision on, the images a note carries go in the user message that delivers it (a woken turn's opening too), after the text naming them, kept by reference under `media` as a tool's are. A user message's parts may now be `image`, which the AI SDK provider sends as files.
+- 3c43a5b: **Notes apart from tool results:** a note queued mid-turn, or a delegate's answer, now reaches the model in a user message after the round's tool results rather than inside one, where a model can read a person's words as the tool's output, or as an injection. A note that lands as the run finishes waits for the next turn. Breaking: `ScriptedProvider` passes a script each part sent as `[role, text]`, and `texts` is now `sent`.
+
+### Patch Changes
+
+- Updated dependencies [618c8ba]
+- Updated dependencies [416a235]
+- Updated dependencies [54db6c3]
+- Updated dependencies [f5ddca2]
+- Updated dependencies [75a0c22]
+- Updated dependencies [3c43a5b]
+- Updated dependencies [629e21e]
+- Updated dependencies [21aaa16]
+- Updated dependencies [e3c9b31]
+- Updated dependencies [46b0384]
+- Updated dependencies [f4674e4]
+  - @agex-ts/world@0.5.0
+
 ## 0.9.0
 
 ### Minor Changes

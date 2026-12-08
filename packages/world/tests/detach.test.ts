@@ -161,7 +161,9 @@ describe('a detachable call', () => {
     expect(stand.text).toMatch(
       /^\[call t1 \(probe: probe home\) is still running after \d+\.\d s\. It goes on in the background, and its result arrives as a note when it ends: don't assume how it turns out\. `ws-ps kill t1` stops it, and then nothing it changed is applied\.\]$/,
     )
-    expect((await table.get('t1')).state).toBe('running')
+    const running = await table.get('t1')
+    // its row says it runs on in the background
+    expect([running.state, running.detached]).toEqual(['running', true])
 
     probe.finish({ text: 'all good' })
     await set.settle()

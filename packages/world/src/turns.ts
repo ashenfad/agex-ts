@@ -21,11 +21,13 @@
  *
  * One turn at a time per workspace; a fork has its own.
  *
- * **The inbox.** A turn opened with an `inbox` delivers its notes on
- * tool results: `turn.deliver(result)` appends what is queued (and what
- * each of its `sources` adds, a delegate's answer, say), and the end
- * settles them. A turn woken for what is waiting rather than by a
- * prompt opens with `turn.opening()`.
+ * **The inbox.** A turn opened with an `inbox` delivers its notes as
+ * tool results land: `turn.deliverApart()` hands back what is queued
+ * (and what each of its `sources` adds, a delegate's answer, say), for
+ * a user message after the round's tool results; `turn.deliver(result)`
+ * appends it to the result instead, for a harness that can't add a
+ * message. The end settles them. A turn woken for what is waiting
+ * rather than by a prompt opens with `turn.opening()`.
  */
 
 import type { CommitInfo, Worktree } from '@agex-ts/kvgit'
@@ -53,8 +55,8 @@ export interface TurnOptions {
   /** The harness's name, for storing the run (default: the name the
    *  conversation already has). */
   readonly harness?: string
-  /** The session's inbox, whose notes `deliver` hands the model and the
-   *  end settles. */
+  /** The session's inbox, whose notes `deliverApart` (or `deliver`)
+   *  hands the model and the end settles. */
   readonly inbox?: Inbox
   /** Add notes of their own at each delivery. */
   readonly sources?: readonly Source[]
@@ -130,9 +132,9 @@ export class Turn {
    * settled. Empty without an inbox. A source that throws is reported
    * and skipped, and the notes it had made go back to the queue.
    *
-   * For a result that isn't text (one with images), call this, attach
-   * `inbox.render(notes)` yourself, and `inbox.restore(notes)` if they
-   * can't be attached; otherwise use {@link deliver}.
+   * To place the notes some other way, call this, render them yourself
+   * (`inbox.render(notes)`), and `inbox.restore(notes)` if they can't
+   * be sent; otherwise use {@link deliverApart} or {@link deliver}.
    */
   collect(): Note[] {
     const inbox = this.inbox
@@ -162,10 +164,27 @@ export class Turn {
    * throws) go back to the queue, and the result goes on as it was.
    */
   async deliver(result: string): Promise<{ text: string; notes: Note[] }> {
-    const [rendered, notes] = this.#render()
+    const [rendered, notes] = this.#render(true)
     if (rendered === null) return { text: result, notes: [] }
     await this.inbox?.announce(notes)
     return { text: result + rendered, notes }
+  }
+
+  /**
+   * The notes waiting as a tool result lands, rendered for a message of
+   * their own, and those notes (`''` and none when nothing waits). Call
+   * it as each result lands, as {@link deliver}, and send the text in a
+   * user message after the round's tool results (several results' text
+   * joined): the slot a model reads as someone speaking, where text
+   * inside a tool result can read as the tool's output, or as an
+   * injection. Otherwise as `deliver`: the notes are delivered, not
+   * settled, and notes that can't be rendered go back to the queue.
+   */
+  async deliverApart(): Promise<{ text: string; notes: Note[] }> {
+    const [rendered, notes] = this.#render(false)
+    if (rendered === null) return { text: '', notes: [] }
+    await this.inbox?.announce(notes)
+    return { text: rendered, notes }
   }
 
   /**
@@ -175,17 +194,17 @@ export class Turn {
    * `deliver` delivers them. Null when nothing is waiting.
    */
   async opening(): Promise<string | null> {
-    const [rendered, notes] = this.#render()
+    const [rendered, notes] = this.#render(true)
     if (rendered === null) return null
     await this.inbox?.announce(notes)
     return rendered
   }
 
-  #render(): [string | null, Note[]] {
+  #render(marked: boolean): [string | null, Note[]] {
     const notes = this.collect()
     if (notes.length === 0 || this.inbox === null) return [null, []]
     try {
-      return [this.inbox.render(notes), notes]
+      return [this.inbox.render(notes, { marked }), notes]
     } catch (e) {
       warn(`${notes.length} note(s) could not be rendered; they wait for the next delivery`, e)
       this.inbox.restore(notes)

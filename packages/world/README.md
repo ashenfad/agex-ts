@@ -352,16 +352,22 @@ await turn.end('completed', { body: runMessages })
 
 **The inbox** carries words to an agent that is already working.
 Anyone may `inbox.put(text)` at any moment; a turn opened with the
-inbox delivers what is queued on the next tool result, behind a visible
-mark and a frame that says who is speaking:
+inbox delivers what is queued as the next tool result lands, each note
+behind a frame that says who is speaking. A loop that builds its own
+messages sends them in a user message after the round's tool results,
+the slot a model reads as someone speaking:
 
 ```ts
 const inbox = new Inbox()
 const turn = await ws.turn(runId, { harness: 'my-loop', inbox })
-// … for each tool result, before the model sees it:
-const { text, notes } = await turn.deliver(result)
-// … and the end settles what was delivered
+// … as each tool result lands:
+const { text, notes } = await turn.deliverApart()
+// … send `text` in a user message after the round's results,
+// and the end settles what was delivered
 ```
+
+`turn.deliver(result)` appends the notes to the result instead, behind
+a visible mark, for a loop that can't add a message.
 
 - **Delivery is at a tool result, never sooner:** nothing interrupts a
   run, and a run that ends without another tool call leaves its notes
@@ -666,7 +672,7 @@ await ws.merge(answer.branch) // or checkout(answer.branch, {paths}), or leave i
   handed over once; `wait()`, `answers()` and `onAnswer` say when one
   lands. `answerNotes(sessions, inbox)` as a turn's source
   (`sources: [(inbox) => answerNotes(sessions, inbox)]`) delivers each
-  on the next tool result, framed as the mechanism speaking.
+  with the next tool result, framed as the mechanism speaking.
   `sessions.list()` shows the jobs, and `outstanding()` the ones not
   yet answered, which `untilSettled` waits on.
 - **`untilSettled(runTurn, sessions, inbox, {prompt})`** is the loop a

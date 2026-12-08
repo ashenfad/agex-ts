@@ -140,7 +140,7 @@ export async function runCodeScenario(
   // each helper's replies so far, by the brief its conversation opens with
   const turns = new Map<string, number>()
   const provider = new ScriptedProvider((sent) => {
-    const first = sent[1] ?? ''
+    const first = sent[1]?.[1] ?? ''
     if (first.startsWith(LEAD)) return lead.shift() ?? RAN_OUT
     const turn = turns.get(first) ?? 0
     turns.set(first, turn + 1)

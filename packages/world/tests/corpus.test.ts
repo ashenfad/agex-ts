@@ -11,6 +11,7 @@ import {
   type OpenOptions,
   SCENARIOS,
   type Scenario,
+  type Sent,
   applies,
   check,
   runScenario,
@@ -88,7 +89,39 @@ describe('the checks', () => {
     const scenario = SCENARIOS.find((s) => s.name === 'a-note-rides-the-next-tool-result-once')
     if (scenario === undefined) throw new Error('missing scenario')
     const failures = check(scenario, await runScenario(scenario, deaf, onBackend))
-    expect([...failures.keys()].sort()).toEqual(['inbox', 'turn1.events'])
+    expect([...failures.keys()].sort()).toEqual(['inbox', 'turn1.events', 'turn1.notes_apart'])
+  })
+
+  it('catch a harness that sends notes inside a tool result', async () => {
+    // a note goes to the model in a message of its own after the round's
+    // tool results: one inside a tool result reads as the tool's output
+    class InBand extends ReferenceSession {
+      protected override async request(
+        current: Message[],
+        events: TurnEvent[],
+      ): Promise<Message[]> {
+        const out: Message[] = []
+        for (const m of await super.request(current, events)) {
+          const last = out.at(-1)
+          if (m.role === 'user' && last?.role === 'tool') {
+            out[out.length - 1] = { ...last, text: last.text + m.text }
+          } else out.push(m)
+        }
+        return out
+      }
+    }
+    const inBand = {
+      ...referenceHarness,
+      async open(ws: Workspace, clock: Clock, opts?: OpenOptions) {
+        return new InBand(ws, clock, opts)
+      },
+    }
+    const scenario = SCENARIOS.find((s) => s.name === 'a-note-rides-the-next-tool-result-once')
+    if (scenario === undefined) throw new Error('missing scenario')
+    const failures = check(scenario, await runScenario(scenario, inBand, onBackend))
+    expect(Object.fromEntries(failures)).toEqual({
+      'turn1.notes_apart': `note "also mention the date" reached the model inside a tool result`,
+    })
   })
 
   it('catch a harness that stops after its tools, without the last reply', async () => {
@@ -97,7 +130,7 @@ describe('the checks', () => {
       open(ws: Workspace, clock: Clock) {
         let stop = false
         const early = {
-          async next(sent?: readonly string[]): Promise<ModelStep> {
+          async next(sent?: readonly Sent[]): Promise<ModelStep> {
             if (stop) return { ...EXHAUSTED, text: '' }
             const step = await clock.next(sent)
             stop = step.tool_calls.length > 0

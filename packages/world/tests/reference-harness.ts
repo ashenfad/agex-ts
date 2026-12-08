@@ -3,8 +3,9 @@
  * the contract and nothing else, after nontainer's reference harness.
  *
  * Each run is a turn (`ws.turn`) that plays the clock's replies, calls
- * the world's own tools (each commits), delivers the inbox's notes on
- * each tool result (`turn.deliver`), and ends by handing the turn its
+ * the world's own tools (each commits), delivers the inbox's notes as
+ * each tool result lands (`turn.deliverApart`), in a user message after
+ * the round's results, and ends by handing the turn its
  * body: the messages, with a closing note when the run was cancelled
  * or failed. A provider failure ends the run interrupted, and `resume`
  * continues it in place under the same id.
@@ -18,6 +19,7 @@ import {
   type HarnessSession,
   type OpenOptions,
   type RunView,
+  type Sent,
 } from '../src/conformance/index'
 import {
   Inbox,
@@ -47,6 +49,12 @@ export interface Message {
 }
 
 const HARNESS = 'reference'
+
+/** A request as the clock takes it: `[role, text]` per message, a
+ *  closing note sent as the user's. */
+function sent(messages: readonly Message[]): Sent[] {
+  return messages.map((m) => [m.role === 'note' ? 'user' : m.role, m.text] as const)
+}
 
 export class ReferenceSession implements HarnessSession {
   readonly inbox: Inbox
@@ -140,7 +148,7 @@ export class ReferenceSession implements HarnessSession {
     let calls = 0
     for (;;) {
       const request = await this.request(messages, events)
-      const step = await this.#clock.next(request.map((m) => m.text))
+      const step = await this.#clock.next(sent(request))
       if (this.#cancelled) {
         status = 'cancelled'
         message = 'stopped'
@@ -157,6 +165,7 @@ export class ReferenceSession implements HarnessSession {
         messages.push({ role: 'assistant', text: step.text, tokens: step.input_tokens })
       }
       if (step.tool_calls.length === 0) break
+      const held: string[] = []
       for (const call of step.tool_calls) {
         const callId = `${runId}-${++calls}`
         events.push({ kind: 'ToolStarted', callId, name: call.name, args: call.args })
@@ -165,9 +174,12 @@ export class ReferenceSession implements HarnessSession {
           tool === undefined
             ? { text: `no tool named ${call.name}`, isError: true }
             : await tool.call(call.args)
-        const { text, notes } = await turn.deliver(out.text)
-        if (notes.length > 0) events.push({ kind: 'Delivered', notes: notes.map(deliveredNote) })
-        messages.push({ role: 'tool', text })
+        const { text, notes } = await turn.deliverApart()
+        if (notes.length > 0) {
+          held.push(text)
+          events.push({ kind: 'Delivered', notes: notes.map(deliveredNote) })
+        }
+        messages.push({ role: 'tool', text: out.text })
         events.push({
           kind: 'ToolEnded',
           callId,
@@ -176,6 +188,7 @@ export class ReferenceSession implements HarnessSession {
           isError: out.isError,
         })
       }
+      if (held.length > 0) messages.push({ role: 'user', text: held.join('\n\n') })
     }
     if (status === 'cancelled' || status === 'failed') {
       messages.push({ role: 'note', text: `ended early: ${message}` })
@@ -224,8 +237,10 @@ export class ReferenceSession implements HarnessSession {
     const size = reported.at(-1)?.tokens ?? 0
     const unfolded = view.filter((m) => m.summary !== true)
     if (new Policy(this.#budget).due(size) && unfolded.length > 0) {
-      const texts = [...view, ...current].map((m) => m.text)
-      const step = await this.#clock.next([...texts, summaryRequest()])
+      const step = await this.#clock.next([
+        ...sent([...view, ...current]),
+        ['user', summaryRequest()],
+      ])
       const through = earlier.at(-1)?.id as string
       const runs = earlier.filter((m) => m.role === 'user').length
       await this.#ws.compaction.record({ through, summary: step.text, runs, tokensBefore: size })

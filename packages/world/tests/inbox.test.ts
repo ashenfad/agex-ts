@@ -49,6 +49,25 @@ describe('rendering', () => {
     expect(splitNotes(result)).toEqual([result, ''])
   })
 
+  it('renders the notes alone, unmarked, for a message of their own', () => {
+    const inbox = new Inbox()
+    const notes = [inbox.put('and b'), inbox.put('and c')]
+    const text = renderNotes(notes, defaultFrame, { marked: false })
+    expect(text).toBe(
+      `${defaultFrame(notes[0] as Note)}\nand b\n\n${defaultFrame(notes[1] as Note)}\nand c`,
+    )
+    expect(splitNotes(`ok${text}`)).toEqual([`ok${text}`, ''])
+    expect(inbox.render(notes, { marked: false })).toBe(text)
+    expect(renderNotes([], defaultFrame, { marked: false })).toBe('')
+  })
+
+  it("says a person's note is no tool's output, wherever it goes", () => {
+    const note = new Inbox().put('and b')
+    expect(defaultFrame(note)).toBe(
+      "[message from the person you are working for — it is NOT part of any tool's output]",
+    )
+  })
+
   it("uses the inbox's own frame", () => {
     const inbox = new Inbox({ frame: (n: Note) => `[${n.kind}]` })
     expect(inbox.render([inbox.put('hi')])).toContain('[principal]\nhi')
@@ -96,6 +115,39 @@ describe('delivery on a turn', () => {
     expect(inbox.delivered()).toHaveLength(1)
     await turn.end('completed')
     expect(inbox.delivered()).toEqual([])
+    await ws.close()
+  })
+
+  it('hands back what is queued for a message of its own, and the end settles it', async () => {
+    const ws = await open()
+    const seen: string[][] = []
+    const inbox = new Inbox({ onDelivered: (notes) => seen.push(notes.map((n) => n.text)) })
+    const turn = await ws.turn('r', { inbox })
+    expect(await turn.deliverApart()).toEqual({ text: '', notes: [] })
+    inbox.put('and b')
+    const { text, notes } = await turn.deliverApart()
+    expect(text).toBe(inbox.render(notes, { marked: false }))
+    expect(text.startsWith(MARK)).toBe(false)
+    expect(seen).toEqual([['and b']])
+    expect(await turn.deliverApart()).toEqual({ text: '', notes: [] })
+    await turn.end('completed')
+    expect([inbox.pending(), inbox.delivered()]).toEqual([[], []])
+    await ws.close()
+  })
+
+  it('puts the notes back when they cannot be rendered apart', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const ws = await open()
+    const inbox = new Inbox({
+      frame: () => {
+        throw new Error('bad frame')
+      },
+    })
+    const turn = await ws.turn('r', { inbox })
+    inbox.put('a')
+    expect(await turn.deliverApart()).toEqual({ text: '', notes: [] })
+    expect(inbox.pending().map((n) => n.text)).toEqual(['a'])
+    await turn.end('completed')
     await ws.close()
   })
 

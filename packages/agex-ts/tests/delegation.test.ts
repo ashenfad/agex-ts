@@ -38,7 +38,7 @@ function routed(scripts: Record<string, Scripted[]>) {
   const queues = Object.fromEntries(Object.entries(scripts).map(([k, v]) => [k, [...v]]))
   const asked: string[] = []
   const provider = new ScriptedProvider((sent) => {
-    for (const text of sent) {
+    for (const [, text] of sent) {
       const key = Object.keys(queues).find((k) => text.startsWith(k))
       if (key === undefined) continue
       asked.push(key)
@@ -46,7 +46,7 @@ function routed(scripts: Record<string, Scripted[]>) {
       if (next === undefined) throw new Error(`${key}'s script ran out`)
       return typeof next === 'function' ? next() : next
     }
-    throw new Error(`no script for a session opening ${JSON.stringify(sent[1]?.slice(0, 60))}`)
+    throw new Error(`no script for a session opening ${JSON.stringify(sent[1]?.[1].slice(0, 60))}`)
   })
   return { agent: new Agent({ model: provider }), asked }
 }
@@ -194,7 +194,7 @@ describe('delegation', () => {
 })
 
 describe('asking a delegate still working', () => {
-  it('reaches it at its next tool result, and its answer covers it', async () => {
+  it('reaches it with its next tool result, and its answer covers it', async () => {
     const work = held(writes('/workspace/s.txt', 'S'))
     const { agent } = routed({
       LEAD: [ask('scout', 'SCOUT write s.txt'), says('asked')],
@@ -209,11 +209,13 @@ describe('asking a delegate still working', () => {
     const answer = chat.sessions?.result('lead.scout')
     expect(answer?.text).toBe('wrote s.txt, with the footnote')
     expect(answer?.provenance.asks).toEqual([{ task: 'add a footnote', state: 'read' }])
-    // the scout read it in the result of its file write
+    // the scout read it after the result of its file write, in a
+    // message of its own
     const scout = await store.open('lead.scout')
     const runs = await agent.session(scout).runs()
-    const result = runs[0]?.messages[2]?.parts[0]
-    expect(result?.kind === 'tool_result' && result.content).toContain('add a footnote')
+    const after = runs[0]?.messages[3]
+    expect(after?.role).toBe('user')
+    expect(after?.parts[0]?.kind === 'text' && after.parts[0].text).toContain('add a footnote')
     await scout.close()
   })
 

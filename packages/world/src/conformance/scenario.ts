@@ -66,6 +66,9 @@ export interface TurnExp {
   readonly status: RunStatus
   readonly events: readonly string[] | null
   readonly folded: boolean | null
+  /** Notes the turn's last request must carry in a message of their
+   *  own (a user or system message), and in no tool result. */
+  readonly notes_apart: readonly string[]
 }
 
 export interface RunExp {

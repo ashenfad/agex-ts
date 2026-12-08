@@ -204,6 +204,7 @@ export {
   type NoteKind,
   type NoteOptions,
   type NoteState,
+  type RenderOptions,
   defaultFrame,
   render as renderNotes,
   split as splitNotes,

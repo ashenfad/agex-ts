@@ -197,7 +197,7 @@ describe('a turn', () => {
     expect(session.last?.text).toBe('streamed')
   })
 
-  it('delivers a note queued mid-turn on the next tool result', async () => {
+  it("delivers a note queued mid-turn with the next tool result, in a message of its own after the round's results", async () => {
     const session = agent([writes('/workspace/a.txt', 'A'), says('ok')]).session(ws)
     const note = session.inbox.put('also mention the date')
     const outcome = await session.say('write a')
@@ -212,8 +212,13 @@ describe('a turn', () => {
     const delivered = outcome.events.find((e) => e.kind === 'Delivered')
     expect(delivered?.kind === 'Delivered' && delivered.notes.map((n) => n.id)).toEqual([note.id])
     expect(ended(outcome.events)[0]?.result).not.toContain('also mention the date')
-    const result = (await session.runs())[0]?.messages[2]?.parts[0]
-    expect(result?.kind === 'tool_result' && result.content).toContain('also mention the date')
+    const messages = (await session.runs())[0]?.messages ?? []
+    const result = messages[2]?.parts[0]
+    expect(result?.kind === 'tool_result' && result.content).not.toContain('also mention the date')
+    expect(messages[3]?.role).toBe('user')
+    expect(messageText(messages[3] as Message)).toBe(
+      session.inbox.render([note], { marked: false }),
+    )
     expect([session.inbox.pending(), session.inbox.delivered()]).toEqual([[], []])
   })
 

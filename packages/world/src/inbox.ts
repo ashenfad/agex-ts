@@ -7,8 +7,12 @@
  * The seam that does exist is the tool result: a working agent calls
  * tools, and every result comes back as text the model reads next. An
  * {@link Inbox} is a queue anyone can {@link Inbox.put} into; a turn
- * drains it as it builds a tool result (`turn.deliver`) and appends the
- * notes behind a visible {@link MARK}.
+ * drains it as each tool result lands. Where the notes then go is the
+ * harness's choice: one that builds its own messages sends a round's
+ * notes in a user message after its tool results (`turn.deliverApart`),
+ * the slot a model reads as someone speaking; one that can only add
+ * text to a tool result appends them behind a visible {@link MARK}
+ * (`turn.deliver`).
  *
  * Two rules shape it:
  *
@@ -16,15 +20,15 @@
  *   a run or rewrites what the model has seen; a run that ends without
  *   another tool call leaves its notes pending for the next turn.
  * - **A note is framed, and the frame says who is speaking.** Text
- *   inside a tool result reads as the tool's output unless something
+ *   beside a tool result reads as the tool's output unless something
  *   says otherwise. A `principal` note is from whoever this session
  *   works for (the person at the keyboard, or a delegate's parent); a
  *   `mechanism` note is the machinery around the agent (a delegate's
  *   answer arriving), which carries less authority.
  *
- * A note moves through **pending** (queued), **delivered** (appended to
- * a tool result the model has read, in an attempt that may yet be
- * thrown away), and **settled** (the turn that carried it ended).
+ * A note moves through **pending** (queued), **delivered** (handed to
+ * the model with a tool result, in an attempt that may yet be thrown
+ * away), and **settled** (the turn that carried it ended).
  * {@link Inbox.settle} and {@link Inbox.requeue} are the two ways out of
  * the middle. A pending note taken back ({@link Inbox.withdraw},
  * {@link Inbox.retire}) ends **withdrawn**, so whoever put it can tell
@@ -86,8 +90,9 @@ export const MARK = '\n\n---- inbox ----\n'
 const TRAILER = /\n---- \/inbox:(\d+) ----$/
 
 /** The one-line frame before a note's text: who is speaking, that it
- *  arrived during the call rather than being the tool's output, and
- *  for the mechanism, how much authority to give it. */
+ *  isn't a tool's output, and for the mechanism, how much authority to
+ *  give it. The words fit both places a note goes: a message of its own
+ *  after the round's tool results, and the end of a tool result. */
 export function defaultFrame(note: Note): string {
   if (note.kind === 'mechanism') {
     const who = note.label === '' ? 'the delegation mechanism' : note.label
@@ -98,24 +103,32 @@ export function defaultFrame(note: Note): string {
     ].join(' ')
   }
   const who = note.label === '' ? 'the person you are working for' : note.label
-  return [
-    `[message from ${who} — it arrived while you were in this tool call and is delivered`,
-    "with this result; it is NOT part of the tool's output]",
-  ].join(' ')
+  return `[message from ${who} — it is NOT part of any tool's output]`
+}
+
+/** How {@link render} lays the notes out. */
+export interface RenderOptions {
+  /** For text appended to a tool result (the default): the block
+   *  starts with {@link MARK} and ends with a trailer carrying its
+   *  length, so {@link split} finds it exactly. `false` is the notes
+   *  alone, for a message of their own. */
+  readonly marked?: boolean
 }
 
 /**
- * The notes as the model reads them: {@link MARK}, each framed note in
- * order, and a trailer carrying the block's length, so {@link split}
- * finds the block exactly. No notes render as `''`: an empty block
- * would say something arrived.
+ * The notes as the model reads them: each framed note in order, marked
+ * for a tool result unless `marked` is false. No notes render as `''`:
+ * an empty block would say something arrived.
  */
 export function render(
   notes: readonly Note[],
   frame: (note: Note) => string = defaultFrame,
+  opts: RenderOptions = {},
 ): string {
   if (notes.length === 0) return ''
-  const block = MARK + notes.map((n) => `${frame(n)}\n${n.text}`).join('\n\n')
+  const body = notes.map((n) => `${frame(n)}\n${n.text}`).join('\n\n')
+  if (opts.marked === false) return body
+  const block = MARK + body
   return `${block}\n---- /inbox:${block.length} ----`
 }
 
@@ -137,8 +150,8 @@ export interface InboxOptions {
   /** Replaces {@link defaultFrame}, for a deployment that names its
    *  principal differently. */
   readonly frame?: (note: Note) => string
-  /** Told of notes as they reach the model (appended to a tool result,
-   *  or opening a woken turn): where an embedder records delivery or
+  /** Told of notes as they reach the model (with a tool result, or
+   *  opening a woken turn): where an embedder records delivery or
    *  marks a message read. A promise it returns is awaited; an error is
    *  reported and costs the delivery nothing. */
   readonly onDelivered?: (notes: readonly Note[]) => unknown
@@ -149,7 +162,7 @@ export interface InboxOptions {
   readonly now?: () => number
 }
 
-/** A queue of notes, drained into the next tool result. */
+/** A queue of notes, drained as the next tool result lands. */
 export class Inbox {
   readonly frame: ((note: Note) => string) | undefined
   readonly onDelivered: ((notes: readonly Note[]) => unknown) | undefined
@@ -279,8 +292,8 @@ export class Inbox {
   }
 
   /** {@link render} with this inbox's frame. */
-  render(notes: readonly Note[]): string {
-    return render(notes, this.frame)
+  render(notes: readonly Note[], opts: RenderOptions = {}): string {
+    return render(notes, this.frame, opts)
   }
 
   /**

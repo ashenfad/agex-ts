@@ -63,7 +63,6 @@ import type { Image, SerializedError } from './kernel/messages'
 import {
   COMPACTION_PREFIX,
   CONVERSATION_PREFIX,
-  CWD_KEY,
   FILE_PREFIX,
   META_PREFIX,
   fileKey,
@@ -189,6 +188,15 @@ export interface CallMark {
   readonly signal?: AbortSignal
 }
 
+/** Where a {@link Workspace.terminal} or {@link Workspace.runCode} call
+ *  starts, and its row in the call table. */
+export interface ExecOptions extends CallMark {
+  /** The directory the call starts in, absolute or relative to the
+   *  root (default: the root). Nothing keeps a working directory
+   *  between calls: a `cd` lasts for the call that made it. */
+  readonly cwd?: string
+}
+
 export interface CodeResult {
   /** What `console.log` and `console.info` printed, a line per call. */
   readonly stdout: string
@@ -213,6 +221,10 @@ export interface CodeResult {
   readonly artifacts: readonly Artifact[]
   /** Why a `ui` value gave no artifact, or not the one meant. */
   readonly uiNotes: readonly string[]
+  /** Where the run ended (code can `fs.chdir`); null when it never
+   *  started, its `cwd` not a directory. The next call starts at the
+   *  root again. */
+  readonly cwd: string | null
 }
 
 /** What `terminal` gave. */
@@ -233,6 +245,9 @@ export interface TerminalResult {
   /** The commit holding what the commands changed; null when they
    *  changed nothing, with autocommit off, or on a frozen workspace. */
   readonly commit: string | null
+  /** Where the script ended; null when it never started, its `cwd` not
+   *  a directory. The next call starts at the root again. */
+  readonly cwd: string | null
 }
 
 /** What `files.edit` did. */
@@ -328,8 +343,8 @@ const enc = new TextEncoder()
 const dec = new TextDecoder()
 
 /**
- * One session: a branch of the store's repository, with its files, its
- * cache and its working directory, and the history of all three.
+ * One session: a branch of the store's repository, with its files and
+ * its cache, and the history of both.
  *
  * Calls that change the session run one at a time, in the order they
  * were made, and each commits what it changed when it ends (with
@@ -424,7 +439,7 @@ export class Workspace {
     this.#wt = 'wt' in source ? source.wt : null
     this.#frozenAt = 'snapshot' in source ? source.snapshot.commit : null
     const open = () => !this.#closed
-    this.#fs = new WorldFS(reader, { persistCwd: true, writable: open })
+    this.#fs = new WorldFS(reader, { writable: open })
     const wt = this.#wt
     this.#view =
       wt === null
@@ -639,35 +654,94 @@ export class Workspace {
    * On a frozen workspace the code runs, and a write fails with
    * `EROFS`.
    *
+   * The run starts at the root, or in `cwd`; code that moves
+   * (`fs.chdir`) moves for that run only, and `cwd` in the result says
+   * where it ended. A `cwd` that isn't a directory fails the run before
+   * it starts.
+   *
    * `call` is the run's row in the call table, for a toolset that
    * records it: `interrupt({call})` then stops this run and no other,
    * and {@link callId} names it while it runs.
    */
-  async runCode(code: string, opts: CallMark = {}): Promise<CodeResult> {
-    return this.#queue.run(async () => this.#marked(opts, () => this.#runCode(code)), this.#reentry)
+  async runCode(code: string, opts: ExecOptions = {}): Promise<CodeResult> {
+    return this.#queue.run(
+      async () => this.#marked(opts, () => this.#runCode(code, opts.cwd)),
+      this.#reentry,
+    )
   }
 
-  async #runCode(code: string): Promise<CodeResult> {
+  async #runCode(code: string, cwd: string | undefined): Promise<CodeResult> {
     this.#checkOpen()
-    const active = this.#queue.active
-    const call: HostCall = { ws: this.#asPartOf(() => active) }
-    // one read: the run's env and its secrets' names checked together
-    const config = this.configuration()
-    const out = await this.#kernelFor().run(code, {
-      fs: this.#top,
-      cache: this.#cache,
-      env: { ...config.variables },
-      secrets: Object.keys(config.secrets).sort(),
-      hostObjects: this.#hostObjects,
-      values: this.#settings.profile.values ?? {},
-      call,
-      settings: this.#settings.profile.code ?? {},
-    })
+    const refused = await this.#enterCwd(cwd)
+    if (refused !== null) {
+      return {
+        stdout: '',
+        stderr: '',
+        images: [],
+        value: null,
+        error: { name: 'Error', message: refused },
+        truncated: false,
+        duration: 0,
+        commit: null,
+        artifacts: [],
+        uiNotes: [],
+        cwd: null,
+      }
+    }
+    let ended: string
+    let out: Awaited<ReturnType<Kernel['run']>>
+    try {
+      const active = this.#queue.active
+      const call: HostCall = { ws: this.#asPartOf(() => active) }
+      // one read: the run's env and its secrets' names checked together
+      const config = this.configuration()
+      out = await this.#kernelFor().run(code, {
+        fs: this.#top,
+        cache: this.#cache,
+        env: { ...config.variables },
+        secrets: Object.keys(config.secrets).sort(),
+        hostObjects: this.#hostObjects,
+        values: this.#settings.profile.values ?? {},
+        call,
+        settings: this.#settings.profile.code ?? {},
+      })
+    } finally {
+      ended = await this.#leaveCwd()
+    }
     const { ui, ...rest } = out
     const { artifacts, notes } =
       ui === null ? { artifacts: [], notes: [] } : await writeUi(this.#top, this.root, ui)
     const commit = this.#wt === null ? null : await this.autoCommit({ tool: 'run_ts' })
-    return { ...rest, commit, artifacts, uiNotes: notes }
+    return { ...rest, commit, artifacts, uiNotes: notes, cwd: ended }
+  }
+
+  /** Move to where a call starts: `cwd`, absolute or relative to the
+   *  root, or the root itself. Why it can't, or null once it has. */
+  async #enterCwd(cwd: string | undefined): Promise<string | null> {
+    const target = normalize(resolve(cwd ?? this.root, this.root))
+    if (this.#top.getcwd() === target) return null
+    try {
+      if (!(await this.#top.isDir(target))) return `cwd: no such directory: ${cwd}`
+      await this.#top.chdir(target)
+    } catch (e) {
+      if (e instanceof FsError) return `cwd: ${describeFsError(e)}`
+      throw e
+    }
+    return null
+  }
+
+  /** After a call: where it ended, with the filesystem moved back to
+   *  where the next call starts (the root, or `/` without one). */
+  async #leaveCwd(): Promise<string> {
+    const ended = this.#top.getcwd()
+    await this.#homeCwd()
+    return ended
+  }
+
+  /** Stand at the root, or at `/` when there is none to stand in. */
+  async #homeCwd(): Promise<void> {
+    this.#top.home()
+    this.#fs.resetCwd((await this.#fs.isDir(this.root)) ? this.root : '/')
   }
 
   /** `fn` with {@link callId} set to `opts.call`, when given. */
@@ -840,27 +914,35 @@ export class Workspace {
 
   /**
    * Run a shell script (termish) over the session's files, as one call,
-   * committed as `{tool: 'terminal'}` when it changed anything. The
-   * working directory persists between calls. `$NAME` expands the
-   * profile's variables; a secret expands to a reference to itself,
-   * which only a command made with `commandFactory` can fill. The
-   * profile's commands sit beside termish's own.
+   * committed as `{tool: 'terminal'}` when it changed anything. `$NAME`
+   * expands the profile's variables; a secret expands to a reference to
+   * itself, which only a command made with `commandFactory` can fill.
+   * The profile's commands sit beside termish's own.
    *
    * A failure is a result, not a throw: a non-zero `exitCode` with
    * `stderr` saying why. `interrupt()` stops a script between commands
    * (and tells a running command through its signal), exit code 130.
    *
+   * The script starts at the root, or in `cwd`; a `cd` lasts for the
+   * call only, and `cwd` in the result says where it ended. A `cwd`
+   * that isn't a directory fails the call (exit code 1) without running
+   * it.
+   *
    * `call` is the script's row in the call table, as for `runCode`.
    */
-  async terminal(command: string, opts: CallMark = {}): Promise<TerminalResult> {
+  async terminal(command: string, opts: ExecOptions = {}): Promise<TerminalResult> {
     return this.#queue.run(
-      async () => this.#marked(opts, () => this.#terminal(command)),
+      async () => this.#marked(opts, () => this.#terminal(command, opts.cwd)),
       this.#reentry,
     )
   }
 
-  async #terminal(command: string): Promise<TerminalResult> {
+  async #terminal(command: string, cwd: string | undefined): Promise<TerminalResult> {
     this.#checkOpen()
+    const refused = await this.#enterCwd(cwd)
+    if (refused !== null) {
+      return { stdout: '', exitCode: 1, stderr: refused, truncated: false, commit: null, cwd: null }
+    }
     const controller = new AbortController()
     this.#shell = controller
     this.#shellCall = this.#queue.active
@@ -892,6 +974,7 @@ export class Workspace {
       this.#shell = null
       this.#shellCall = null
     }
+    const ended = await this.#leaveCwd()
     const limit = this.#settings.profile.code?.maxObservation ?? DEFAULT_MAX_OBSERVATION
     const cut = stdout.length > limit || stderr.length > limit
     const commit = this.#wt === null ? null : await this.autoCommit({ tool: 'terminal' })
@@ -901,6 +984,7 @@ export class Workspace {
       stderr: stderr.slice(0, limit),
       truncated: cut,
       commit,
+      cwd: ended,
     }
   }
 
@@ -1093,8 +1177,8 @@ export class Workspace {
 
   /**
    * Make the session as it was at `ref`, as a new commit
-   * (`{tool: 'checkout', target}`): files, cache, working directory and
-   * everything else the session holds. History is kept: the commits
+   * (`{tool: 'checkout', target}`): files, cache and everything else
+   * the session holds. History is kept: the commits
    * after `ref` stay in the log, and checking out one of them comes
    * back. Pending changes are dropped. Returns the commit that holds
    * the restored state; when nothing differs, the current one.
@@ -1494,31 +1578,16 @@ export class Workspace {
   async #init(): Promise<void> {
     const wt = this.#wt as Worktree<unknown>
     if (!(await this.#fs.isDir(this.root))) await this.#fs.mkdir(this.root, { parents: true })
-    if (!(await this.#loadState())) await this.#fs.chdir(this.root)
+    await this.#loadState()
     if (!wt.status().clean) await this.#commitPending({ tool: 'init' })
   }
 
-  /** Take the working directory from the session; false if it holds
-   *  none usable, and the root (or `/`) was taken instead. */
-  /** Take what the session holds about where it stands: its view (a
-   *  narrowed fork's) and its working directory. After anything that
-   *  moves the tree. False if it holds no usable working directory,
-   *  and the root (or `/`) was taken instead. */
-  async #loadState(): Promise<boolean> {
+  /** Take what the session holds about where it stands, its view (a
+   *  narrowed fork's), and stand at the root. After anything that moves
+   *  the tree. */
+  async #loadState(): Promise<void> {
     if (this.#wt !== null) this.#view?.setView(parseView(await this.#wt.get(VIEW_KEY)))
-    const reader = this.#wt ?? null
-    const stored = reader === null ? await this.#frozenCwd() : await reader.get(CWD_KEY)
-    if (typeof stored === 'string' && (await this.#fs.isDir(stored))) {
-      this.#fs.resetCwd(stored)
-      return true
-    }
-    this.#fs.resetCwd((await this.#fs.isDir(this.root)) ? this.root : '/')
-    return false
-  }
-
-  async #frozenCwd(): Promise<unknown> {
-    const snapshot = await this.store.repo.snapshot({ commit: this.#frozenAt as string })
-    return snapshot.get(CWD_KEY)
+    await this.#homeCwd()
   }
 
   async #expand(ref: string): Promise<string> {
@@ -1937,8 +2006,9 @@ export class WorkspaceFiles {
     this.#autoCommit = autoCommit
   }
 
-  /** The session's filesystem, with its working directory: narrowed to
-   *  a fork's view, with whatever is attached mounted in it. */
+  /** The session's filesystem: narrowed to a fork's view, with
+   *  whatever is attached mounted in it. Its working directory is the
+   *  root between calls. */
   get fs(): FileSystem {
     return this.#fs
   }

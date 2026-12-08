@@ -9,7 +9,7 @@
  * |---|---|
  * | `__file__<abs path>` | a file's bytes |
  * | `__meta__<abs path>` | a {@link FileRecord}: a file's or a directory's metadata |
- * | `__cwd__` | the working directory, an absolute path |
+ * | `__cwd__` | a working directory older commits hold; nothing reads it |
  * | `__cache__/<key>` | a cache entry, any value the codec holds |
  * | `__conversation__/…` | the conversation (written by the turn) |
  * | `__compaction__/…` | compaction's record (written by the turn) |
@@ -80,8 +80,8 @@ export const mergeFileRecords = (_old: unknown, ours: unknown, theirs: unknown):
   return { ...later, createdAt }
 }
 
-/** Two writers both moved the working directory: the committing one's
- *  stands. A cd only one of them made is kept either way. */
+/** Older commits hold a working directory, which nothing reads now:
+ *  two that differ take the committing side's rather than conflict. */
 export const keepOurCwd = (): MergeChoice => MergeChoice.OURS
 
 /** The merge rules every session's worktree carries. */

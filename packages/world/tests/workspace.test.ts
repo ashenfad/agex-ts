@@ -35,39 +35,31 @@ describe.each(BACKENDS)('on %s', (_, make) => {
       expect(await store.sessions()).toEqual(['s'])
     })
 
-    it('reopens where it was, without a new commit', async () => {
+    it('reopens at its root, without a new commit: no commit holds a working directory', async () => {
       const ws = await open()
       await ws.files.fs.mkdir('/workspace/sub')
-      await ws.files.fs.chdir('sub')
       await ws.commit({ tool: 'terminal' })
+      await ws.files.fs.chdir('sub')
+      expect(ws.uncommitted).toBe(false)
       const again = await store.open('s')
-      expect(again.files.fs.getcwd()).toBe('/workspace/sub')
+      expect(again.files.fs.getcwd()).toBe('/workspace')
       expect(await tools(again)).toEqual(['init', 'terminal'])
     })
 
-    it('reopens at / when that is where it was', async () => {
-      const ws = await open()
-      await ws.files.fs.chdir('/')
-      await ws.commit({ tool: 'terminal' })
-      expect((await store.open('s')).files.fs.getcwd()).toBe('/')
-    })
-
-    it('with root /, reopening commits nothing', async () => {
+    it('with root /, opening and reopening commit nothing', async () => {
       const ws = await open('s', { root: '/' })
       expect(ws.files.fs.getcwd()).toBe('/')
       const again = await store.open('s', { root: '/' })
       expect(again.uncommitted).toBe(false)
-      expect(await tools(again)).toEqual(['init'])
+      expect(await tools(again)).toEqual([])
     })
 
-    it('stores the working directory moved by renaming a directory it is in', async () => {
+    it('moves the working directory with a directory it is in', async () => {
       const ws = await open()
       await ws.files.fs.mkdir('/workspace/old/deep', { parents: true })
       await ws.files.fs.chdir('/workspace/old/deep')
       await ws.files.fs.rename('/workspace/old', '/workspace/new')
       expect(ws.files.fs.getcwd()).toBe('/workspace/new/deep')
-      await ws.commit({ tool: 'terminal' })
-      expect((await store.open('s')).files.fs.getcwd()).toBe('/workspace/new/deep')
     })
 
     it('takes a root, and refuses a bad session id or root', async () => {
@@ -170,7 +162,7 @@ describe.each(BACKENDS)('on %s', (_, make) => {
   })
 
   describe('checkout', () => {
-    it('restores files, cache and cwd as a new commit, keeping history', async () => {
+    it('restores files and cache as a new commit, keeping history, at the root', async () => {
       const ws = await open()
       await ws.files.write('a.txt', 'a')
       ws.cache.set('k', 'v1')
@@ -196,7 +188,7 @@ describe.each(BACKENDS)('on %s', (_, make) => {
 
       await ws.checkout(later)
       expect(await ws.files.readText('/workspace/a.txt')).toBe('A')
-      expect(ws.files.fs.getcwd()).toBe('/workspace/d')
+      expect(ws.files.fs.getcwd()).toBe('/workspace')
     })
 
     it('makes no commit when nothing differs, and drops pending changes', async () => {
@@ -274,14 +266,14 @@ describe.each(BACKENDS)('on %s', (_, make) => {
       expect(await store.sessions()).toEqual(['child', 's'])
     })
 
-    it('inherits settings, and the parent cwd', async () => {
+    it('inherits settings, and starts at its root', async () => {
       const ws = await open('s', { root: '/w', autocommit: false })
       await ws.files.fs.mkdir('d')
       await ws.files.fs.chdir('d')
       const child = await ws.fork('c')
       expect(child.root).toBe('/w')
       expect(child.autocommit).toBe(false)
-      expect(child.files.fs.getcwd()).toBe('/w/d')
+      expect(child.files.fs.getcwd()).toBe('/w')
     })
 
     it("a fresh child drops the conversation and compaction's record", async () => {
@@ -511,7 +503,6 @@ describe.each(BACKENDS)('on %s', (_, make) => {
         code: 'EROFS',
       })
       await expect(ws.files.fs.mkdir('/workspace/d')).rejects.toMatchObject({ code: 'EROFS' })
-      await expect(ws.files.fs.chdir('/')).rejects.toMatchObject({ code: 'EROFS' })
       expect(() => ws.cache.set('k', 1)).toThrow(ReadOnlyError)
       await expect(ws.cache.delete('k')).rejects.toThrow(ReadOnlyError)
       expect(ws.uncommitted).toBe(false)
@@ -529,17 +520,12 @@ describe.each(BACKENDS)('on %s', (_, make) => {
       expect(await fresh.files.list()).toEqual(['from-a', 'from-b'])
     })
 
-    it("keep the committing side's cwd when both moved, and merge one file's times", async () => {
+    it("merge one file's times when both wrote it alike", async () => {
       const a = await open()
       const b = await store.open('s')
-      await a.files.fs.mkdir('/workspace/x', { existOk: true })
-      await a.files.fs.chdir('/workspace/x')
       await a.files.write('/workspace/same', 'v')
-      await b.files.fs.mkdir('/workspace/y')
-      await b.files.fs.chdir('/workspace/y')
       await b.files.write('/workspace/same', 'v')
       const fresh = await store.open('s')
-      expect(fresh.files.fs.getcwd()).toBe('/workspace/y')
       const stat = await fresh.files.fs.stat('/workspace/same')
       const [sa, sb] = await Promise.all([
         a.files.fs.stat('/workspace/same'),

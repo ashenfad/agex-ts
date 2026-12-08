@@ -1,8 +1,8 @@
 # @agex-ts/world
 
 A versioned world for agents: every session a branch of one
-[kvgit](https://github.com/ashenfad/kvgit/tree/main/ts) repository, holding its files, its cache and its
-working directory, with the history of all three. The TypeScript
+[kvgit](https://github.com/ashenfad/kvgit/tree/main/ts) repository, holding its files and its
+cache, with the history of both. The TypeScript
 counterpart of [nontainer](https://github.com/ashenfad/nontainer)'s
 store and workspace, with the same semantics and its own storage
 layout.
@@ -38,8 +38,9 @@ await ws.close() // stops its code worker: a Node process waits on it
   `delete` (with its tags, then garbage collection), `clean`, `fork`,
   and `resolve('session@ref')` for a frozen view.
 - **A workspace** is one session, opened with `store.open(id)`. A new
-  session starts with its root directory (`/workspace` by default) and
-  its working directory there, committed as `{tool: 'init'}`.
+  session starts with its root directory (`/workspace` by default),
+  committed as `{tool: 'init'}`. No commit holds a working directory:
+  every call starts at the root, or in the `cwd` it is given.
 - **Files:** `ws.files.read` (a range with `{ offset, size }`),
   `readText`, `exists` and `list` read; `write` (creating
   directories), `edit` (below) and `remove` each commit (`file_write`,
@@ -81,7 +82,8 @@ await ws.close() // stops its code worker: a Node process waits on it
 
 `ws.runCode(code)` runs TypeScript in a worker (a browser Web Worker,
 or Node `worker_threads`) as one call, committed as `{tool: 'run_ts'}`
-when it changed anything:
+when it changed anything. It starts at the root, or in
+`ws.runCode(code, {cwd})`, as a terminal call does:
 
 ```ts
 const result = await ws.runCode(`
@@ -90,7 +92,7 @@ const result = await ws.runCode(`
   await fs.write('summary.json', JSON.stringify(summarize(rows)))
   return rows.length
 `)
-// result: { stdout, stderr, images, value: '120', error: null, commit, … }
+// result: { stdout, stderr, images, value: '120', error: null, commit, cwd, … }
 ```
 
 - **Code** is the body of an async function: top-level `await`, and a
@@ -245,11 +247,13 @@ carried yet: an Arrow table is refused as a live object.
 
 `ws.terminal(script)` runs a termish script over the session's files as
 one call, committed as `{tool: 'terminal'}` when it changed anything,
-and returns `{stdout, exitCode, stderr, truncated, commit}`; a failure
-is a result (127 for a command not found, 2 for a script that doesn't
-parse, 130 when interrupted), not a throw. The working directory
-persists. `$NAME` expands the profile's variables, and the profile's
-`commands` sit beside termish's own.
+and returns `{stdout, exitCode, stderr, truncated, commit, cwd}`; a
+failure is a result (127 for a command not found, 2 for a script that
+doesn't parse, 130 when interrupted), not a throw. A script starts at
+the root, or in `ws.terminal(script, {cwd})`; a `cd` lasts for that
+call, and `cwd` in the result says where it ended. `$NAME` expands the
+profile's variables, and the profile's `commands` sit beside termish's
+own.
 
 `curlCommand()` is a command a host grants (`commands: {curl:
 curlCommand()}`) to fetch over the network: `-o`, `-L`, `-H`, `-X`,
@@ -907,7 +911,7 @@ The same script syncs nontainer's ws-git scripts and trace cases into
 |---|---|
 | `__file__<abs path>` | a file's bytes |
 | `__meta__<abs path>` | `{size, createdAt, modifiedAt, isDir}` |
-| `__cwd__` | the working directory |
+| `__cwd__` | a working directory older commits hold; nothing reads it |
 | `__cache__/<key>` | a cache entry |
 | `__conversation__/…`, `__compaction__/…` | the turn's records |
 | `__plane__/<name>/…` | a harness's own records (`ws.plane(name)`) |

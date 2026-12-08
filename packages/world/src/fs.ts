@@ -14,7 +14,7 @@
  */
 
 import { type FileInfo, type FileMetadata, type FileSystem, FsError } from '@agex-ts/termish'
-import { CWD_KEY, type FileRecord, META_PREFIX, fileKey, isFileRecord, metaKey } from './layout'
+import { type FileRecord, META_PREFIX, fileKey, isFileRecord, metaKey } from './layout'
 import { basename, dirname, joinPath, resolve, within } from './path'
 
 /** The reads the filesystem needs: a worktree's or a snapshot's. */
@@ -31,11 +31,9 @@ export interface KeyWriter extends KeyReader {
 }
 
 export interface WorldFSOptions {
-  /** The initial working directory. Default `/`. */
+  /** The initial working directory. Default `/`. It lives here, in
+   *  memory: no commit holds it. */
   readonly cwd?: string
-  /** Write each `chdir` to the session, so it commits and reopens with
-   *  the files. Default false. */
-  readonly persistCwd?: boolean
   /** Whether writes are allowed now, over a view that takes them
    *  (default: always). When it says no, writes throw `EROFS`: the
    *  workspace turns it off when it closes. */
@@ -105,14 +103,12 @@ export async function writeWithParents(
 
 export class WorldFS implements FileSystem {
   readonly #view: KeyReader
-  readonly #persistCwd: boolean
   readonly #writable: () => boolean
   #cwd: string
 
   constructor(view: KeyReader, opts: WorldFSOptions = {}) {
     this.#view = view
     this.#cwd = opts.cwd ?? '/'
-    this.#persistCwd = opts.persistCwd ?? false
     this.#writable = opts.writable ?? (() => true)
   }
 
@@ -132,12 +128,11 @@ export class WorldFS implements FileSystem {
     if (!(await this.#isDir(abs))) {
       throw new FsError((await this.exists(path)) ? 'ENOTDIR' : 'ENOENT', path)
     }
-    this.#moveCwd(path, abs)
+    this.#cwd = abs
   }
 
-  /** Move the in-memory working directory without checking or storing
-   *  it: for the workspace, after a checkout put a different one in the
-   *  session. */
+  /** Move the working directory without checking it: for the
+   *  workspace, which puts every call back where the next one starts. */
   resetCwd(abs: string): void {
     this.#cwd = abs
   }
@@ -347,7 +342,7 @@ export class WorldFS implements FileSystem {
       const moved = absDst + key.slice(prefix.length)
       view.set(isMeta ? metaKey(moved) : fileKey(moved), value)
     }
-    if (within(this.#cwd, absSrc)) this.#moveCwd(src, absDst + this.#cwd.slice(absSrc.length))
+    if (within(this.#cwd, absSrc)) this.#cwd = absDst + this.#cwd.slice(absSrc.length)
   }
 
   // ---------- internals ----------
@@ -355,13 +350,6 @@ export class WorldFS implements FileSystem {
   #writer(path: string): KeyWriter {
     if (!isWriter(this.#view) || !this.#writable()) throw new FsError('EROFS', path)
     return this.#view
-  }
-
-  /** Move the working directory to `abs`, storing it in the session
-   *  when it persists there. */
-  #moveCwd(path: string, abs: string): void {
-    if (this.#persistCwd && isWriter(this.#view)) this.#writer(path).set(CWD_KEY, abs)
-    this.#cwd = abs
   }
 
   async #record(abs: string): Promise<FileRecord | undefined> {

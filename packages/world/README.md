@@ -445,8 +445,9 @@ const [text, notes] = await wake.take(inbox, decision) // as the turn's own mess
 - **Answers and events alone wake it,** `budget` turns at most before
   the principal speaks again; `new Wake(0)` turns waking off.
 - **A stopped turn stays stopped:** after a turn that didn't complete,
-  nothing wakes the session, queued messages included, until the
-  principal speaks (`wake.heard()`, or a principal note).
+  nothing wakes the session, queued messages included, until the host
+  calls `wake.heard()` because the person sent something. A note in the
+  inbox doesn't do it, since it may have been queued before the stop.
 - **`take`** drains and settles what is pending, for a turn that sends
   it as its own message: the answers and events rendered first, then the
   principal's words, with the images named.

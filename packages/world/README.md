@@ -479,6 +479,16 @@ await calls.wait('t3') // the call once it has ended
   record per child (its fork point, pin, last touch, and the run that
   asked for it), and `calls.pin(name)` exempts one from the sweep. A
   quiet cancel of `runs` unsays the children those runs asked for.
+- **The sweep:** `calls.sweep({idle, spare, minAge})` deletes the
+  sessions finished work left behind once they go `idle` ms unused, and
+  returns their names. Two kinds go: the scratch session of a call that
+  ended `held` or `lost`, and the branch of a delegate's child that is
+  unpinned, has no run in flight and no answer a turn is reading, and
+  has gone `idle` since its last ask, pin or run end. Reading an answer
+  doesn't count. The child's record stays, `expired`; its answers go
+  with the branch. Nothing sweeps on its own: an embedder schedules it,
+  as it does `store.clean()`, on a table built with `store` (as
+  `store.calls()` and a `Sessions` helper's are).
 
 ## Compaction's record
 
@@ -771,7 +781,8 @@ await ws.merge(answer.branch) // or checkout(answer.branch, {paths}), or leave i
   reads `killed`). The branch stays. Follow-ups the run was to answer
   are left `unanswered` and their notes withdrawn; an earlier run's
   answer keeps its own note. **`pin(name)`** exempts a child from the
-  retention sweep (`{pinned: false}` puts it back).
+  retention sweep, `sessions.calls.sweep(...)` (`{pinned: false}` puts
+  it back).
 - **From code,** a host method declared `withCall` asks with `{call}`,
   so the fork runs as part of the code's call; `Sessions.of(ws)` finds
   the session's helper.

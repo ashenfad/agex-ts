@@ -149,6 +149,10 @@ export interface Call {
   /** Whether the session's agent was told how the call ended in a note:
    *  a detached call's end, or a lost call's loss. */
   readonly noted: boolean
+  /** Whether that note has left the inbox's queue for good (read in a
+   *  turn that ended, or taken back). Until then the row is kept, so a
+   *  quiet cancel of its turn can still find the note and take it back. */
+  readonly heard: boolean
   /** The turn attempt it started in (`turn.scope`), which
    *  {@link CallTable.cancel} selects by; null for a call started
    *  outside any turn. */
@@ -273,6 +277,7 @@ function decodeCall(c: Record<string, unknown>): Call {
     landing: c.landing === true,
     detached: c.detached === true,
     noted: c.noted === true,
+    heard: c.heard === true,
     scope: str(c.scope),
     run: str(c.run),
     quiet: c.quiet === true,
@@ -727,6 +732,7 @@ export class CallTable {
         landing: false,
         detached: false,
         noted: false,
+        heard: false,
         scope,
         run,
         quiet: false,
@@ -878,11 +884,18 @@ export class CallTable {
    * it started, so a long call isn't forgotten as it finishes. A call
    * whose work is kept on a scratch session stays, and with an inbox, so
    * does a call the agent is still owed a note about, until a reconcile
-   * has told it: the note is made from the row.
+   * has told it (the note is made from the row), and one whose note is
+   * still queued, until a reconcile finds it gone (a quiet cancel finds
+   * the note by the row).
    */
   trim(rows: CallRows): Set<string> {
     const finished = [...rows.calls.values()]
-      .filter((c) => c.state !== 'running' && c.fork === null && !(this.#inbox !== null && owed(c)))
+      .filter(
+        (c) =>
+          c.state !== 'running' &&
+          c.fork === null &&
+          !(this.#inbox !== null && (owed(c) || unheard(c))),
+      )
       // stable: calls that ended together go in the order they started
       .sort((a, b) => (a.finished ?? a.started) - (b.finished ?? b.started))
     const doomed = finished.slice(0, Math.max(0, finished.length - this.#keep))
@@ -1128,12 +1141,41 @@ export class CallTable {
     const calls = [...rows.calls.values()]
     const lapsed = calls.some((c) => this.lapsed(c, now, lost))
     const stale = [...rows.closed.values()].some((at) => now - at >= this.#orphanAfter)
-    if (!lapsed && !calls.some(owed) && !stale) return false
+    if (!lapsed && !calls.some(owed) && !stale) {
+      await this.#markHeard(calls)
+      return false
+    }
     const owes = await this.#records.change((rows) => ({
       result: this.#markLapsed(rows, now, lost),
     }))
     const told = owes ? await this.tell() : 0
+    await this.#markHeard([...(await this.#records.rows()).calls.values()])
     return lapsed || told > 0
+  }
+
+  /** Mark heard the told calls among `calls` whose notes have left the
+   *  inbox's queue for good, so a trim may forget them. A delivered note
+   *  isn't gone yet: an attempt thrown away queues it again. */
+  async #markHeard(calls: readonly Call[]): Promise<void> {
+    const inbox = this.#inbox
+    const waiting = calls.filter(unheard)
+    if (inbox === null || waiting.length === 0) return
+    const queued = new Set(
+      (await inbox.store.rows())
+        .filter((row) => row.state === 'pending' || row.state === 'delivered')
+        .map((row) => row.id),
+    )
+    const heard = new Set(
+      waiting.filter((c) => !queued.has(noteId(c.id, c.owner))).map((c) => c.id),
+    )
+    if (heard.size === 0) return
+    await this.#records.change((rows) => {
+      for (const id of heard) {
+        const row = rows.calls.get(id)
+        if (row !== undefined && unheard(row)) rows.calls.set(id, { ...row, heard: true })
+      }
+      return { result: undefined, removed: this.trim(rows) }
+    })
   }
 
   /**
@@ -1282,6 +1324,12 @@ function owed(call: Call): boolean {
   if (call.noted || call.quiet) return false
   if (call.state === 'lost') return true
   return call.detached && call.state !== 'running'
+}
+
+/** Whether `call`'s note went in and may still be queued: a quiet
+ *  cancel of its turn would take it back. */
+function unheard(call: Call): boolean {
+  return call.noted && !call.heard && !call.quiet
 }
 
 /** The note that tells of `call`'s end or loss. */

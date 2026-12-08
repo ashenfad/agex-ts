@@ -5,30 +5,32 @@
  * child by name, as an embedder's loop would, write files, sometimes
  * commit, and answer. What this pins is the helper's half: the name it
  * mints, the fork point it takes, the commit it makes for a delegate's
- * remainder, the paths it reports, where it forks from, and that no job
- * is lost however its run ends.
+ * remainder, the paths it reports, where it forks from, that each run
+ * is a row of the call table whose answer comes back as one note, and
+ * that no job is lost however its run ends.
  */
 
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  type Answer,
   type AnswerStatus,
   BranchExpiredError,
+  CallTable,
   Inbox,
   type Job,
   JobRunningError,
   type RunOptions,
   SEPARATOR,
+  ScopeClosedError,
   type SessionRunner,
   Sessions,
   SessionsError,
+  type SessionsOptions,
   Store,
   type Workspace,
-  answerNotes,
   coercePaths,
-  deliveredNote,
+  noteId,
   petName,
   renderAnswer,
   runAction,
@@ -55,6 +57,16 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks()
 })
+
+/** A helper for `ws`'s session (the parent's by default), its answers
+ *  coming back to the session's own inbox. */
+function helper(
+  runner: SessionRunner,
+  opts: Omit<SessionsOptions, 'inbox'> = {},
+  ws: Workspace = parent,
+): Sessions {
+  return new Sessions(ws, runner, { inbox: ws.inbox(), ...opts })
+}
 
 /** A runner that commits part of its work and leaves the rest: the
  *  delegate whose remainder is committed for it. */
@@ -102,10 +114,12 @@ class Scripted implements SessionRunner {
   }
 }
 
-/** A runner held until the test lets it go; it stops on its signal. */
+/** A runner held until the test lets it go; it stops on its signal. A
+ *  release that comes before a run starts lets the next one through. */
 class Held implements SessionRunner {
   readonly started: string[] = []
   readonly #release: (() => void)[] = []
+  #early = 0
   running = 0
   most = 0
 
@@ -115,6 +129,11 @@ class Held implements SessionRunner {
     this.most = Math.max(this.most, this.running)
     try {
       await new Promise<void>((resolve, reject) => {
+        if (this.#early > 0) {
+          this.#early -= 1
+          resolve()
+          return
+        }
         this.#release.push(resolve)
         signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true })
       })
@@ -124,29 +143,36 @@ class Held implements SessionRunner {
     }
   }
 
-  /** Let the oldest held run go. */
+  /** Let the oldest held run go, or the next to start. */
   release(): void {
-    this.#release.shift()?.()
+    const go = this.#release.shift()
+    if (go !== undefined) go()
+    else this.#early += 1
   }
 }
 
-/** A runner held until the test answers for it, given the run's inbox:
- *  answering `read` delivers the queued notes first, as a tool result
- *  would, and the reply names them. */
+/** A runner held until the test answers for it, reading the child's own
+ *  inbox as a delegate's loop does: answering `read` delivers the queued
+ *  notes first, as a tool result would, and the reply names them. */
 class Steered implements SessionRunner {
-  readonly runs: { task: string; inbox: Inbox }[] = []
+  readonly runs: { session: string; task: string }[] = []
   readonly #go: ((read: boolean) => void)[] = []
 
-  async run(_session: string, task: string, { inbox, signal }: RunOptions) {
-    this.runs.push({ task, inbox })
+  async run(session: string, task: string, { signal }: RunOptions) {
+    this.runs.push({ session, task })
     const read = await new Promise<boolean>((resolve, reject) => {
       this.#go.push(resolve)
       signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true })
     })
     let said = `did ${task}`
     if (read) {
-      for (const note of await inbox.drain()) said += ` + ${note.text}`
-      await inbox.settle()
+      const inbox = store.inbox(session)
+      try {
+        for (const note of await inbox.drain()) said += ` + ${note.text}`
+        await inbox.settle()
+      } finally {
+        inbox.close()
+      }
     }
     return said
   }
@@ -159,11 +185,26 @@ class Steered implements SessionRunner {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-async function until(check: () => boolean, ms = 2000): Promise<void> {
+async function until(check: () => boolean | Promise<boolean>, ms = 2000): Promise<void> {
   const deadline = Date.now() + ms
-  while (!check()) {
+  while (!(await check())) {
     if (Date.now() > deadline) throw new Error('timed out')
     await new Promise((resolve) => setTimeout(resolve, 2))
+  }
+}
+
+/** Until every delegate's run has ended and the session has been told
+ *  of it: what a caller waits for before it reads the answers. */
+async function idle(sessions: Sessions): Promise<void> {
+  try {
+    await until(async () =>
+      (await sessions.calls.calls()).every(
+        (c) => c.child === null || (c.state !== 'running' && (c.noted || c.quiet)),
+      ),
+    )
+  } catch (e) {
+    console.log('IDLE', JSON.stringify(await sessions.calls.calls()))
+    throw e
   }
 }
 
@@ -176,13 +217,36 @@ async function read(session: string, path: string): Promise<string> {
   }
 }
 
+/** The notes pending in child `name`'s inbox, read through a handle of
+ *  the test's own. */
+async function childNotes(name: string) {
+  const inbox = store.inbox(name)
+  try {
+    return await inbox.pending()
+  } finally {
+    inbox.close()
+  }
+}
+
+/** The answer notes the session has, in its inbox's order, with each
+ *  one's state. */
+async function answerNotes(sessions: Sessions) {
+  const states = new Map(
+    (await sessions.inbox.store.rows()).map((row) => [row.id, row.state] as const),
+  )
+  const notes = [...(await sessions.inbox.pending())]
+  return notes
+    .filter((n) => n.answer !== null)
+    .map((n) => ({ label: n.label, text: n.text, state: states.get(n.id), call: n.call }))
+}
+
 describe('names', () => {
   it('a pet name is two words', () => {
     for (let i = 0; i < 20; i++) expect(petName()).toMatch(/^[a-z]+-[a-z]+$/)
   })
 
   it('a child is scoped under its parent', async () => {
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     const job = await sessions.ask('go')
     expect(job.name.startsWith(`analyst${SEPARATOR}`)).toBe(true)
     expect(await store.exists(job.name)).toBe(true)
@@ -190,7 +254,7 @@ describe('names', () => {
   })
 
   it('a minted name is suffixed past a collision', async () => {
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     await sessions.ask('one', { name: 'otter' })
     // a minted name colliding: forced by asking for the same pet twice
     const real = Math.random
@@ -207,7 +271,7 @@ describe('names', () => {
   })
 
   it('a name asked for that is taken is refused, pointing at resume', async () => {
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     await sessions.ask('one', { name: 'editor', wait: true })
     await expect(sessions.ask('two', { name: 'editor' })).rejects.toThrow(
       /'analyst\.editor' already exists.*resume='editor'/,
@@ -216,31 +280,64 @@ describe('names', () => {
   })
 
   it("a name that can't be a session id is refused", async () => {
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     await expect(sessions.ask('go', { name: 'a/b' })).rejects.toThrow(SessionsError)
     await sessions.close()
+  })
+})
+
+describe('the helper', () => {
+  it('needs the session’s own inbox', async () => {
+    const runner = new Scripted({})
+    expect(() => new Sessions(parent, runner, {} as SessionsOptions)).toThrow(
+      /sessions needs an inbox/,
+    )
+    const other = await store.open('other')
+    expect(() => new Sessions(parent, runner, { inbox: other.inbox() })).toThrow(
+      /that inbox is session 'other'/,
+    )
+    await other.close()
+  })
+
+  it('takes a call table that tells its inbox', async () => {
+    const runner = new Scripted({})
+    const inbox = parent.inbox()
+    expect(() => new Sessions(parent, runner, { inbox, calls: new CallTable() })).toThrow(
+      /that call table has no inbox/,
+    )
+    expect(
+      () => new Sessions(parent, runner, { inbox, calls: new CallTable({ inbox: new Inbox() }) }),
+    ).toThrow(/tells another inbox/)
+    const calls = new CallTable({ inbox })
+    const sessions = new Sessions(parent, runner, { inbox, calls })
+    expect(sessions.calls).toBe(calls)
+    const answer = await sessions.ask('go', { wait: true })
+    expect((await calls.calls())[0]).toMatchObject({ tool: 'sessions', child: answer.branch })
+    await sessions.close()
+    // a table passed in is its owner's to close
+    expect((await calls.calls()).length).toBe(1)
   })
 })
 
 describe('asking', () => {
   it('ask, then list, then result', async () => {
     const runner = new Held()
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     const job = await sessions.ask('find the rates', { name: 'scout' })
-    expect(job).toMatchObject({ name: 'analyst.scout', status: 'running', ref: null })
-    expect(sessions.list().map((j) => j.status)).toEqual(['running'])
-    expect(() => sessions.result('scout')).toThrow(JobRunningError)
+    expect(job).toMatchObject({ name: 'analyst.scout', status: 'running', ref: null, call: 't1' })
+    expect((await sessions.list()).map((j) => j.status)).toEqual(['running'])
+    await expect(sessions.result('scout')).rejects.toThrow(JobRunningError)
     runner.release()
-    await sessions.wait()
-    const answer = sessions.result('scout')
+    await idle(sessions)
+    const answer = await sessions.result('scout')
     expect(answer.text).toBe('did find the rates')
     expect(answer.branch).toBe('analyst.scout')
-    expect(sessions.list()[0]?.status).toBe('answered')
+    expect((await sessions.list())[0]?.status).toBe('answered')
     await sessions.close()
   })
 
   it('wait returns the answer', async () => {
-    const sessions = new Sessions(parent, new Scripted({}, 'found it'))
+    const sessions = helper(new Scripted({}, 'found it'))
     const answer = await sessions.ask('go', { wait: true })
     expect(answer.text).toBe('found it')
     expect(answer.status).toBe('answered')
@@ -249,49 +346,50 @@ describe('asking', () => {
 
   it('the runner is given the child, the task, the budget and the fork point', async () => {
     const runner = new Scripted({})
-    const sessions = new Sessions(parent, runner, { budget: 10 })
+    const sessions = helper(runner, { budget: 10 })
     const head = parent.head
     const job = await sessions.ask('go', { wait: true })
     await sessions.ask('again', { budget: 3, wait: true })
     expect(runner.seen[0]).toEqual({ session: job.branch, task: 'go', budget: 10, forkedAt: head })
     expect(runner.seen[1]?.budget).toBe(3)
-    expect(sessions.base(job.branch as string)).toBe(head)
+    expect(await sessions.base(job.branch as string)).toBe(head)
     await sessions.close()
   })
 
   it('an unknown name is refused, listing the jobs there are', async () => {
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     await sessions.ask('go', { name: 'scout', wait: true })
-    expect(() => sessions.result('nobody')).toThrow(/no job named 'nobody'.*analyst\.scout/)
-    expect(() => sessions.cancel('nobody')).toThrow(SessionsError)
+    await expect(sessions.result('nobody')).rejects.toThrow(/no job named 'nobody'.*analyst\.scout/)
+    await expect(sessions.cancel('nobody')).rejects.toThrow(SessionsError)
+    await expect(sessions.pin('nobody')).rejects.toThrow(SessionsError)
     await sessions.close()
   })
 
   it('declined and capped pass through; a raising runner answers failed', async () => {
     for (const status of ['declined', 'capped'] as const) {
-      const sessions = new Sessions(parent, new Scripted({}, 'no', { status }))
+      const sessions = helper(new Scripted({}, 'no', { status }))
       expect((await sessions.ask('go', { wait: true })).status).toBe(status)
       await sessions.close()
     }
-    const sessions = new Sessions(parent, {
+    const sessions = helper({
       run() {
         throw new TypeError('the model went away')
       },
     })
     const answer = await sessions.ask('go', { wait: true })
     expect(answer).toMatchObject({ status: 'failed', text: 'TypeError: the model went away' })
-    expect(sessions.list()[0]?.status).toBe('failed')
+    expect((await sessions.list())[0]?.status).toBe('failed')
     await sessions.close()
   })
 
   it('the fork point is a commit even when the parent has pending writes', async () => {
     await parent.files.fs.write('/workspace/draft.md', new TextEncoder().encode('draft\n'))
     expect(parent.uncommitted).toBe(true)
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     const answer = await sessions.ask('go', { wait: true })
     const name = answer.branch as string
     expect(parent.uncommitted).toBe(false)
-    expect(sessions.base(name)).toBe(parent.head)
+    expect(await sessions.base(name)).toBe(parent.head)
     expect(await read(name, '/workspace/draft.md')).toBe('draft\n')
     await sessions.close()
   })
@@ -299,17 +397,17 @@ describe('asking', () => {
   it('an empty view forks from the last commit, landing nothing', async () => {
     await parent.files.fs.write('/workspace/draft.md', new TextEncoder().encode('draft\n'))
     const head = parent.head
-    const sessions = new Sessions(parent, new Scripted({ '/workspace/new.md': 'n\n' }))
+    const sessions = helper(new Scripted({ '/workspace/new.md': 'n\n' }))
     const answer = await sessions.ask('go', { paths: [], wait: true })
     expect(parent.uncommitted).toBe(true)
-    expect(sessions.base(answer.branch as string)).toBe(head)
+    expect(await sessions.base(answer.branch as string)).toBe(head)
     expect(answer.changed).toEqual({ seed: [], elsewhere: ['/workspace/new.md'] })
     await sessions.close()
   })
 
   it('several delegates run at once, up to maxWorkers', async () => {
     const runner = new Held()
-    const sessions = new Sessions(parent, runner, { maxWorkers: 2 })
+    const sessions = helper(runner, { maxWorkers: 2 })
     for (const n of ['a', 'b', 'c']) await sessions.ask(n, { name: n })
     await until(() => runner.started.length === 2)
     await settle()
@@ -320,14 +418,13 @@ describe('asking', () => {
     runner.release()
     await sessions.close()
     expect(runner.most).toBe(2)
-    expect(sessions.list().every((j) => j.status === 'answered')).toBe(true)
+    expect((await sessions.list()).every((j) => j.status === 'answered')).toBe(true)
   })
 })
 
 describe('what an answer names', () => {
   it('a delegate that never used ws-git answers at its head, and merges', async () => {
-    const sessions = new Sessions(
-      parent,
+    const sessions = helper(
       new Scripted({ '/workspace/report.md': '# Rates\n\nNorth 4, South 7.\n' }, 'capitalized'),
     )
     const answer = await sessions.ask('polish the report', { wait: true })
@@ -343,8 +440,7 @@ describe('what an answer names', () => {
   })
 
   it('a delegate that committed is named at its own commit', async () => {
-    const sessions = new Sessions(
-      parent,
+    const sessions = helper(
       new Scripted({ '/workspace/report.md': 'own\n' }, 'done', { commits: true }),
     )
     const answer = await sessions.ask('polish', { wait: true })
@@ -359,7 +455,7 @@ describe('what an answer names', () => {
   })
 
   it('what a delegate left uncommitted is committed for it', async () => {
-    const sessions = new Sessions(parent, {
+    const sessions = helper({
       async run(session) {
         const child = await store.open(session)
         await child.files.write('/workspace/report.md', 'polished\n')
@@ -387,7 +483,7 @@ describe('what an answer names', () => {
   })
 
   it('a delegate answering mid-merge is not committed for, and its merge refuses', async () => {
-    const sessions = new Sessions(parent, {
+    const sessions = helper({
       async run(session) {
         const child = await store.open(session)
         await child.files.write('/workspace/report.md', '# Rates\n\nnorth 5\n')
@@ -411,6 +507,7 @@ describe('what an answer names', () => {
     expect(log.some((m) => m.startsWith('Work the delegate'))).toBe(false)
     await child.close()
     expect(renderAnswer(answer)).toContain('left work uncommitted')
+    expect((await sessions.list())[0]?.uncommitted).toBe(true)
     await expect(parent.merge(answer.branch as string)).rejects.toThrow(
       /uncommitted ws-git work on/,
     )
@@ -418,8 +515,7 @@ describe('what an answer names', () => {
   })
 
   it('changed groups seed and elsewhere', async () => {
-    const sessions = new Sessions(
-      parent,
+    const sessions = helper(
       new Scripted({ '/workspace/report.md': 'polished\n', '/workspace/notes.md': 'why\n' }),
     )
     const answer = await sessions.ask('polish', { paths: ['report.md'], wait: true })
@@ -427,12 +523,12 @@ describe('what an answer names', () => {
       seed: ['/workspace/report.md'],
       elsewhere: ['/workspace/notes.md'],
     })
-    expect(sessions.list()[0]?.changed).toEqual(answer.changed)
+    expect((await sessions.list())[0]?.changed).toEqual(answer.changed)
     await sessions.close()
   })
 
   it('a child with the whole tree reports everything as seed', async () => {
-    const sessions = new Sessions(parent, new Scripted({ '/workspace/main.py': "print('x')\n" }))
+    const sessions = helper(new Scripted({ '/workspace/main.py': "print('x')\n" }))
     const answer = await sessions.ask('edit main', { wait: true })
     expect(answer.changed).toEqual({ seed: ['/workspace/main.py'], elsewhere: [] })
     await sessions.close()
@@ -447,7 +543,7 @@ describe('what an answer names', () => {
         return 'done'
       },
     }
-    const sessions = new Sessions(parent, byTask)
+    const sessions = helper(byTask)
     const first = await sessions.ask('api.py', { wait: true })
     expect(first.changed.seed).toEqual(['/workspace/api.py'])
     expect((await parent.merge(first.branch as string)).merged).toBe(true)
@@ -465,7 +561,7 @@ describe('what an answer names', () => {
         return 'done'
       },
     }
-    const sessions = new Sessions(parent, byTask)
+    const sessions = helper(byTask)
     const first = await sessions.ask('api.py', { wait: true })
     const second = await sessions.ask('export.py', { resume: first.branch as string, wait: true })
     expect(second.changed.seed).toEqual(['/workspace/api.py', '/workspace/export.py'])
@@ -475,9 +571,10 @@ describe('what an answer names', () => {
   it("a delegate is judged by the parent's ignore patterns", async () => {
     const other = await store.open('ignorer', { ignore: ['scratch/**'] })
     await other.files.write('/workspace/report.md', '# Rates\n')
-    const sessions = new Sessions(
-      other,
+    const sessions = helper(
       new Scripted({ '/workspace/notes.md': 'n', '/workspace/scratch/log': 'noise' }),
+      {},
+      other,
     )
     const answer = await sessions.ask('go', { wait: true })
     expect(answer.changed).toEqual({ seed: ['/workspace/notes.md'], elsewhere: [] })
@@ -486,13 +583,13 @@ describe('what an answer names', () => {
   })
 
   it('provenance names the chain, not the last hop', async () => {
-    const sessions = new Sessions(parent, new Scripted({ '/workspace/notes.md': 'n\n' }), {
+    const sessions = helper(new Scripted({ '/workspace/notes.md': 'n\n' }), {
       chain: ['boss@aaaaaa'],
     })
     const answer = await sessions.ask('go', { wait: true })
     const chain = answer.provenance.chain as string[]
     expect(chain[0]).toBe('boss@aaaaaa')
-    expect(chain[1]).toBe(`analyst@${sessions.base(answer.branch as string)}`)
+    expect(chain[1]).toBe(`analyst@${await sessions.base(answer.branch as string)}`)
     expect(chain[2]).toBe(answer.ref)
     expect(answer.provenance.session).toBe(answer.branch)
     expect(answer.provenance.finished as number).toBeGreaterThanOrEqual(
@@ -503,7 +600,7 @@ describe('what an answer names', () => {
   })
 
   it("a runner's own provenance and artifacts are kept", async () => {
-    const sessions = new Sessions(parent, {
+    const sessions = helper({
       run: () => ({
         text: 'drew it',
         artifacts: [['chart', '/workspace/chart.png']],
@@ -517,7 +614,7 @@ describe('what an answer names', () => {
   })
 
   it('a landing that fails answers failed, with the reply kept', async () => {
-    const sessions = new Sessions(parent, {
+    const sessions = helper({
       async run(session) {
         await store.delete(session, { minAge: 0 })
         return 'all done'
@@ -532,78 +629,204 @@ describe('what an answer names', () => {
   })
 })
 
-describe('cancel, keep and close', () => {
-  it('cancel discards the answer, stops the run, and leaves the branch', async () => {
+describe('answers come back as notes', () => {
+  it('an answer lands as one mechanism note, the answer with it', async () => {
+    const sessions = helper(new Scripted({}, 'north is 4'))
+    const job = await sessions.ask('find north', { name: 'scout' })
+    await idle(sessions)
+    const [note, ...rest] = await sessions.inbox.pending()
+    expect(rest).toEqual([])
+    const answer = await sessions.result('scout')
+    expect(note).toMatchObject({
+      id: noteId(job.call as string, (await sessions.calls.get(job.call as string)).owner),
+      kind: 'mechanism',
+      label: 'delegate analyst.scout',
+      call: job.call,
+      text: renderAnswer(answer),
+      answer,
+    })
+    await sessions.close()
+  })
+
+  it('a failure comes back as a note too', async () => {
+    const sessions = helper({
+      run() {
+        throw new TypeError('the model went away')
+      },
+    })
+    await sessions.ask('go', { name: 'scout' })
+    await idle(sessions)
+    expect((await answerNotes(sessions)).map((n) => n.text.split('\n')[0])).toEqual([
+      'TypeError: the model went away',
+    ])
+    await sessions.close()
+  })
+
+  it('result reads, and leaves the note; collect takes a pending note back', async () => {
+    const sessions = helper(new Scripted({}, 'north is 4'))
+    await sessions.ask('find north', { name: 'scout' })
+    await idle(sessions)
+    expect((await sessions.result('scout')).text).toBe('north is 4')
+    expect(await answerNotes(sessions)).toHaveLength(1)
+    expect((await sessions.collect('scout')).text).toBe('north is 4')
+    expect(await answerNotes(sessions)).toEqual([])
+    // still there to read
+    expect((await sessions.result('scout')).text).toBe('north is 4')
+    await sessions.close()
+  })
+
+  it('collect leaves a note already delivered, which is the turn’s', async () => {
+    const sessions = helper(new Scripted({}, 'north is 4'))
+    const job = await sessions.ask('find north', { name: 'scout' })
+    await idle(sessions)
+    const [note] = await sessions.inbox.drain()
+    await sessions.collect('scout')
+    expect(await sessions.inbox.state(note?.id as string)).toBe('delivered')
+    expect(note?.call).toBe(job.call)
+    await sessions.inbox.settle()
+    await sessions.close()
+  })
+
+  it('the result verb takes the note back, so the model reads it once', async () => {
+    const sessions = helper(new Scripted({}, 'north is 4'))
+    await sessions.ask('find north', { name: 'scout' })
+    await idle(sessions)
+    expect(await runAction(sessions, { action: 'result', name: 'scout' })).toMatch(/^north is 4\n/)
+    expect(await sessions.inbox.pending()).toEqual([])
+    await sessions.close()
+  })
+
+  it('collect before the run’s own note is put keeps it from being put', async () => {
     const runner = new Held()
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     const job = await sessions.ask('go', { name: 'scout' })
     await until(() => runner.started.length === 1)
-    const cancelled = sessions.cancel('scout')
-    expect(cancelled.status).toBe('cancelled')
+    await sessions.cancel('scout')
+    // stopped, its runner not yet returned: the stop is collected now
+    const stopped = await sessions.collect('scout')
+    expect(stopped.provenance.killed).toBe(true)
+    await idle(sessions)
+    expect(await sessions.inbox.pending()).toEqual([])
+    const row = await sessions.calls.get(job.call as string)
+    expect(await sessions.inbox.state(noteId(row.id, row.owner))).toBe('withdrawn')
     await sessions.close()
-    expect(() => sessions.result('scout')).toThrow(/was cancelled.*ws-git diff analyst\.scout/)
-    expect(sessions.take()).toEqual([])
+  })
+
+  it('each run answers in its own note, in landing order', async () => {
+    const runner = new Scripted({})
+    const sessions = helper(runner)
+    await sessions.ask('one', { name: 'a', wait: true })
+    await sessions.ask('two', { name: 'b', wait: true })
+    // a waited ask collects its answer, as the result verb does
+    expect(await answerNotes(sessions)).toEqual([])
+    await sessions.ask('three', { resume: 'a' })
+    await sessions.ask('four', { resume: 'b' })
+    await idle(sessions)
+    expect((await answerNotes(sessions)).map((n) => n.label)).toEqual([
+      'delegate analyst.a',
+      'delegate analyst.b',
+    ])
+    await sessions.close()
+  })
+
+  it('a resume leaves the unheard answer to its own note', async () => {
+    const runner = new Scripted({}, 'done')
+    const sessions = helper(runner)
+    await sessions.ask('one', { name: 'editor' })
+    await idle(sessions)
+    const second = await sessions.ask('two', { resume: 'editor', wait: true })
+    expect(second.text).toBe('done')
+    expect(runner.seen.map((s) => s.task)).toEqual(['one', 'two'])
+    const notes = await answerNotes(sessions)
+    expect(notes.map((n) => n.call)).toEqual(['t1'])
+    const [job] = await sessions.list()
+    expect([job?.task, job?.call, job?.asks]).toEqual(['two', 't2', []])
+    await sessions.close()
+  })
+})
+
+describe('cancel, pin and close', () => {
+  it('cancel stops the run, tells it in a note, and leaves the branch', async () => {
+    const runner = new Held()
+    const sessions = helper(runner)
+    const job = await sessions.ask('go', { name: 'scout' })
+    await until(() => runner.started.length === 1)
+    const cancelled = await sessions.cancel('scout')
+    expect(cancelled.status).toBe('killed')
+    await sessions.close()
+    const answer = await sessions.result('scout')
+    expect(answer).toMatchObject({ status: 'failed', provenance: { killed: true } })
+    expect(answer.text).toMatch(/^analyst\.scout was stopped before it answered/)
+    expect(renderAnswer(answer)).toContain(
+      '-- analyst.scout stopped\nnext: ws-git diff analyst.scout',
+    )
+    const notes = await answerNotes(sessions)
+    expect(notes.map((n) => n.text)).toEqual([renderAnswer(answer)])
+    expect((await sessions.calls.get(job.call as string)).state).toBe('killed')
     expect(await store.exists(job.name)).toBe(true)
   })
 
   it('cancelling a finished job changes nothing', async () => {
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     const answer = await sessions.ask('go', { wait: true })
-    expect(sessions.cancel(answer.branch as string).status).toBe('answered')
+    expect((await sessions.cancel(answer.branch as string)).status).toBe('answered')
     await sessions.close()
   })
 
   it('a job cancelled before it ran frees its child', async () => {
     const runner = new Held()
-    const sessions = new Sessions(parent, runner, { maxWorkers: 1 })
+    const sessions = helper(runner, { maxWorkers: 1 })
     await sessions.ask('first', { name: 'a' })
     await sessions.ask('second', { name: 'b' })
-    sessions.cancel('b')
+    await sessions.cancel('b')
     runner.release()
-    await sessions.wait()
+    await idle(sessions)
     expect(runner.started).toEqual(['analyst.a'])
     // b's branch is free for its next task
     await sessions.ask('again', { resume: 'b' })
     await until(() => runner.started.length === 2)
     runner.release()
     await sessions.close()
-    expect(sessions.result('b').text).toBe('did again')
+    expect((await sessions.result('b')).text).toBe('did again')
   })
 
-  it('keep records a flag and touches the job', async () => {
+  it('pin records a flag and touches the job', async () => {
     let now = 1_000
-    const sessions = new Sessions(parent, new Scripted({}), { now: () => now })
+    const sessions = helper(new Scripted({}), { now: () => now })
     const answer = await sessions.ask('go', { wait: true })
     now = 5_000
-    const kept = sessions.keep(answer.branch as string)
-    expect(kept).toMatchObject({ kept: true, touched: 5_000 })
+    expect(await sessions.pin(answer.branch as string)).toMatchObject({
+      pinned: true,
+      touched: 5_000,
+    })
+    now = 6_000
+    expect(await sessions.pin(answer.branch as string, { pinned: false })).toMatchObject({
+      pinned: false,
+      touched: 6_000,
+    })
     await sessions.close()
   })
 
-  it('a cancel while the answer is landing commits nothing for the delegate', async () => {
-    const sessions = new Sessions(parent, halfDone)
-    const exists = store.exists.bind(store)
-    let cancelled: string | null = null
-    vi.spyOn(store, 'exists').mockImplementation(async (name) => {
-      const out = await exists(name)
-      // the landing has begun (the fork looked before the job was
-      // asked): its first look at the branch
-      const asked = sessions.list().some((j) => j.name === name)
-      if (name === 'analyst.half' && asked && cancelled === null) {
-        cancelled = sessions.cancel(name).status
-      }
-      return out
-    })
+  it('a cancel as the run returns commits nothing for the delegate', async () => {
+    let sessions: Sessions | null = null
+    const stopping: SessionRunner = {
+      async run(session, task, opts) {
+        const said = await halfDone.run(session, task, opts)
+        // asked to stop as it answers: its signal comes too late to matter
+        await sessions?.cancel(session)
+        return said
+      },
+    }
+    sessions = helper(stopping)
     const job = await sessions.ask('polish', { name: 'half' })
-    await until(() => cancelled !== null)
     await sessions.close()
-    expect(cancelled).toBe('cancelled')
-    expect(() => sessions.result(job.name)).toThrow(/was cancelled/)
+    expect((await sessions.list())[0]?.status).toBe('killed')
+    expect((await sessions.result(job.name)).provenance.killed).toBe(true)
     expect(await remainders(job.name)).toBe(0)
   })
 
-  it('a cancel while the remainder is being committed finds the job answering', async () => {
-    const sessions = new Sessions(parent, halfDone)
+  it('a cancel while the remainder is being committed discards the answer', async () => {
+    const sessions = helper(halfDone)
     const open = store.open.bind(store)
     let seen: string | null = null
     vi.spyOn(store, 'open').mockImplementation(async (name, opts) => {
@@ -612,55 +835,22 @@ describe('cancel, keep and close', () => {
       // the helper's own landing handle: cancel as its commit starts
       const commit = ws.index.commit.bind(ws.index)
       ws.index.commit = async (...args: Parameters<typeof commit>) => {
-        seen = sessions.cancel(name).status
-        expect(await runAction(sessions, { action: 'cancel', name: 'half' })).toBe(
-          'analyst.half is already answering: its work is being landed, so there is nothing to stop.',
-        )
+        seen = (await sessions.cancel(name)).status
         return commit(...args)
       }
       return ws
     })
     const job = await sessions.ask('polish', { name: 'half' })
     await sessions.close()
-    expect(seen).toBe('running')
-    expect(sessions.result(job.name).status).toBe('answered')
+    expect(seen).toBe('killed')
+    expect((await sessions.result(job.name)).provenance.killed).toBe(true)
+    // the branch keeps what was committed for it; nothing else changed
     expect(await remainders(job.name)).toBe(1)
-  })
-
-  it("close waits for an earlier run's onAnswer, past a resume of its branch", async () => {
-    let release = () => {}
-    const hook = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    let calls = 0
-    let heardFirst = false
-    const sessions = new Sessions(parent, new Scripted({}), {
-      async onAnswer() {
-        calls += 1
-        if (calls === 1) {
-          await hook
-          heardFirst = true
-        }
-      },
-    })
-    await sessions.ask('one', { name: 'a' })
-    await until(() => sessions.list()[0]?.status === 'answered')
-    // the first run's hook is still running; its branch is already free
-    await sessions.ask('two', { resume: 'a', wait: true })
-    let closed = false
-    const closing = sessions.close().then(() => {
-      closed = true
-    })
-    await settle()
-    expect(closed).toBe(false)
-    release()
-    await closing
-    expect(heardFirst).toBe(true)
   })
 
   it('close waits for the runs, and keeps the branches', async () => {
     const runner = new Held()
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     const job = await sessions.ask('go')
     expect(Sessions.of(parent)).toBe(sessions)
     let closed = false
@@ -681,7 +871,7 @@ describe('cancel, keep and close', () => {
     await Promise.all([closing, closingAgain])
     expect(again).toBe(true)
     expect(await store.exists(job.name)).toBe(true)
-    expect(sessions.result(job.name).status).toBe('answered')
+    expect((await sessions.result(job.name)).status).toBe('answered')
   })
 })
 
@@ -697,12 +887,12 @@ describe('forking from elsewhere', () => {
   it('a store tag forks that state', async () => {
     const { sage, commit } = await forkPoint()
     const runner = new Scripted({ '/workspace/summary.md': 'north is 4\n' })
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     const answer = await sessions.ask('read it', { forkFrom: 'rates-2026', wait: true })
     expect(answer.changed).toEqual({ seed: ['/workspace/summary.md'], elsewhere: [] })
     expect(await read(answer.branch as string, '/workspace/rates.md')).toBe('north 4\n')
     expect(runner.seen[0]?.forkedAt).toBe(commit)
-    const job = sessions.list()[0]
+    const [job] = await sessions.list()
     expect(job?.origin).toEqual(['rates-2026', commit])
     expect(answer.provenance.from).toBe('rates-2026')
     expect(answer.provenance.outside).toBe(true)
@@ -714,7 +904,7 @@ describe('forking from elsewhere', () => {
 
   it('a session ref, a short id, and a bare session name', async () => {
     const { sage, commit } = await forkPoint()
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     const full = await sessions.ask('a', { forkFrom: `sage@${commit}`, wait: true })
     const short = await sessions.ask('b', { forkFrom: `sage@${commit.slice(0, 7)}`, wait: true })
     const now = await sessions.ask('c', { forkFrom: 'sage', wait: true })
@@ -732,9 +922,9 @@ describe('forking from elsewhere', () => {
     await store.tags.add(sage, 'sage-tag')
     const twin = await store.open('rates-2026')
     await twin.files.write('/workspace/rates.md', 'twin\n')
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     const answer = await sessions.ask('a', { forkFrom: 'rates-2026', wait: true })
-    expect(sessions.base(answer.branch as string)).toBe(commit)
+    expect(await sessions.base(answer.branch as string)).toBe(commit)
     await sessions.close()
     await twin.close()
     await sage.close()
@@ -742,7 +932,7 @@ describe('forking from elsewhere', () => {
 
   it('a fork point nothing names is refused, listing what there is', async () => {
     const { sage } = await forkPoint()
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     await expect(sessions.ask('a', { forkFrom: 'nowhere' })).rejects.toThrow(
       /nothing named 'nowhere' on this store \(sessions: analyst, sage; store tags: rates-2026\)/,
     )
@@ -754,7 +944,7 @@ describe('forking from elsewhere', () => {
     const { sage } = await forkPoint()
     const turn = await sage.turn('r1', { harness: 'h' })
     await turn.end('completed', { body: { said: 'north is 4' } })
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     const full = await sessions.ask('a', { forkFrom: 'sage', wait: true })
     const fresh = await sessions.ask('b', { forkFrom: 'sage', inherit: 'fresh', wait: true })
     const mine = await sessions.ask('c', { wait: true })
@@ -777,9 +967,9 @@ describe('forking from elsewhere', () => {
   it('a fork point in the asker’s history is not outside', async () => {
     const commit = await store.tags.add(parent, 'seeded')
     await parent.files.write('/workspace/later.md', 'later\n')
-    const sessions = new Sessions(parent, new Scripted({ '/workspace/x.md': 'x\n' }))
+    const sessions = helper(new Scripted({ '/workspace/x.md': 'x\n' }))
     const answer = await sessions.ask('go', { forkFrom: 'seeded', inherit: 'fresh', wait: true })
-    expect(sessions.base(answer.branch as string)).toBe(commit)
+    expect(await sessions.base(answer.branch as string)).toBe(commit)
     expect(answer.provenance.outside).toBeUndefined()
     expect(renderAnswer(answer)).toContain(`ws-git merge ${answer.branch} (take all of it)`)
     await sessions.close()
@@ -788,7 +978,7 @@ describe('forking from elsewhere', () => {
   it('the source branch is untouched by an ask from it', async () => {
     const { sage } = await forkPoint()
     const before = sage.head
-    const sessions = new Sessions(parent, new Scripted({ '/workspace/rates.md': 'changed\n' }))
+    const sessions = helper(new Scripted({ '/workspace/rates.md': 'changed\n' }))
     await sessions.ask('a', { forkFrom: 'sage', wait: true })
     expect(await store.repo.branches.get('sage')).toBe(before)
     await sessions.close()
@@ -799,7 +989,7 @@ describe('forking from elsewhere', () => {
 describe('resume', () => {
   it('continues the child: one branch, the conversation kept, a new run', async () => {
     const runner = new Scripted({})
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     const first = await sessions.ask('one', { name: 'editor', wait: true })
     const second = await sessions.ask('two', { resume: 'editor', wait: true })
     expect(second.branch).toBe(first.branch)
@@ -807,13 +997,19 @@ describe('resume', () => {
       ['analyst.editor', 'one'],
       ['analyst.editor', 'two'],
     ])
-    expect(sessions.list()).toHaveLength(1)
-    expect(sessions.list()[0]?.task).toBe('two')
+    const jobs = await sessions.list()
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0]?.task).toBe('two')
+    // a row per run, both the child's
+    expect((await sessions.calls.calls()).map((c) => [c.child, c.task])).toEqual([
+      ['analyst.editor', 'one'],
+      ['analyst.editor', 'two'],
+    ])
     await sessions.close()
   })
 
   it('refuses what it would replace: a full inherit, another fork point, no such job', async () => {
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     await sessions.ask('one', { name: 'editor', wait: true })
     await expect(sessions.ask('x', { resume: 'editor', inherit: 'full' })).rejects.toThrow(
       /inherit must be 'fresh' when resuming/,
@@ -836,14 +1032,14 @@ describe('resume', () => {
         })
       },
     }
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     await sessions.ask('one', { name: 'editor' })
-    sessions.cancel('editor')
+    await until(() => runner.go !== undefined)
+    await sessions.cancel('editor')
     // the runner ignores its signal: the branch is held until it returns
     await expect(sessions.ask('two', { resume: 'editor' })).rejects.toThrow(/still stopping/)
-    await until(() => runner.go !== undefined)
     runner.go?.()
-    await until(() => sessions.outstanding().length === 0)
+    await idle(sessions)
     await settle()
     const next = await sessions.ask('two', { resume: 'editor', wait: true })
     expect(next.text).toBe('done')
@@ -851,163 +1047,131 @@ describe('resume', () => {
   })
 
   it('a resumed job keeps what belongs to the child', async () => {
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     const first = await sessions.ask('one', { name: 'editor', wait: true })
-    const base = sessions.base(first.branch as string)
-    sessions.keep('editor')
+    const base = await sessions.base(first.branch as string)
+    await sessions.pin('editor')
     await parent.files.write('/workspace/later.md', 'later\n')
     await sessions.ask('two', { resume: 'editor', wait: true })
-    expect(sessions.list()[0]?.kept).toBe(true)
-    expect(sessions.base(first.branch as string)).toBe(base)
+    expect((await sessions.list())[0]?.pinned).toBe(true)
+    expect(await sessions.base(first.branch as string)).toBe(base)
     await sessions.close()
   })
 })
 
 describe('asking a delegate still working', () => {
-  const ASKED_AGAIN = '[and then, asked again before that answer was read:]'
-
   it('goes into its run as a note from the parent, and the answer covers it', async () => {
     const runner = new Steered()
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     const tool = sessionsTool(sessions)
     await sessions.ask('one', { name: 'editor' })
     await until(() => runner.runs.length === 1)
     const sent = await tool.call({ action: 'resume', name: 'editor', task: 'two' })
-    expect(sent.text).toMatch(/^sent to analyst\.editor: two\na delegate still working reads it/)
-    const job = sessions.list()[0] as Job
+    expect(sent.text).toMatch(
+      /^sent to analyst\.editor \(call t1\): two\na delegate still working reads it/,
+    )
+    const job = (await sessions.list())[0] as Job
     expect(job.asks.map((a) => [a.task, a.state])).toEqual([['two', 'sent']])
     expect(job.task).toBe('one')
-    const [note] = await sessions.inbox('editor').pending()
+    const [note] = await childNotes('analyst.editor')
     expect(note?.text).toBe('two')
     expect(note?.kind).toBe('principal')
     expect(note?.label).toBe('session analyst, which delegated this task to you')
-    expect(runner.runs[0]?.inbox).toBe(sessions.inbox('editor'))
     expect((await tool.call({ action: 'list' })).text).toContain('one [+1 follow-up(s)]')
     runner.answer(true)
-    await sessions.wait()
-    const answer = sessions.result('editor')
+    await idle(sessions)
+    const answer = await sessions.result('editor')
     expect(answer.text).toBe('did one + two')
     expect(answer.provenance.asks).toEqual([{ task: 'two', state: 'read' }])
-    expect(sessions.list()[0]?.asks[0]?.state).toBe('read')
+    expect((await sessions.list())[0]?.asks[0]?.state).toBe('read')
     expect(runner.runs).toHaveLength(1)
     await sessions.close()
   })
 
   it('asks the run never read start the next run together, and wait sees it through', async () => {
     const runner = new Steered()
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     await sessions.ask('one', { name: 'editor' })
     await until(() => runner.runs.length === 1)
     await sessions.ask('two', { resume: 'editor' })
     const waiting = sessions.ask('three', { resume: 'editor', wait: true })
+    await until(async () => ((await sessions.list())[0]?.asks.length ?? 0) === 2)
     runner.answer(false)
     await until(() => runner.runs.length === 2)
     expect(runner.runs[1]?.task).toBe(
       '[2 requests from session analyst, which delegated this task to you; they arrived after your last answer]\n\n1. two\n\n2. three',
     )
-    expect(runner.runs[1]?.inbox).toBe(runner.runs[0]?.inbox)
-    expect(sessions.list()[0]?.status).toBe('running')
-    expect(await sessions.inbox('editor').pending()).toEqual([])
+    const [job] = await sessions.list()
+    expect(job?.status).toBe('running')
+    expect(job?.asks.map((a) => [a.task, a.state])).toEqual([
+      ['two', 'carried'],
+      ['three', 'carried'],
+    ])
+    expect(await childNotes('analyst.editor')).toEqual([])
+    // the first run's answer is in its own note
+    expect((await answerNotes(sessions)).map((n) => n.text.split('\n')[0])).toEqual(['did one'])
     runner.answer(false)
-    const answer = (await waiting) as Answer
-    expect(answer.text).toBe(`did one\n\n${ASKED_AGAIN}\n\ndid ${runner.runs[1]?.task}`)
+    const answer = await waiting
+    expect(answer.text).toBe(`did ${runner.runs[1]?.task}`)
     expect(answer.provenance.asks).toEqual([
       { task: 'two', state: 'carried' },
       { task: 'three', state: 'carried' },
     ])
-    expect((answer.provenance.earlier as unknown[]).length).toBe(1)
-    expect(sessions.list()[0]?.status).toBe('answered')
-    await sessions.close()
-  })
-
-  it('a resume of an answer not yet heard goes on with the job, folding that answer in', async () => {
-    const runner = new Scripted({}, 'done')
-    const sessions = new Sessions(parent, runner)
-    await sessions.ask('one', { name: 'editor' })
-    await until(() => sessions.list()[0]?.status === 'answered')
-    const answer = (await sessions.ask('two', { resume: 'editor', wait: true })) as Answer
-    expect(answer.text).toBe(`done\n\n${ASKED_AGAIN}\n\ndone`)
-    expect(runner.seen.map((s) => s.task)).toEqual(['one', 'two'])
-    const job = sessions.list()[0] as Job
-    expect(job.task).toBe('one')
-    expect(job.asks.map((a) => [a.task, a.state])).toEqual([['two', 'carried']])
+    expect((await sessions.list())[0]?.status).toBe('answered')
     await sessions.close()
   })
 
   it('a cancel leaves its asks unanswered and takes their notes back', async () => {
     const runner = new Steered()
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     const tool = sessionsTool(sessions)
     await sessions.ask('one', { name: 'editor' })
     await until(() => runner.runs.length === 1)
     await sessions.ask('two', { resume: 'editor' })
-    const id = sessions.list()[0]?.asks[0]?.id as string
-    const out = await tool.call({ action: 'cancel', name: 'editor' })
-    expect(out.text).toMatch(/^analyst\.editor cancelled: its answer will be discarded/)
-    expect(out.text).toContain('were left unanswered; ask again if they still matter:\n1. two')
-    const job = sessions.list()[0] as Job
-    expect(job.answerKept).toBe(false)
-    expect(job.asks[0]?.state).toBe('unanswered')
-    expect(await sessions.inbox('editor').state(id)).toBe('withdrawn')
-    expect((await tool.call({ action: 'list' })).text).toContain('(answer discarded)')
-    await sessions.close()
-  })
-
-  it('a cancel keeps an earlier answer not yet heard, and hands it over', async () => {
-    const runner = new Steered()
-    const heard: string[] = []
-    const sessions = new Sessions(parent, runner, {
-      onAnswer: (_name, answer) => {
-        heard.push(answer.text)
-      },
-    })
-    const tool = sessionsTool(sessions)
-    await sessions.ask('one', { name: 'editor' })
-    await until(() => runner.runs.length === 1)
-    await sessions.ask('two', { resume: 'editor' })
-    runner.answer(false)
-    await until(() => runner.runs.length === 2)
-    expect((await tool.call({ action: 'list' })).text).toContain('running')
-    sessions.cancel('editor')
-    const job = sessions.list()[0] as Job
-    expect(job.answerKept).toBe(true)
-    expect(job.asks[0]?.state).toBe('unanswered')
-    await settle()
-    const kept =
-      'did one\n\n[then cancelled, before it answered what it was asked next]\n\nThese follow-ups you sent it were left unanswered; ask again if they still matter:\n1. two'
-    expect(heard).toEqual([kept])
-    expect((await tool.call({ action: 'list' })).text).toContain(
-      '(earlier answer kept; sessions result analyst.editor)',
-    )
-    expect(sessions.result('editor').text).toBe(kept)
-    await sessions.close()
-  })
-
-  it('the cancel result hands a kept answer over', async () => {
-    const runner = new Steered()
-    const sessions = new Sessions(parent, runner)
-    const tool = sessionsTool(sessions)
-    await sessions.ask('one', { name: 'editor' })
-    await until(() => runner.runs.length === 1)
-    await sessions.ask('two', { resume: 'editor' })
-    runner.answer(false)
-    await until(() => runner.runs.length === 2)
+    const id = (await sessions.list())[0]?.asks[0]?.id as string
     const out = await tool.call({ action: 'cancel', name: 'editor' })
     expect(out.text).toMatch(
-      /^analyst\.editor cancelled\. It had answered before, and you had not read that yet:\n\ndid one\n\n\[then cancelled/,
+      /^analyst\.editor cancelled: its run is stopped, and its answer will be discarded/,
     )
-    expect(sessions.take()).toEqual([])
+    expect(out.text).toContain('were left unanswered; ask again if they still matter:\n1. two')
+    const job = (await sessions.list())[0] as Job
+    expect(job.asks[0]?.state).toBe('unanswered')
+    const inbox = store.inbox('analyst.editor')
+    expect(await inbox.state(id)).toBe('withdrawn')
+    inbox.close()
+    expect((await tool.call({ action: 'list' })).text).toContain('(answer discarded)')
+    await idle(sessions)
+    const [note] = await answerNotes(sessions)
+    expect(note?.text).toContain('These follow-ups you sent it were left unanswered')
+    await sessions.close()
+  })
+
+  it('a cancel leaves an earlier answer to its own note', async () => {
+    const runner = new Steered()
+    const sessions = helper(runner)
+    await sessions.ask('one', { name: 'editor' })
+    await until(() => runner.runs.length === 1)
+    await sessions.ask('two', { resume: 'editor' })
+    runner.answer(false)
+    await until(() => runner.runs.length === 2)
+    await sessions.cancel('editor')
+    await idle(sessions)
+    const notes = await answerNotes(sessions)
+    expect(notes.map((n) => n.call)).toEqual(['t1', 't2'])
+    expect(notes[0]?.text).toMatch(/^did one\n/)
+    expect(notes[1]?.text).toMatch(/^analyst\.editor was stopped before it answered/)
+    expect(notes[1]?.text).toContain('left unanswered; ask again if they still matter:\n1. two')
     await sessions.close()
   })
 
   it('refuses what would shape a new run, since the ask goes into the current one', async () => {
     const runner = new Steered()
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     await sessions.ask('one', { name: 'editor' })
     await expect(sessions.ask('two', { resume: 'editor', budget: 3 })).rejects.toThrow(
       /still working, so this ask goes into its current run, and budget would shape a new run/,
     )
-    expect(sessions.list()[0]?.asks).toEqual([])
+    expect((await sessions.list())[0]?.asks).toEqual([])
     // 'fresh' is every resume, and a runner is only for a run the ask starts
     const sent = (await sessions.ask('two', {
       resume: 'editor',
@@ -1015,18 +1179,14 @@ describe('asking a delegate still working', () => {
       runner: new Held(),
     })) as Job
     expect(sent.asks.map((a) => a.task)).toEqual(['two'])
-    runner.answer()
+    await until(() => runner.runs.length === 1)
+    runner.answer(true)
     await sessions.close()
   })
 
   it('a helper closing leaves the asks a carried run is answering as they are', async () => {
     const runner = new Steered()
-    const heard: Answer[] = []
-    const sessions = new Sessions(parent, runner, {
-      onAnswer: (_name, answer) => {
-        heard.push(answer)
-      },
-    })
+    const sessions = helper(runner)
     await sessions.ask('one', { name: 'editor' })
     await until(() => runner.runs.length === 1)
     await sessions.ask('two', { resume: 'editor' })
@@ -1035,19 +1195,14 @@ describe('asking a delegate still working', () => {
     const closing = sessions.close()
     runner.answer(false)
     await closing
-    expect(heard).toHaveLength(1)
-    expect(heard[0]?.text).not.toContain('left unanswered')
-    expect(heard[0]?.provenance.asks).toEqual([{ task: 'two', state: 'carried' }])
+    const answer = await sessions.result('editor')
+    expect(answer.text).not.toContain('left unanswered')
+    expect(answer.provenance.asks).toEqual([{ task: 'two', state: 'carried' }])
   })
 
   it('a helper closing starts no next run, and names the asks left unanswered', async () => {
     const runner = new Steered()
-    const heard: string[] = []
-    const sessions = new Sessions(parent, runner, {
-      onAnswer: (_name, answer) => {
-        heard.push(answer.text)
-      },
-    })
+    const sessions = helper(runner)
     await sessions.ask('one', { name: 'editor' })
     await until(() => runner.runs.length === 1)
     await sessions.ask('two', { resume: 'editor' })
@@ -1055,213 +1210,166 @@ describe('asking a delegate still working', () => {
     runner.answer(false)
     await closing
     expect(runner.runs).toHaveLength(1)
-    expect(heard).toEqual([
-      'did one\n\nThese follow-ups you sent it were left unanswered; ask again if they still matter:\n1. two',
+    const notes = await answerNotes(sessions)
+    expect(notes.map((n) => n.text.split('\n')[0])).toEqual([
+      'did one',
+      'the follow-ups sent after its last answer could not be started: SessionsError: the sessions helper closed first',
     ])
+    expect(notes[1]?.text).toContain(
+      'These follow-ups you sent it were left unanswered; ask again if they still matter:\n1. two',
+    )
+  })
+
+  it('a run starting retires asks meant for another run', async () => {
+    const runner = new Steered()
+    const sessions = helper(runner)
+    const inbox = store.inbox('analyst.editor')
+    await inbox.put('stale', {
+      id: 'ask:analyst-old.1:deadbeef',
+      kind: 'principal',
+      label: 'session analyst, which delegated this task to you',
+    })
+    await inbox.put('a note of its own')
+    await sessions.ask('one', { name: 'editor', paths: [] })
+    await until(() => runner.runs.length === 1)
+    expect((await inbox.pending()).map((n) => n.text)).toEqual(['a note of its own'])
+    inbox.close()
+    runner.answer(false)
+    await sessions.close()
   })
 })
 
-describe('collecting answers', () => {
-  it('take hands each answer over once, in landing order, sharing result’s mark', async () => {
-    let now = 0
-    const sessions = new Sessions(parent, new Scripted({}), { now: () => ++now })
-    const landed = () => sessions.list().every((j) => j.status !== 'running')
-    // An ask that waits collects its answer, as result does.
-    await sessions.ask('zero', { name: 'z', wait: true })
-    await sessions.ask('one', { name: 'a' })
-    await until(landed)
-    await sessions.ask('two', { name: 'b' })
-    await sessions.ask('three', { name: 'c' })
-    await until(landed)
-    sessions.result('b')
-    const taken = sessions.take()
-    expect(taken.map(([name]) => name)).toEqual(['analyst.a', 'analyst.c'])
-    expect(sessions.take()).toEqual([])
-    await sessions.ask('four', { resume: 'a' })
-    await until(landed)
-    expect(sessions.take().map(([n, a]) => [n, a.text])).toEqual([['analyst.a', 'done']])
-    await sessions.close()
-  })
+describe('stops', () => {
+  /** A helper on a table the parent workspace has attached, as a
+   *  harness sets one up, so a turn's stop reaches its delegates. */
+  function attached(runner: SessionRunner): Sessions {
+    const inbox = parent.inbox()
+    const calls = new CallTable({ inbox, store })
+    parent.attachCalls(calls)
+    return new Sessions(parent, runner, { inbox, calls })
+  }
 
-  it('take touches the job as result does', async () => {
-    let now = 1_000
-    const sessions = new Sessions(parent, new Scripted({}), { now: () => now })
-    await sessions.ask('one', { name: 'a' })
-    await sessions.wait()
-    now = 9_000
-    expect(sessions.take()).toHaveLength(1)
-    expect(sessions.list()[0]?.touched).toBe(9_000)
-    await sessions.close()
-  })
-
-  it('outstanding runs from asked to collected', async () => {
-    const runner = new Held()
-    const sessions = new Sessions(parent, runner)
-    await sessions.ask('one', { name: 'a' })
-    expect(sessions.outstanding()).toEqual(['analyst.a'])
-    runner.release()
-    expect(await sessions.wait()).toEqual(['analyst.a'])
-    expect(sessions.outstanding()).toEqual(['analyst.a'])
-    sessions.take()
-    expect(sessions.outstanding()).toEqual([])
-    await sessions.close()
-  })
-
-  it('wait ends on a timeout, a cancel, or nothing to wait for', async () => {
-    const runner = new Held()
-    const sessions = new Sessions(parent, runner)
-    expect(await sessions.wait()).toEqual([])
-    await sessions.ask('one', { name: 'a' })
-    expect(await sessions.wait(5)).toEqual([])
-    const waiting = sessions.wait()
-    sessions.cancel('a')
-    expect(await waiting).toEqual([])
-    await sessions.close()
-  })
-
-  it('onAnswer is called once the job has settled, not for a cancel', async () => {
-    const heard: [string, string, string][] = []
-    const sessions = new Sessions(parent, new Scripted({}))
-    sessions.onAnswer = (name, answer) => {
-      heard.push([name, answer.status, sessions.list().find((j) => j.name === name)?.status ?? ''])
-    }
-    await sessions.ask('one', { name: 'a', wait: true })
-    expect(heard).toEqual([['analyst.a', 'answered', 'answered']])
-    const held = new Held()
-    const job = await sessions.ask('two', { name: 'b', runner: held })
-    sessions.cancel(job.name)
-    await sessions.close()
-    expect(heard).toHaveLength(1)
-  })
-
-  it('a hook that throws leaves the job alone', async () => {
-    const sessions = new Sessions(parent, new Scripted({}), {
-      onAnswer() {
-        throw new Error('hook broke')
-      },
-    })
-    const warn = console.warn
-    console.warn = () => {}
-    try {
-      const answer = await sessions.ask('one', { wait: true })
-      expect(sessions.result(answer.branch as string)).toEqual(answer)
-    } finally {
-      console.warn = warn
-    }
-    await sessions.close()
-  })
-
-  it('answers() yields each answer once, until the helper closes', async () => {
-    const runner = new Held()
-    const sessions = new Sessions(parent, runner)
-    await sessions.ask('one', { name: 'a' })
-    await sessions.ask('two', { name: 'b' })
-    const seen: string[] = []
-    const reading = (async () => {
-      for await (const [name] of sessions.answers()) seen.push(name)
-    })()
-    runner.release()
-    runner.release()
-    await until(() => seen.length === 2)
-    await sessions.close()
-    await reading
-    expect(seen.sort()).toEqual(['analyst.a', 'analyst.b'])
-  })
-
-  it("a turn's source delivers an answer on the next tool result, answer and all", async () => {
-    const sessions = new Sessions(parent, new Scripted({ '/workspace/n.md': 'n\n' }, 'found it'))
-    await sessions.ask('go', { name: 'scout' })
-    await sessions.wait()
-    const inbox = new Inbox()
-    const turn = await parent.turn('r1', {
-      harness: 'h',
-      inbox,
-      sources: [(box) => answerNotes(sessions, box)],
-    })
-    const { text, notes } = await turn.deliver('wrote a.txt')
-    expect(text.startsWith('wrote a.txt\n\n---- inbox ----\n[delegate analyst.scout')).toBe(true)
-    expect(notes.map(deliveredNote)).toEqual([
-      {
-        id: notes[0]?.id,
-        text: notes[0]?.text,
-        kind: 'mechanism',
-        label: 'delegate analyst.scout',
-        job: 'analyst.scout',
-        answer: expect.objectContaining({ text: 'found it', branch: 'analyst.scout' }),
-      },
-    ])
-    expect((await turn.deliver('again')).notes).toEqual([])
-    await turn.end('completed')
-    await sessions.close()
-  })
-
-  it('answerNotes delivers each landed answer as a mechanism note', async () => {
-    const sessions = new Sessions(parent, new Scripted({ '/workspace/n.md': 'n\n' }, 'found it'))
+  it('a delegate’s row records the turn that asked', async () => {
+    const sessions = attached(new Scripted({}))
+    const turn = await parent.turn('r1')
     const answer = await sessions.ask('go', { name: 'scout', wait: true })
-    const inbox = new Inbox()
-    expect(await answerNotes(sessions, inbox)).toEqual([])
-    await sessions.ask('again', { resume: 'scout' })
-    await sessions.wait()
-    const notes = await answerNotes(sessions, inbox)
-    expect(notes).toHaveLength(1)
-    expect(notes[0]).toMatchObject({
-      kind: 'mechanism',
-      label: 'delegate analyst.scout',
-      job: 'analyst.scout',
-    })
-    expect(notes[0]?.text).toBe(renderAnswer(notes[0]?.answer as Answer))
-    expect(notes[0]?.text.startsWith('found it\n\n-- analyst.scout answered at')).toBe(true)
-    expect(await inbox.delivered()).toEqual(notes)
-    expect(await answerNotes(sessions, inbox)).toEqual([])
-    expect(answer.branch).toBe('analyst.scout')
-    await sessions.close()
-  })
-})
-
-describe('the retention sweep', () => {
-  it('takes finished, unkept jobs past idle, and leaves the rest', async () => {
-    let now = 0
-    const held = new Held()
-    const sessions = new Sessions(parent, new Scripted({}), { now: () => now })
-    await sessions.ask('one', { name: 'old', wait: true })
-    await sessions.ask('two', { name: 'kept', wait: true })
-    sessions.keep('kept')
-    await sessions.ask('three', { name: 'busy', runner: held })
-    now = 3_600_000
-    await sessions.ask('four', { name: 'fresh', wait: true })
-    now = 3_700_000
-    expect(await sessions.sweep(3600, { minAge: 0 })).toEqual(['analyst.old'])
-    expect(await store.exists('analyst.old')).toBe(false)
-    expect(await store.exists('analyst.kept')).toBe(true)
-    const old = sessions.list().find((j) => j.name === 'analyst.old')
-    expect(old).toMatchObject({ status: 'expired', finished: 0 })
-    expect(() => sessions.result('old')).toThrow(BranchExpiredError)
-    expect(() => sessions.keep('old')).toThrow(BranchExpiredError)
-    await expect(sessions.ask('x', { resume: 'old' })).rejects.toThrow(BranchExpiredError)
-    expect(sessions.base('analyst.old')).not.toBeNull()
-    expect(await sessions.sweep(3600, { minAge: 0 })).toEqual([])
-    expect(await runAction(sessions, { action: 'list' })).toContain(
-      'analyst.old  expired  one  (branch swept; sessions ask to run it again)',
-    )
-    expect(await runAction(sessions, { action: 'result', name: 'old' })).toMatch(
-      /^sessions result failed: job 'analyst\.old' expired/,
-    )
-    held.release()
+    await turn.end('completed')
+    const [row] = await sessions.calls.calls()
+    expect([row?.child, row?.scope, row?.run]).toEqual([answer.branch, turn.scope, 'r1'])
+    expect((await sessions.calls.child('analyst.scout')).run).toBe('r1')
     await sessions.close()
   })
 
-  it("reading an answer touches the job, and a delegate's own delegates aren't swept", async () => {
-    let now = 0
-    const sessions = new Sessions(parent, new Scripted({}), { now: () => now })
-    const answer = await sessions.ask('one', { name: 'read', wait: true })
-    const own = await store.open('analyst.notes')
-    await own.close()
-    now = 3_600_000
-    sessions.result('read')
-    expect(await sessions.sweep(3600, { minAge: 0 })).toEqual([])
-    now = 7_200_000
-    expect(await sessions.sweep(3600, { minAge: 0 })).toEqual([answer.branch])
-    expect(await store.exists('analyst.notes')).toBe(true)
+  it('a stop of the turn stops its delegates, and not earlier ones', async () => {
+    const runner = new Held()
+    const sessions = attached(runner)
+    const first = await parent.turn('r1')
+    await sessions.ask('earlier', { name: 'a' })
+    await first.end('completed')
+    const second = await parent.turn('r2')
+    await sessions.ask('mine', { name: 'b' })
+    await until(() => runner.started.length === 2)
+    await second.end('cancelled')
+    await until(async () => (await sessions.list()).some((j) => j.status === 'killed'))
+    expect((await sessions.list()).map((j) => [j.name, j.status])).toEqual([
+      ['analyst.a', 'running'],
+      ['analyst.b', 'killed'],
+    ])
+    runner.release()
+    await sessions.close()
+    expect((await sessions.result('a')).text).toBe('did earlier')
+    expect((await sessions.result('b')).provenance.killed).toBe(true)
+  })
+
+  it('a waited ask ends with the stop of its turn', async () => {
+    const runner = new Held()
+    const sessions = attached(runner)
+    const turn = await parent.turn('r1')
+    const waiting = sessions.ask('slow', { name: 'slow', wait: true })
+    await until(() => runner.started.length === 1)
+    await turn.end('cancelled')
+    const answer = await waiting
+    expect(answer.provenance.killed).toBe(true)
+    await sessions.close()
+  })
+
+  it('an ask in a stopped turn runs nothing, and leaves no branch', async () => {
+    const runner = new Held()
+    const sessions = attached(runner)
+    const turn = await parent.turn('r1')
+    await turn.end('cancelled')
+    await expect(sessions.ask('late', { name: 'late' })).rejects.toThrow(ScopeClosedError)
+    expect(
+      await runAction(sessions, { action: 'ask', task: 'late', name: 'late' }).catch(String),
+    ).toMatch(/^sessions ask was not run: turn attempt/)
+    expect(await store.exists('analyst.late')).toBe(false)
+    expect(await sessions.list()).toEqual([])
+    expect(runner.started).toEqual([])
+    await sessions.close()
+  })
+
+  it('a resume in a stopped turn leaves the delegate as it was', async () => {
+    const sessions = attached(new Scripted({}))
+    await sessions.ask('one', { name: 'editor', wait: true })
+    const turn = await parent.turn('r1')
+    await turn.end('cancelled')
+    await expect(sessions.ask('two', { resume: 'editor' })).rejects.toThrow(ScopeClosedError)
+    expect((await sessions.list())[0]?.task).toBe('one')
+    await sessions.close()
+  })
+
+  it('a quiet cancel unsays a running delegate, and tells nothing', async () => {
+    const runner = new Held()
+    const sessions = attached(runner)
+    const turn = await parent.turn('r1')
+    await sessions.ask('go', { name: 'scout' })
+    await until(() => runner.started.length === 1)
+    await turn.end('completed')
+    await sessions.calls.cancel({ runs: ['r1'], quiet: true })
+    await idle(sessions)
+    expect(await sessions.list()).toEqual([])
+    expect((await sessions.calls.child('analyst.scout')).unsaid).toBe(true)
+    expect(await sessions.inbox.pending()).toEqual([])
+    await sessions.close()
+  })
+
+  it('a quiet cancel takes back a finished delegate’s note', async () => {
+    const sessions = attached(new Scripted({}))
+    const turn = await parent.turn('r1')
+    await sessions.ask('go', { name: 'scout' })
+    await turn.end('completed')
+    await idle(sessions)
+    expect(await answerNotes(sessions)).toHaveLength(1)
+    await sessions.calls.cancel({ runs: ['r1'], quiet: true })
+    expect(await answerNotes(sessions)).toEqual([])
+    expect(await sessions.list()).toEqual([])
+    await sessions.close()
+  })
+
+  it('a resume says an unsaid delegate again, by the turn that asked', async () => {
+    const sessions = attached(new Scripted({}))
+    const one = await parent.turn('r1')
+    await sessions.ask('one', { name: 'scout', wait: true })
+    await one.end('completed')
+    await sessions.calls.cancel({ runs: ['r1'], quiet: true })
+    const two = await parent.turn('r2')
+    await sessions.ask('two', { resume: 'scout', wait: true })
+    await two.end('completed')
+    expect((await sessions.list()).map((j) => j.task)).toEqual(['two'])
+    expect(await sessions.calls.child('analyst.scout')).toMatchObject({ unsaid: false, run: 'r2' })
+    await sessions.close()
+  })
+
+  it('a kill through the table (ws-ps kill) stops the run and tells it in a note', async () => {
+    const runner = new Held()
+    const sessions = attached(runner)
+    const job = await sessions.ask('go', { name: 'scout' })
+    await until(() => runner.started.length === 1)
+    expect(await sessions.calls.kill(job.call as string)).toBe(true)
+    await idle(sessions)
+    expect((await sessions.list())[0]?.status).toBe('killed')
+    const [note] = await answerNotes(sessions)
+    expect(note?.text).toMatch(/^analyst\.scout was stopped before it answered/)
     await sessions.close()
   })
 })
@@ -1293,9 +1401,9 @@ describe('untilSettled', () => {
     expect(out).toMatchObject({ reply: 'drafted, and dated', wakes: 1 })
   })
 
-  it('waits for its own delegate, then wakes to read it', async () => {
+  it('waits for its own delegate, then wakes to read its note', async () => {
     const runner = new Held()
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     const out = await untilSettled(
       async (prompt) => {
         if (prompt !== null) {
@@ -1303,7 +1411,9 @@ describe('untilSettled', () => {
           setTimeout(() => runner.release(), 5)
           return 'waiting on the helper'
         }
-        return `read: ${sessions.take().map(([, a]) => a.text)}`
+        const notes = await sessions.inbox.drain()
+        await sessions.inbox.settle()
+        return `read: ${notes.map((n) => n.answer?.text)}`
       },
       sessions,
       null,
@@ -1315,7 +1425,7 @@ describe('untilSettled', () => {
 
   it('out of wakes, answers with what it has, naming who it did not hear from', async () => {
     const runner = new Held()
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     const out = await untilSettled(
       async () => {
         await sessions.ask('check north', { name: 'helper' })
@@ -1335,7 +1445,7 @@ describe('untilSettled', () => {
 
   it('a closed helper ends the wait', async () => {
     const runner = new Held()
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     const out = await untilSettled(
       async () => {
         await sessions.ask('check north', { name: 'helper' })
@@ -1350,21 +1460,30 @@ describe('untilSettled', () => {
     runner.release()
     await sessions.close()
   })
+
+  it("reads only the helper's own inbox", async () => {
+    const sessions = helper(new Scripted({}))
+    await expect(
+      untilSettled(async () => 'done', sessions, new Inbox(), { prompt: 'go' }),
+    ).rejects.toThrow(/untilSettled reads one inbox/)
+    await sessions.close()
+  })
 })
 
 describe('the sessions tool', () => {
   it('is offered only with a helper', async () => {
     expect(worldTools(parent).map((t) => t.name)).not.toContain('sessions')
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     const tool = worldTools(parent, { sessions }).find((t) => t.name === 'sessions')
     expect(tool?.description).toMatch(/^Delegate work to a fork of this session/)
+    expect(tool?.description).toContain('action="pin"')
     expect(tool?.parameters).toMatchObject({ required: ['action'] })
     await sessions.close()
   })
 
-  it('asks, lists, collects, keeps and cancels', async () => {
+  it('asks, lists, collects, pins and cancels', async () => {
     const runner = new Held()
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     const tool = sessionsTool(sessions)
     const asked = await tool.call({
       action: 'ask',
@@ -1372,7 +1491,7 @@ describe('the sessions tool', () => {
       name: 'scout',
     })
     expect(asked).toEqual({
-      text: 'delegated to analyst.scout: Find the rates\nthe answer arrives on a later turn; `sessions list` shows progress and `sessions result analyst.scout` collects it.',
+      text: 'delegated to analyst.scout (call t1): Find the rates\nthe answer arrives on a later turn; `sessions list` shows progress and `sessions result analyst.scout` collects it.',
       images: [],
       isError: false,
     })
@@ -1383,37 +1502,38 @@ describe('the sessions tool', () => {
       /^job 'analyst\.scout' is still running/,
     )
     runner.release()
-    await sessions.wait()
+    await idle(sessions)
+    const ref = (await sessions.result('scout')).ref
     const result = await tool.call({ action: 'result', name: 'scout' })
     expect(result.text).toBe(
-      `did # Find the rates\nall of them\n\n-- analyst.scout answered at ${sessions.result('scout').ref}\nit changed no files; its answer is the whole result.`,
+      `did # Find the rates\nall of them\n\n-- analyst.scout answered at ${ref}\nit changed no files; its answer is the whole result.`,
     )
-    expect((await tool.call({ action: 'keep', name: 'scout' })).text).toBe(
-      'analyst.scout kept: the retention sweep will leave its branch alone from now on.',
+    expect((await tool.call({ action: 'pin', name: 'scout' })).text).toBe(
+      'analyst.scout pinned: the retention sweep will leave its branch alone from now on.',
     )
     expect((await tool.call({ action: 'cancel', name: 'scout' })).text).toBe(
       'analyst.scout had already finished (answered); nothing to stop.',
     )
     expect((await tool.call({ action: 'list' })).text).toBe(
-      '1 job(s):\n  analyst.scout  answered  Find the rates  (0 path(s); sessions result analyst.scout) [kept]',
+      '1 job(s):\n  analyst.scout  answered  Find the rates  (0 path(s); sessions result analyst.scout) [pinned]',
     )
     await sessions.close()
   })
 
   it('resume is the ask that continues a delegate', async () => {
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     const tool = sessionsTool(sessions)
     await tool.call({ action: 'ask', task: 'one', name: 'editor', wait: true })
     const again = await tool.call({ action: 'resume', name: 'editor', task: 'two', wait: true })
     expect(again.text).toMatch(/^done\n\n-- analyst\.editor answered/)
-    expect(sessions.list()[0]?.task).toBe('two')
+    expect((await sessions.list())[0]?.task).toBe('two')
     await sessions.close()
   })
 
   it('runs an ask on the runner the call brings', async () => {
     const own = new Scripted({}, 'the helper’s')
     const brought = new Scripted({}, 'the call’s')
-    const sessions = new Sessions(parent, own)
+    const sessions = helper(own)
     const tool = worldTools(parent, { sessions, runner: brought }).find(
       (t) => t.name === 'sessions',
     )
@@ -1427,36 +1547,36 @@ describe('the sessions tool', () => {
 
   it('stops waiting when the call’s turn ends, and the delegate runs on', async () => {
     const runner = new Held()
-    const sessions = new Sessions(parent, runner)
+    const sessions = helper(runner)
     const tool = sessionsTool(sessions)
     const turn = new AbortController()
     const waiting = tool.call(
       { action: 'ask', task: 'slow', name: 'slow', wait: true },
       { signal: turn.signal },
     )
-    while (runner.started.length === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+    await until(() => runner.started.length === 1)
     turn.abort(new Error('the turn ended'))
     await expect(waiting).rejects.toThrow('the turn ended')
-    expect(sessions.list()[0]?.status).toBe('running')
+    expect((await sessions.list())[0]?.status).toBe('running')
     runner.release()
-    await sessions.wait()
-    // collected as an ask's without wait is
-    expect(sessions.take().map(([name, answer]) => [name, answer.text])).toEqual([
-      ['analyst.slow', 'did slow'],
-    ])
+    await idle(sessions)
+    // its answer comes back as an ask's without wait does: as a note
+    expect((await answerNotes(sessions)).map((n) => n.text.split('\n')[0])).toEqual(['did slow'])
     await sessions.close()
   })
 
   it('says what an ask cannot do, as an error result', async () => {
-    const sessions = new Sessions(parent, new Scripted({}))
+    const sessions = helper(new Scripted({}))
     const tool = sessionsTool(sessions)
     expect(await tool.call({ action: 'ask' })).toMatchObject({
       text: 'sessions ask needs a task: what should the delegate do?',
       isError: true,
     })
     expect(await tool.call({ action: 'result' })).toMatchObject({ isError: true })
-    expect(await tool.call({ action: 'merge' })).toMatchObject({
-      text: expect.stringMatching(/^unknown action 'merge' — sessions takes ask/),
+    expect(await tool.call({ action: 'keep', name: 'x' })).toMatchObject({
+      text: expect.stringMatching(
+        /^unknown action 'keep' — sessions takes ask, list, result, cancel or pin/,
+      ),
       isError: true,
     })
     expect(await tool.call({ action: 'ask', task: 'x', fork_from: 'nowhere' })).toMatchObject({
@@ -1497,16 +1617,33 @@ describe('asking from code', () => {
         },
       },
     })
-    const sessions = new Sessions(ws, new Scripted({ '/workspace/found.md': 'f\n' }, 'north is 4'))
+    const sessions = helper(new Scripted({ '/workspace/found.md': 'f\n' }, 'north is 4'), {}, ws)
     const out = await ws.runCode(`
       await fs.write('/workspace/before.md', 'b')
       return await team.ask('find north')
     `)
     expect(out.error).toBeNull()
     expect(out.value).toBe('north is 4')
-    const job = sessions.list()[0]
+    const [job] = await sessions.list()
     expect(await read(job?.name as string, '/workspace/before.md')).toBe('b')
     await sessions.close()
     await ws.close()
+  })
+})
+
+describe('an expired job', () => {
+  it('reads as expired, and refuses result and pin', async () => {
+    const sessions = helper(new Scripted({}))
+    const answer = await sessions.ask('go', { name: 'scout', wait: true })
+    await sessions.calls.records.change((rows) => {
+      const child = rows.children.get(answer.branch as string)
+      if (child !== undefined) rows.children.set(child.name, { ...child, expired: true })
+      return { result: undefined }
+    })
+    expect((await sessions.list())[0]?.status).toBe('expired')
+    await expect(sessions.result('scout')).rejects.toThrow(BranchExpiredError)
+    await expect(sessions.pin('scout')).rejects.toThrow(/expired/)
+    await expect(sessions.ask('again', { resume: 'scout' })).rejects.toThrow(BranchExpiredError)
+    await sessions.close()
   })
 })

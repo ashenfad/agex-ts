@@ -131,7 +131,9 @@ describe.each(STORES)('the %s store', (_name, open) => {
       /different kind/,
     )
     await expect(inbox.put('hello', { id: 'msg-1', label: 'x' })).rejects.toThrow(/different label/)
-    await expect(inbox.put('hello', { id: 'msg-1', job: 'j' })).rejects.toThrow(/different job/)
+    await expect(inbox.put('hello', { id: 'msg-1', call: 't1.x' })).rejects.toThrow(
+      /different call/,
+    )
   })
 
   it('keeps whichever note came first for an ifAbsent put', async () => {
@@ -291,10 +293,10 @@ describe.each(STORES)('the %s store', (_name, open) => {
 
   it('makes deliverNow part of the attempt', async () => {
     const inbox = (await open())()
-    await inbox.deliverNow('found', { kind: 'mechanism', job: 'scout' })
+    await inbox.deliverNow('found', { kind: 'mechanism', call: 't3.tab' })
     expect((await inbox.delivered()).map((n) => n.text)).toEqual(['found'])
     expect(await inbox.requeue()).toBe(1)
-    expect((await inbox.pending())[0]?.job).toBe('scout')
+    expect((await inbox.pending())[0]?.call).toBe('t3.tab')
   })
 
   it('keeps a note’s fields and its answer', async () => {
@@ -311,12 +313,12 @@ describe.each(STORES)('the %s store', (_name, open) => {
     const note = await make({ now: () => 77 }).put('found', {
       kind: 'mechanism',
       label: 'delegate scout',
-      job: 'scout',
+      call: 't3.tab',
       answer: answer as never,
     })
     const [read] = await make().pending()
     expect(read).toEqual(note)
-    expect(read).toMatchObject({ kind: 'mechanism', label: 'delegate scout', job: 'scout' })
+    expect(read).toMatchObject({ kind: 'mechanism', label: 'delegate scout', call: 't3.tab' })
     expect(read?.answer).toEqual(answer)
     expect(read?.created).toBe(77)
   })

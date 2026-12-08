@@ -56,13 +56,10 @@ export interface OpenOptions {
    *  past which the session folds earlier turns. */
   readonly budget?: number
   /** With `delegation`, for a scenario with delegates: the helper the
-   *  session's `sessions` tool asks through, and whose answers its
-   *  turns deliver. */
+   *  session's `sessions` tool asks through. The session takes its inbox
+   *  from it (`sessions.inbox`, the workspace's own), where the answers
+   *  land and, for a delegate, what its parent asks mid-run arrives. */
   readonly sessions?: Sessions
-  /** For a delegate: the inbox its helper keeps for it, which the
-   *  session reads from, so what the parent asks mid-run reaches it.
-   *  Left out, the session makes its own. */
-  readonly inbox?: Inbox
 }
 
 export interface Harness {

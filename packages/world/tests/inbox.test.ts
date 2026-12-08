@@ -135,12 +135,12 @@ describe('the queue', () => {
     const inbox = new Inbox()
     await inbox.put('first')
     await inbox.drain()
-    await inbox.deliverNow('found', { kind: 'mechanism', job: 'scout' })
+    await inbox.deliverNow('found', { kind: 'mechanism', call: 't3.tab' })
     await inbox.put('later')
     expect(await inbox.requeue()).toBe(2)
     const pending = await inbox.pending()
     expect(pending.map((n) => n.text)).toEqual(['first', 'found', 'later'])
-    expect(pending[1]?.job).toBe('scout')
+    expect(pending[1]?.call).toBe('t3.tab')
   })
 
   it('takes puts made while it drains, each exactly once', async () => {
@@ -222,7 +222,7 @@ describe('delivery on a turn', () => {
     const inbox = new Inbox()
     const sources = [
       async (box: Inbox) => [
-        await box.deliverNow('scout answered', { kind: 'mechanism', job: 'scout' }),
+        await box.deliverNow('scout answered', { kind: 'mechanism', call: 't3.tab' }),
       ],
       async (box: Inbox) => {
         await box.deliverNow('half made')

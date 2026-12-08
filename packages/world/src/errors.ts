@@ -77,3 +77,19 @@ export class UnknownCallError extends WorldError {
 export class ScopeClosedError extends WorldError {
   override readonly name: string = 'ScopeClosedError'
 }
+
+/** A delegation refused: no such job, or an ask the helper won't take. */
+export class SessionsError extends WorldError {
+  override readonly name: string = 'SessionsError'
+}
+
+/** The job has no answer yet: delivery is pull, so this gives the turn
+ *  back rather than waiting. */
+export class JobRunningError extends SessionsError {
+  override readonly name: string = 'JobRunningError'
+}
+
+/** The retention sweep took the job's branch. */
+export class BranchExpiredError extends SessionsError {
+  override readonly name: string = 'BranchExpiredError'
+}

@@ -46,6 +46,7 @@
  */
 
 import type { KVStore } from '@agex-ts/kvgit'
+import type { Answer } from './answers'
 import { WorldError } from './errors'
 import {
   type Decide,
@@ -56,7 +57,6 @@ import {
   dropPrefixes,
 } from './kvdoc'
 import { BEAT_EVERY, type Liveness, ORPHAN_AFTER, webLocks } from './liveness'
-import type { Answer } from './sessions'
 
 /** Who a note is from: whoever this session works for, the machinery
  *  around the agent speaking for itself, or something outside the
@@ -109,8 +109,6 @@ export interface Note {
   readonly label: string
   /** When it was queued, in milliseconds since the epoch. */
   readonly created: number
-  /** The delegation this note carries the answer of; null otherwise. */
-  readonly job: string | null
   /** The call this note tells of (a call table's `t3`); null otherwise. */
   readonly call: string | null
   /** The answer behind a delegate's note, for an embedder that records
@@ -129,7 +127,6 @@ export interface NoteOptions {
   readonly id?: string
   readonly kind?: NoteKind
   readonly label?: string
-  readonly job?: string | null
   readonly call?: string | null
   readonly answer?: Answer | null
   /** PNG bytes each, with a label (`''` when left out). */
@@ -343,7 +340,6 @@ function dumpNote(note: Note): Uint8Array {
     kind: note.kind,
     label: note.label,
     created: note.created,
-    job: note.job,
     ...(note.call !== null && { call: note.call }),
     ...(note.answer !== null && { answer: note.answer }),
     // the bytes are blobs of their own (`image/<id>/<n>`)
@@ -359,7 +355,6 @@ function loadNote(raw: Uint8Array): Note {
     kind: data.kind,
     label: data.label,
     created: Number(data.created),
-    job: data.job ?? null,
     call: data.call ?? null,
     answer: data.answer ?? null,
     images: (data.images ?? []).map((image: { label: string }) => ({
@@ -639,7 +634,7 @@ export class Inbox {
    * With `id`, a retry after a lost acknowledgment doesn't queue it
    * twice: putting an id already here returns that note, in whatever
    * state it is in, and a done note's id is remembered for `doneTtl`.
-   * The same id with different text, kind, label, job, call or images is a
+   * The same id with different text, kind, label, call or images is a
    * different note, and is refused, unless `ifAbsent`, which returns
    * whichever came first.
    */
@@ -671,7 +666,6 @@ export class Inbox {
       kind: opts.kind ?? 'principal',
       label: opts.label ?? '',
       created: this.#now(),
-      job: opts.job ?? null,
       call: opts.call ?? null,
       answer: opts.answer ?? null,
       images: (opts.images ?? []).map((image) => ({ png: image.png, label: image.label ?? '' })),
@@ -1104,7 +1098,7 @@ function toFront(rows: InboxRow[], ids: readonly string[]): void {
 
 /** Refuse a `put` that reuses an id for a different note. */
 function checkSame(existing: Note, note: Note): void {
-  for (const field of ['text', 'kind', 'label', 'job', 'call'] as const) {
+  for (const field of ['text', 'kind', 'label', 'call'] as const) {
     if (existing[field] !== note[field]) {
       throw new TypeError(
         `inbox note ${note.id} is already here with a different ${field}; a retried put must send the same note`,

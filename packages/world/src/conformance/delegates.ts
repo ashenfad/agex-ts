@@ -14,7 +14,7 @@
  * at the end every one still held is released.
  */
 
-import { type RunOptions, SEPARATOR, type SessionRunner, Sessions, untilSettled } from '../sessions'
+import { type Job, SEPARATOR, type SessionRunner, Sessions, untilSettled } from '../sessions'
 import type { Store } from '../store'
 import type { TurnEvent } from '../turns'
 import type { Workspace } from '../workspace'
@@ -41,6 +41,19 @@ function reply(events: readonly TurnEvent[]): string {
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/** Whether `job`'s run has ended and the note telling of it is in
+ *  `helper`'s inbox. A stopped job reads `killed` as soon as the stop is
+ *  asked for, while its run is still ending, so its status alone does
+ *  not say. */
+async function landed(helper: Sessions, job: Job): Promise<boolean> {
+  if (job.call === null) return job.status !== 'running'
+  const row = await helper.calls.get(job.call)
+  if (row.state === 'running') return false
+  if (row.quiet) return true
+  const notes = [...(await helper.inbox.pending()), ...(await helper.inbox.delivered())]
+  return notes.some((note) => note.call === row.id)
+}
 
 /** A gate a delegate waits at until it's opened, or `PATIENCE` passes. */
 class Gate {
@@ -80,9 +93,10 @@ export class CorpusDelegates implements Delegation, SessionRunner {
     this.#scenario = scenario
   }
 
-  /** A helper over `ws` whose delegates run here. */
+  /** A helper over `ws` whose delegates run here, putting their answers
+   *  in `ws`'s inbox. */
   helper(ws: Workspace): Sessions {
-    const helper = new Sessions(ws, this)
+    const helper = new Sessions(ws, this, { inbox: ws.inbox() })
     this.helpers.push(helper)
     return helper
   }
@@ -97,7 +111,7 @@ export class CorpusDelegates implements Delegation, SessionRunner {
     return gate
   }
 
-  async run(session: string, task: string, { inbox }: RunOptions): Promise<string> {
+  async run(session: string, task: string): Promise<string> {
     const name = short(session)
     await this.#gate(name).wait(PATIENCE)
     const script = this.#scenario.delegates[name] ?? { steps: [], wakes: 3 }
@@ -107,7 +121,9 @@ export class CorpusDelegates implements Delegation, SessionRunner {
     let opened: HarnessSession | null = null
     clock.onEvent((step) => this.fire(step, opened as HarnessSession, helper))
     clock.load(script.steps)
-    opened = await this.#harness.open(child, clock, { sessions: helper, inbox })
+    // the child's own inbox, by way of its helper: what the parent asks
+    // while this run works reaches it at its next tool result
+    opened = await this.#harness.open(child, clock, { sessions: helper })
     const live = opened
     let settled: Awaited<ReturnType<typeof untilSettled>>
     let uncommitted: boolean
@@ -144,16 +160,17 @@ export class CorpusDelegates implements Delegation, SessionRunner {
   }
 
   /** Release the delegate `name` and wait for its answer to land in
-   *  `helper`. */
+   *  `helper`: its run's row ended, and the note that tells of it put in
+   *  `helper`'s inbox (none for a quiet stop). */
   async answer(helper: Sessions, name: string): Promise<void> {
     this.#gate(name).open()
     const deadline = Date.now() + PATIENCE
     while (Date.now() < deadline) {
-      const jobs = helper.list().filter((j) => short(j.name) === name)
-      if (jobs.length > 0 && jobs.every((j) => j.status !== 'running')) return
-      // Another job's answer waiting ends a wait at once: give the runs
-      // a moment rather than spin.
-      if ((await helper.wait(50)).length > 0) await sleep(10)
+      const jobs = (await helper.list()).filter((j) => short(j.name) === name)
+      let all = jobs.length > 0
+      for (const job of jobs) all &&= await landed(helper, job)
+      if (all) return
+      await sleep(20)
     }
     throw new Error(`delegate ${JSON.stringify(name)} did not answer in ${PATIENCE}ms`)
   }
@@ -164,9 +181,15 @@ export class CorpusDelegates implements Delegation, SessionRunner {
     const answers: Record<string, [string, string]> = {}
     for (const helper of [...this.helpers]) {
       await helper.close()
-      for (const job of helper.list()) {
-        const answered = !['running', 'cancelled', 'expired'].includes(job.status)
-        answers[short(job.name)] = [job.status, answered ? helper.result(job.name).text : '']
+      for (const job of await helper.list()) {
+        const answered = job.status !== 'running' && job.status !== 'expired'
+        answers[short(job.name)] = [
+          job.status,
+          answered ? (await helper.result(job.name)).text : '',
+        ]
+      }
+      for (const [name, child] of await helper.calls.children()) {
+        if (child.unsaid) answers[short(name)] = ['unsaid', '']
       }
     }
     const views: Record<string, DelegateView> = { ...this.views }

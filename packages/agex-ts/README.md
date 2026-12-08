@@ -272,7 +272,7 @@ const all = await factor.map([{ n: 391 }, { n: 403 }]) // at most 4 at once (age
 ```ts
 const chat = agent.session(ws, { sessions: true })
 await chat.say('ask a delegate to write the tests while you fix the bug')
-chat.sessions?.list() // the jobs: running, answered, failed...
+await chat.sessions?.list() // the jobs: running, answered, killed...
 await chat.close() // done with the workspace: waits for the delegates
 ```
 
@@ -285,15 +285,16 @@ session of the asking agent.
   with a note unread, it is woken when they come in, up to ten woken
   turns unless the ask sets a `budget`. Its reply then is its answer,
   and a turn that doesn't complete answers `failed`.
-- **Answers come back like notes.** One that lands during a turn goes
+- **Answers come back as notes,** in the session's inbox (`ws.inbox()`,
+  shared by every tab on the store). One that lands during a turn goes
   to the model with the next tool result, in a message of its own after
   the round's results; one that lands between turns waits for the next,
   and `wake()` runs a turn that opens with it.
 - **A delegate can be asked again while it works.** A resume of a
   running delegate (`sessions ask` with `resume`, or
   `chat.sessions?.ask(task, { resume })`) reaches it at its next tool
-  result, from the inbox its helper keeps for it; one it never reads
-  starts its next run. Either way its answer covers the follow-up.
+  result, from its own session's inbox; one it never reads starts its
+  next run. Either way an answer covers the follow-up.
 - **The jobs are the workspace's, not the agent's.** A new `Agent` for
   the next turn finds the same helper (`Sessions.of(ws)`, from
   `@agex-ts/world`): its new
@@ -306,7 +307,8 @@ session of the asking agent.
   `profile: { commands: { 'ws-git': wsGit } }` (`wsGit` from
   `@agex-ts/world`). Without it, delegates' work can't come back.
 - A `Sessions` of your own (`{ sessions: helper }`) runs every ask on
-  its own runner.
+  its own runner; build it with the inbox the session reads
+  (`new Sessions(ws, runner, { inbox: ws.inbox() })`).
 
 ## Folding
 

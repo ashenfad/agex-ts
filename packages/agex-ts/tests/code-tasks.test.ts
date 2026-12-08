@@ -115,7 +115,7 @@ describe('a task agent code defines', () => {
     const { chat } = await lead(agent)
     await chat.say('LEAD go')
     expect(await printed(chat)).toContain('HI')
-    expect(chat.sessions?.list().map((j) => [j.name, j.status, j.task])).toEqual([
+    expect((await chat.sessions?.list())?.map((j) => [j.name, j.status, j.task])).toEqual([
       ['lead.shout-1', 'answered', 'shout(word="hi")'],
     ])
   })
@@ -261,8 +261,8 @@ console.log(JSON.stringify(await look({ word: 'w' })))`
     expect(await ws.files.readText('/workspace/notes.md')).toBe('mine')
     const [run] = await chat.runs()
     expect(run?.messages.every((m) => !messageText(m).includes('delegate'))).toBe(true)
-    expect(chat.sessions?.take()).toEqual([])
-    expect(chat.sessions?.outstanding()).toEqual([])
+    // its answer was collected by the call: no note of it waits
+    expect(await chat.inbox.pending()).toEqual([])
   })
 
   it('doesn’t count a helper’s time against the caller’s script', async () => {
@@ -336,8 +336,8 @@ try { await held(['nope'])({}) } catch (e) { console.log(e.name + ': ' + e.messa
     await asked
     chat.cancel('stopped')
     expect((await running).status).toBe('cancelled')
-    const [job] = chat.sessions?.list() ?? []
-    expect(job?.status).toBe('cancelled')
+    const [job] = (await chat.sessions?.list()) ?? []
+    expect(job?.status).toBe('killed')
     await chat.close() // waits for the helper to wind down
     const helper = await store.open('lead.shout-1')
     expect((await agent.session(helper).runs())[0]?.status).toBe('cancelled')
@@ -362,7 +362,7 @@ describe('a helper’s job', () => {
     const second = await lead(agent)
     await second.chat.say('LEAD two')
     expect(await printed(second.chat)).toContain('HI')
-    expect(second.chat.sessions?.list().map((j) => j.name)).toEqual(['lead.shout-2'])
+    expect((await second.chat.sessions?.list())?.map((j) => j.name)).toEqual(['lead.shout-2'])
   })
 
   it('a cancel while the helper is forked stops it', async () => {
@@ -380,7 +380,7 @@ describe('a helper’s job', () => {
       return job
     }) as typeof helper.ask
     expect((await chat.say('LEAD go')).status).toBe('cancelled')
-    expect(helper.list().map((j) => j.status)).toEqual(['cancelled'])
+    expect((await helper.list()).map((j) => j.status)).toEqual(['killed'])
     await chat.close()
     expect(briefs).toEqual([])
   })

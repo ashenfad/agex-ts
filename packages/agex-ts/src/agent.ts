@@ -34,7 +34,6 @@ import {
   type ToolOutput,
   type TurnEvent,
   type Workspace,
-  answerNotes,
   deliveredNote,
   noteImages,
   sessionsTool,
@@ -385,7 +384,8 @@ export class Session {
   #delegation(): Sessions | null {
     if (this.#runner === null) return this.#helper
     if (this.#helper === null || this.#helper.closed) {
-      this.#helper = Sessions.of(this.ws) ?? new Sessions(this.ws, this.#runner)
+      this.#helper =
+        Sessions.of(this.ws) ?? new Sessions(this.ws, this.#runner, { inbox: this.inbox })
       if (!this.#embedded.has('sessions')) {
         this.#tools.set('sessions', sessionsTool(this.#helper, { runner: this.#runner }))
       }
@@ -675,15 +675,11 @@ export class Session {
     // the call running now, whose result is cut off if the turn ends
     let cutting: ToolCall | null = null
     let inRequest = false
-    const helper = this.#delegation()
+    this.#delegation()
     const turn = await this.ws.turn(runId, {
       ...(opts.resume === true && { resume: true }),
       inbox: this.inbox,
       harness: HARNESS,
-      // a delegate's answer that lands mid-turn goes with the next tool
-      // result, as a note does; one that lands between turns waits for
-      // the next
-      ...(helper !== null && { sources: [(inbox: Inbox) => answerNotes(helper, inbox)] }),
     })
     const checkCancel = () => {
       if (signal.aborted) throw new Cancelled()

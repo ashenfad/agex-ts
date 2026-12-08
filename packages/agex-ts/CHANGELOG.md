@@ -1,5 +1,24 @@
 # agex-ts
 
+## 0.11.0
+
+### Minor Changes
+
+- de3d27c: **A session records its calls:** over a workspace with no call table, it attaches its own (shared with its `sessions` helper, detached on `close()`), and every `terminal` and `run_ts` call, and every call of one of your tools that has a `summary`, is a row in it.
+- 4b0fb67: **Detached calls in the loop:** `toolOptions: { detach, wakes, waitLimit }` reach the session's tools, which listen to its inbox; a note delivered with one call's result detaches the round's later calls until the next request goes out, and `close()` waits for detached calls to end.
+
+### Patch Changes
+
+- 688b105: **A stopped turn stops a call run on a fork:** with `toolOptions: { calls: 'fork' }`, a cancel closes the turn's scope in the call table, so a forked call still starting is refused, and kills the ones running, which reaches the scratch session each runs on and drops its change, rather than waiting the call out.
+- Updated dependencies [4a796b7]
+- Updated dependencies [de3d27c]
+- Updated dependencies [f0d9b02]
+- Updated dependencies [4b0fb67]
+- Updated dependencies [71a3f00]
+- Updated dependencies [706dba5]
+- Updated dependencies [b9aa324]
+  - @agex-ts/world@0.6.0
+
 ## 0.10.0
 
 ### Minor Changes

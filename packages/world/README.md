@@ -388,7 +388,9 @@ a visible mark, for a loop that can't add a message.
   thrown away: `inbox.requeue()` puts its notes back), then settled
   when the turn ends. A pending note taken back (`withdraw`, or
   `retire(ids)`, which ends notes in any state and returns where each
-  was) ends withdrawn, so its producer can tell unread from read.
+  was) ends withdrawn, so its producer can tell unread from read;
+  `withdrawAll(ids)` takes several back together, or none while one is
+  delivered.
   `inbox.state(id)` reads a note's state; a settled or withdrawn one is
   remembered for a day (`doneTtl`). A turn's `sources` add notes of
   their own at each delivery; `onDelivered` hears of every delivery,

@@ -1940,6 +1940,74 @@ describe('the retention sweep', () => {
     await sessions.close()
   })
 
+  it('leaves a job whose answer a turn began reading as the sweep went', async () => {
+    const sessions = helper(new Scripted({}))
+    const job = await sessions.ask('polish', { name: 'scout' })
+    await idle(sessions)
+    await age(sessions, job.name, LONG_AGO)
+    const inbox = sessions.inbox
+    const withdrawAll = inbox.withdrawAll.bind(inbox)
+    vi.spyOn(inbox, 'withdrawAll').mockImplementationOnce(async (ids) => {
+      await inbox.drain() // a turn starts reading after the sweep looked
+      return withdrawAll(ids)
+    })
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([])
+    expect(await store.sessions()).toContain(job.name)
+    expect((await sessions.list())[0]?.status).toBe('answered')
+    expect(await inbox.delivered()).toHaveLength(1)
+    await inbox.settle()
+    expect(await sessions.calls.sweep(IDLE)).toEqual([job.name])
+    await sessions.close()
+  })
+
+  it('counts a branch already gone as swept, and sweeps the rest', async () => {
+    const sessions = helper(new Scripted({}))
+    const first = (await sessions.ask('one', { name: 'alpha', wait: true })).branch as string
+    const second = (await sessions.ask('two', { name: 'beta', wait: true })).branch as string
+    for (const name of [first, second]) await age(sessions, name, LONG_AGO)
+    await store.delete(first)
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([first, second])
+    expect((await sessions.list()).map((job) => job.status)).toEqual(['expired', 'expired'])
+    expect(await sessions.calls.sweep(IDLE)).toEqual([])
+    await sessions.close()
+  })
+
+  it('keeps a child expired when the delete failed after its branch went', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    await age(sessions, name, LONG_AGO)
+    const remove = store.delete.bind(store)
+    vi.spyOn(store, 'delete').mockImplementationOnce(async (names, opts) => {
+      await remove(names, opts)
+      throw new Error('gc failed')
+    })
+
+    await expect(sessions.calls.sweep(IDLE)).rejects.toThrow('gc failed')
+    expect(await store.sessions()).not.toContain(name)
+    expect((await sessions.list())[0]?.status).toBe('expired')
+    expect(await sessions.calls.sweep(IDLE)).toEqual([])
+    await sessions.close()
+  })
+
+  it('waits until the agent is told of a run', async () => {
+    const sessions = helper(new Scripted({}))
+    const name = (await sessions.ask('write notes', { wait: true })).branch as string
+    await idle(sessions)
+    await sessions.calls.records.change((rows) => {
+      const run = latestRun(rows, name)
+      if (run !== null) rows.calls.set(run.id, { ...run, noted: false })
+      return { result: undefined }
+    })
+    vi.spyOn(sessions.calls, 'reconcile').mockResolvedValue(false)
+    await age(sessions, name, LONG_AGO)
+
+    expect(await sessions.calls.sweep(IDLE)).toEqual([])
+    expect(await store.sessions()).toContain(name)
+    await sessions.close()
+  })
+
   it('withdraws the answer it expires', async () => {
     const sessions = helper(new Scripted({}))
     const job = await sessions.ask('polish', { name: 'scout' })

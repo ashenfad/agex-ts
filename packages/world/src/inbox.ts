@@ -738,6 +738,26 @@ export class Inbox {
     })
   }
 
+  /** Take back these notes together, unless one is on its way to the
+   *  model: true when none is, and each pending one ends withdrawn; false
+   *  when one is delivered, and nothing changes. Notes already done, and
+   *  ids the inbox doesn't hold, don't count. */
+  async withdrawAll(ids: Iterable<string>): Promise<boolean> {
+    const wanted = new Set(ids)
+    if (wanted.size === 0) return true
+    return this.#change((rows) => {
+      const mine = rows.filter((r) => wanted.has(r.id))
+      if (mine.some((r) => r.state === 'delivered')) return { result: false }
+      const now = this.#now()
+      for (const row of mine) {
+        if (row.state === 'pending') {
+          Object.assign(row, { state: 'withdrawn', attempt: null, owner: null, at: now })
+        }
+      }
+      return { result: true }
+    })
+  }
+
   /**
    * End these notes whatever state they are in; each one's state before,
    * by id. A pending note ends withdrawn, since nobody read it; a

@@ -97,11 +97,17 @@ export const WAKE_HINT =
  *  `…/image/<id>/<n>`. */
 export const INBOX_PREFIX = 'world:inbox:'
 
-/** An image a note carries: PNG bytes, and a label naming it
- *  (`capture-1.png`). */
+/** The encodings a note's image may come in. */
+export type NoteImageFormat = 'png' | 'jpeg' | 'gif' | 'webp'
+
+const NOTE_IMAGE_FORMATS: ReadonlySet<string> = new Set(['png', 'jpeg', 'gif', 'webp'])
+
+/** An image a note carries: its bytes, PNG unless `format` says
+ *  otherwise, and a label naming it (`capture-1.png`). */
 export interface NoteImage {
   readonly png: Uint8Array
   readonly label: string
+  readonly format: NoteImageFormat
 }
 
 /** One queued message. Pure data. */
@@ -136,8 +142,13 @@ export interface NoteOptions {
   readonly label?: string
   readonly call?: string | null
   readonly answer?: Answer | null
-  /** PNG bytes each, with a label (`''` when left out). */
-  readonly images?: readonly { readonly png: Uint8Array; readonly label?: string }[]
+  /** The bytes each, with a label (`''` when left out) and their
+   *  encoding (`'png'` when left out). */
+  readonly images?: readonly {
+    readonly png: Uint8Array
+    readonly label?: string
+    readonly format?: NoteImageFormat
+  }[]
 }
 
 /** What `put` takes beyond a note's fields. */
@@ -350,7 +361,12 @@ function dumpNote(note: Note): Uint8Array {
     ...(note.call !== null && { call: note.call }),
     ...(note.answer !== null && { answer: note.answer }),
     // the bytes are blobs of their own (`image/<id>/<n>`)
-    ...(note.images.length > 0 && { images: note.images.map((image) => ({ label: image.label })) }),
+    ...(note.images.length > 0 && {
+      images: note.images.map((image) => ({
+        label: image.label,
+        ...(image.format !== 'png' && { format: image.format }),
+      })),
+    }),
   })
 }
 
@@ -364,9 +380,10 @@ function loadNote(raw: Uint8Array): Note {
     created: Number(data.created),
     call: data.call ?? null,
     answer: data.answer ?? null,
-    images: (data.images ?? []).map((image: { label: string }) => ({
+    images: (data.images ?? []).map((image: { label: string; format?: NoteImageFormat }) => ({
       png: new Uint8Array(),
       label: image.label,
+      format: image.format ?? 'png',
     })),
   }
 }
@@ -376,7 +393,7 @@ function loadNote(raw: Uint8Array): Note {
  * repository), which every tab and worker opening the same name shares:
  * `state`, one small JSON value holding every note's id, state, attempt
  * and owner in queue order; `note/<id>`, each note's body, written once;
- * and `image/<id>/<n>`, the PNG bytes of each image a note carries,
+ * and `image/<id>/<n>`, the bytes of each image a note carries,
  * written and removed with its body. Every change reads `state`,
  * decides, and writes it back with a compare-and-swap expecting the
  * bytes it read, bodies added and removed in the same batch.
@@ -406,6 +423,7 @@ export class KvInboxStore implements InboxStore {
           images: note.images.map((image, i) => ({
             png: pngs[i] as Uint8Array,
             label: image.label,
+            format: image.format,
           })),
         }),
       },
@@ -664,7 +682,10 @@ export class Inbox {
   #make(text: string, id: string, opts: NoteOptions): Note {
     for (const image of opts.images ?? []) {
       if (!(image.png instanceof Uint8Array)) {
-        throw new TypeError('a note’s images are { png: Uint8Array, label }')
+        throw new TypeError('a note’s images are { png: Uint8Array, label, format }')
+      }
+      if (image.format !== undefined && !NOTE_IMAGE_FORMATS.has(image.format)) {
+        throw new TypeError(`a note’s image format is png, jpeg, gif or webp, not ${image.format}`)
       }
     }
     return {
@@ -675,7 +696,11 @@ export class Inbox {
       created: this.#now(),
       call: opts.call ?? null,
       answer: opts.answer ?? null,
-      images: (opts.images ?? []).map((image) => ({ png: image.png, label: image.label ?? '' })),
+      images: (opts.images ?? []).map((image) => ({
+        png: image.png,
+        label: image.label ?? '',
+        format: image.format ?? 'png',
+      })),
     }
   }
 
@@ -1169,7 +1194,9 @@ function checkSame(existing: Note, note: Note): void {
     existing.images.length === note.images.length &&
     existing.images.every(
       (image, i) =>
-        image.label === note.images[i]?.label && bytesEqual(image.png, note.images[i]?.png),
+        image.label === note.images[i]?.label &&
+        image.format === note.images[i]?.format &&
+        bytesEqual(image.png, note.images[i]?.png),
     )
   if (!same) {
     throw new TypeError(

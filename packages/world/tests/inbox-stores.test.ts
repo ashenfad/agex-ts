@@ -417,6 +417,29 @@ describe.each(STORES)('the %s store', (_name, open) => {
     )
   })
 
+  it('keeps each image’s format, PNG unless given', async () => {
+    const make = await open()
+    const note = await make().put('see', {
+      id: 'img-2',
+      images: [{ png: png(1), label: 'shot', format: 'webp' }, { png: png(2) }],
+    })
+    const [read] = await make().pending()
+    expect(read?.images.map((image) => [image.label, image.format])).toEqual([
+      ['shot', 'webp'],
+      ['', 'png'],
+    ])
+    expect(await make().put('see', { id: 'img-2', images: note.images })).toEqual(read)
+    await expect(
+      make().put('see', {
+        id: 'img-2',
+        images: [{ ...note.images[0], format: 'jpeg' }, note.images[1]] as never,
+      }),
+    ).rejects.toThrow(/different images/)
+    await expect(
+      make().put('x', { images: [{ png: png(1), format: 'bmp' as never }] }),
+    ).rejects.toThrow(/png, jpeg, gif or webp/)
+  })
+
   it('takes a note image only as bytes', async () => {
     const inbox = (await open())()
     await expect(inbox.put('x', { images: [{ png: 'base64' as never }] })).rejects.toThrow(

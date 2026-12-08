@@ -543,7 +543,7 @@ export class Session {
     const images: Image[] = noteImages(notes).map((image) => ({
       kind: 'image',
       data: toBase64(image.png),
-      mediaType: 'image/png',
+      mediaType: `image/${image.format}`,
     }))
     return images.length === 0 ? [] : this.#kept(images)
   }

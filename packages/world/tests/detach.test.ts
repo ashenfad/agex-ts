@@ -233,7 +233,7 @@ describe('a detachable call', () => {
     await ws.close()
   })
 
-  it('carries the PNG images it returned, labelled, in its end note', async () => {
+  it('carries the images it returned, labelled and in their format, in its end note', async () => {
     const { ws, inbox } = await open()
     const probe = new Probe()
     const set = toolset(ws, inbox, probe)
@@ -251,9 +251,11 @@ describe('a detachable call', () => {
     })
     await set.settle()
     const [note] = await callNotes(inbox)
-    expect(note?.images.map((i) => [i.label, [...i.png]])).toEqual([
-      ['capture 1', [0x89, 0x50, 0x4e, 0x47]],
-      ['/workspace/shot.png', [0x89, 0x50, 0x4e, 0x47]],
+    const bytes = [0x89, 0x50, 0x4e, 0x47]
+    expect(note?.images.map((i) => [i.label, i.format, [...i.png]])).toEqual([
+      ['capture 1', 'png', bytes],
+      ['capture 2', 'jpeg', bytes],
+      ['/workspace/shot.png', 'png', bytes],
     ])
     await ws.close()
   })

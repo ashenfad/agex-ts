@@ -21,7 +21,7 @@
  * the call returns a stand-in that says it still runs, the loop delivers
  * the note with it, and the agent can answer at once. The call goes on,
  * and when it ends puts a `mechanism` note in the inbox saying how it
- * ended, with its result and the PNG images it returned. With nobody
+ * ended, with its result and the images it returned. With nobody
  * speaking, every call returns its own result.
  *
  * A note delivered with one call's result counts as waiting until the
@@ -934,13 +934,15 @@ function endText(
   return `${head} Its result:\n${body}`
 }
 
-/** The PNG images a detached call returned, for the note telling of its
+/** The images a detached call returned, for the note telling of its
  *  end, labelled as its text names them. */
 function imagesOf(out: ToolOutput | null): NoteImage[] {
   if (out === null) return []
-  return out.images
-    .filter((image) => image.format === 'png')
-    .map((image) => ({ png: fromBase64(image.data), label: image.label ?? image.source ?? '' }))
+  return out.images.map((image) => ({
+    png: fromBase64(image.data),
+    label: image.label ?? image.source ?? '',
+    format: image.format,
+  }))
 }
 
 function fromBase64(data: string): Uint8Array {

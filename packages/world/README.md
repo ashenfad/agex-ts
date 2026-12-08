@@ -356,7 +356,7 @@ milliseconds sets another), the call returns a stand-in, `[call t3
 (probe: …) is still running after 1.6 s. …]`, so the agent can answer
 at once. It runs on, and when it ends puts a `mechanism` note in the
 inbox saying how it ended, with its result (cut at `END_INLINE`
-characters, `ws-ps out` printing the rest) and the PNG images it
+characters, `ws-ps out` printing the rest) and the images it
 returned. The tool's description says a call can come back still
 running. With nobody speaking, every call returns its own result.
 `toolset.settle()` waits for the calls still running to end and be

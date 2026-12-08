@@ -28,6 +28,7 @@ export {
   ReadOnlyError,
   SessionExistsError,
   UnknownRefError,
+  UnknownCallError,
   UnknownSessionError,
   WorldError,
 } from './errors'
@@ -199,6 +200,7 @@ export {
 export {
   type AttemptOptions,
   DONE_TTL,
+  CALLS_LABEL,
   INBOX_PREFIX,
   Inbox,
   type InboxChange,
@@ -226,6 +228,30 @@ export {
   split as splitNotes,
 } from './inbox'
 export { BEAT_EVERY, type Liveness, ORPHAN_AFTER, webLocks } from './liveness'
+export {
+  CALLS_PREFIX,
+  type Call,
+  type CallChange,
+  type CallRows,
+  type CallState,
+  type CallStore,
+  CallTable,
+  type CallTableOptions,
+  type FinishOptions,
+  KEEP,
+  KvCallStore,
+  type Lease,
+  LiveCall,
+  MAX_OUTPUT,
+  MAX_SUMMARY,
+  MemoryCallStore,
+  POLL_EVERY,
+  type Verdict,
+  dropCalls,
+  noteId,
+  noteText,
+  summarize,
+} from './calltable'
 export {
   type ActionOptions,
   type Answer,

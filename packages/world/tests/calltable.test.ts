@@ -1,0 +1,502 @@
+/**
+ * The call table: rows for the calls a session's tools run, shared by
+ * every tab on a store, with leases that find a closed tab's calls lost.
+ */
+
+import type { KVStore } from '@agex-ts/kvgit'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  CALLS_PREFIX,
+  CallTable,
+  type CallTableOptions,
+  Inbox,
+  KvCallStore,
+  type Liveness,
+  MAX_SUMMARY,
+  Store,
+  UnknownCallError,
+  defaultFrame,
+  noteId,
+  summarize,
+} from '../src/index'
+import { newKV } from './backends'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+const nap = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function keysUnder(kv: KVStore, prefix: string): Promise<string[]> {
+  const out: string[] = []
+  for await (const key of kv.keys(prefix)) out.push(key)
+  return out.sort()
+}
+
+/** Owners held until released, as Web Locks would hold them. */
+class FakeLiveness implements Liveness {
+  readonly held = new Set<string>()
+
+  async hold(owner: string): Promise<void> {
+    this.held.add(owner)
+  }
+
+  release(owner: string): void {
+    this.held.delete(owner)
+  }
+
+  async alive(owners: Iterable<string>): Promise<ReadonlySet<string>> {
+    return new Set([...owners].filter((owner) => this.held.has(owner)))
+  }
+}
+
+/** Owners held only once {@link open} is called, as a lock another
+ *  holder keeps would be. */
+class SlowLiveness extends FakeLiveness {
+  #open: () => void = () => {}
+  readonly #gate = new Promise<void>((resolve) => {
+    this.#open = resolve
+  })
+  #asked: () => void = () => {}
+  /** Resolves once a hold is asked for. */
+  readonly asking = new Promise<void>((resolve) => {
+    this.#asked = resolve
+  })
+
+  open(): void {
+    this.#open()
+  }
+
+  override async hold(owner: string): Promise<void> {
+    this.#asked()
+    await this.#gate
+    await super.hold(owner)
+  }
+}
+
+/** Tables on one session's shared calls, with a shared clock and inbox. */
+async function shared(opts: Omit<CallTableOptions, 'records' | 'inbox'> = {}) {
+  const kv = await newKV()
+  const clock = { now: 1_000_000 }
+  const inbox = Inbox.shared(kv, 's', { liveness: null, now: () => clock.now })
+  const make = (more: Omit<CallTableOptions, 'records' | 'inbox'> = {}) =>
+    new CallTable({
+      records: new KvCallStore(kv, 's'),
+      inbox,
+      now: () => clock.now,
+      beatEvery: 1000,
+      orphanAfter: 10_000,
+      pollEvery: 5,
+      liveness: null,
+      ...opts,
+      ...more,
+    })
+  return { kv, clock, inbox, make }
+}
+
+describe('recording calls', () => {
+  it('records a call from its start to its end, with its output', async () => {
+    const table = new CallTable()
+    const live = await table.start('terminal', 'ls -la\necho more')
+    const running = await table.get(live.id)
+    expect(running).toMatchObject({
+      id: 't1',
+      tool: 'terminal',
+      summary: 'ls -la …',
+      state: 'running',
+      finished: null,
+      owner: table.owner,
+    })
+    expect(await table.output(live.id)).toBeNull()
+    await live.finish('done', { output: 'a.txt\nb.txt' })
+    expect(await table.get(live.id)).toMatchObject({ state: 'done', error: false })
+    expect((await table.get(live.id)).finished).not.toBeNull()
+    expect(await table.output(live.id)).toBe('a.txt\nb.txt')
+    expect(live.done).toBe(true)
+  })
+
+  it('numbers calls in the order they start, and lists them oldest first', async () => {
+    const table = new CallTable()
+    const a = await table.start('terminal', 'one')
+    const b = await table.start('run_ts', 'two')
+    await b.finish('failed', { output: 'boom', error: true })
+    await a.finish('done')
+    expect((await table.calls()).map((c) => [c.id, c.state, c.error])).toEqual([
+      ['t1', 'done', false],
+      ['t2', 'failed', true],
+    ])
+  })
+
+  it('keeps the first line of a command, cut short', () => {
+    expect(summarize('  \n  npm test  \n')).toBe('npm test')
+    expect(summarize('a\nb')).toBe('a …')
+    const long = summarize('x'.repeat(200))
+    expect(long.length).toBeLessThanOrEqual(MAX_SUMMARY + 2)
+    expect(long.endsWith(' …')).toBe(true)
+    expect(summarize('')).toBe('')
+  })
+
+  it('keeps only the newest finished calls, and their outputs', async () => {
+    const kv = await newKV()
+    const table = new CallTable({ records: new KvCallStore(kv, 's'), keep: 2, liveness: null })
+    for (let i = 0; i < 4; i++) {
+      const live = await table.start('terminal', `n${i}`)
+      await live.finish('done', { output: `out ${i}` })
+    }
+    const running = await table.start('terminal', 'still going')
+    expect((await table.calls()).map((c) => c.id)).toEqual(['t3', 't4', 't5'])
+    expect(await keysUnder(kv, `${CALLS_PREFIX}s/out/`)).toEqual([
+      `${CALLS_PREFIX}s/out/t3`,
+      `${CALLS_PREFIX}s/out/t4`,
+    ])
+    await expect(table.get('t1')).rejects.toThrow(UnknownCallError)
+    await running.finish('done')
+    table.close()
+  })
+
+  it('keeps no output for a table that keeps no calls', async () => {
+    const kv = await newKV()
+    const table = new CallTable({ records: new KvCallStore(kv, 's'), keep: 0, liveness: null })
+    const live = await table.start('terminal', 'ls')
+    await live.finish('done', { output: 'x' })
+    expect(await table.calls()).toEqual([])
+    expect(await keysUnder(kv, `${CALLS_PREFIX}s/`)).toEqual([`${CALLS_PREFIX}s/state`])
+  })
+
+  it('refuses settings that cannot work', () => {
+    expect(() => new CallTable({ beatEvery: 10, orphanAfter: 10 })).toThrow(RangeError)
+    expect(() => new CallTable({ pollEvery: 0 })).toThrow(RangeError)
+    expect(() => new CallTable({ keep: -1 })).toThrow(RangeError)
+  })
+
+  it('says it keeps no call it never had', async () => {
+    const table = new CallTable()
+    await expect(table.get('t9')).rejects.toThrow(UnknownCallError)
+    await expect(table.output('t9')).rejects.toThrow(UnknownCallError)
+    await expect(table.kill('t9')).rejects.toThrow(UnknownCallError)
+  })
+})
+
+describe('stopping calls', () => {
+  it('aborts the signal and interrupts a call it kills', async () => {
+    const table = new CallTable()
+    const live = await table.start('terminal', 'sleep 100')
+    const interrupt = vi.fn()
+    live.bind(interrupt)
+    expect(await table.kill(live.id)).toBe(true)
+    expect(live.signal.aborted).toBe(true)
+    expect(live.killed).toBe(true)
+    expect(interrupt).toHaveBeenCalled()
+    await live.finish('killed')
+    expect((await table.get(live.id)).state).toBe('killed')
+    expect(await table.kill(live.id)).toBe(false)
+  })
+
+  it('interrupts a call killed before it was bound as soon as it is', async () => {
+    const table = new CallTable()
+    const live = await table.start('run_ts', 'while (true) {}')
+    live.kill()
+    const interrupt = vi.fn()
+    live.bind(interrupt)
+    expect(interrupt).toHaveBeenCalledOnce()
+    await live.finish('killed')
+  })
+
+  it('keeps interrupting a killed call until it ends', async () => {
+    const table = new CallTable({ pollEvery: 5 })
+    const live = await table.start('run_ts', 'stubborn')
+    const interrupt = vi.fn()
+    live.bind(interrupt)
+    live.kill()
+    await nap(40)
+    expect(interrupt.mock.calls.length).toBeGreaterThan(2)
+    await live.finish('killed')
+    const after = interrupt.mock.calls.length
+    await nap(30)
+    expect(interrupt.mock.calls.length).toBe(after)
+  })
+
+  it('is too late for a call that let go of a shared runtime', async () => {
+    const table = new CallTable()
+    const live = await table.start('terminal', 'ls')
+    live.release()
+    expect(live.kill()).toBe(false)
+    await live.finish('done')
+  })
+
+  it('drops a killed forked call’s change, and is too late once it lands', async () => {
+    const table = new CallTable()
+    const killed = await table.start('terminal', 'make', { fork: 's.call-1' })
+    killed.kill()
+    expect(await killed.decide()).toBe('drop')
+    await killed.finish('killed')
+    const landing = await table.start('terminal', 'make', { fork: 's.call-2' })
+    expect(await landing.decide()).toBe('land')
+    expect(landing.kill()).toBe(false)
+    await landing.finish('done', { commit: 'abc' })
+    expect((await table.get(landing.id)).commit).toBe('abc')
+  })
+
+  it('hands the kill of an adopted call to its runner, once', async () => {
+    const table = new CallTable()
+    const lease = await table.lease()
+    const id = await table.records.change((rows) => {
+      const id = `t${rows.next}`
+      rows.next += 1
+      rows.calls.set(id, {
+        id,
+        tool: 'sessions',
+        summary: 'a delegate',
+        state: 'running',
+        started: lease.beat,
+        finished: null,
+        error: false,
+        commit: null,
+        fork: null,
+        ...lease,
+        killRequested: false,
+        landing: false,
+        detached: false,
+        noted: false,
+      })
+      return { result: id }
+    })
+    const onKill = vi.fn()
+    const live = table.adopt(id, onKill)
+    expect(await table.kill(id)).toBe(true)
+    live.kill()
+    expect(onKill).toHaveBeenCalledOnce()
+    const waiting = table.wait(id)
+    live.forget()
+    expect((await waiting).id).toBe(id)
+  })
+})
+
+describe('waiting', () => {
+  it('waits for a call to end, or for its timeout', async () => {
+    const table = new CallTable()
+    const live = await table.start('terminal', 'sleep 1')
+    expect((await table.wait(live.id, 10)).state).toBe('running')
+    const waiting = table.wait(live.id)
+    await live.finish('done', { output: 'ok' })
+    expect((await waiting).state).toBe('done')
+    expect(await live.wait(0)).toBe(true)
+  })
+})
+
+describe('a shared table', () => {
+  it('is the same calls for every table on the store', async () => {
+    const store = await Store.open(await newKV())
+    const [a, b] = [store.calls('s', { liveness: null }), store.calls('s', { liveness: null })]
+    const live = await a.start('terminal', 'npm test')
+    expect((await b.calls()).map((c) => c.id)).toEqual([live.id])
+    await live.finish('done', { output: 'passed' })
+    expect(await b.output(live.id)).toBe('passed')
+    expect(a.owner).not.toBe(b.owner)
+    a.close()
+    b.close()
+  })
+
+  it('lets another table wait for a call and stop it', async () => {
+    const { make } = await shared()
+    const [a, b] = [make(), make()]
+    const live = await a.start('terminal', 'sleep 100')
+    live.signal.addEventListener('abort', () => {
+      void live.finish('killed')
+    })
+    expect(await b.kill(live.id)).toBe(true)
+    expect((await b.wait(live.id, 2000)).state).toBe('killed')
+    a.close()
+    b.close()
+  })
+
+  it('finds a call lost once its lease lapses, and tells the agent once', async () => {
+    const { clock, inbox, make } = await shared()
+    const [a, b] = [make(), make()]
+    const live = await a.start('terminal', 'npm run build')
+    a.close()
+    clock.now += 9_999
+    expect(await b.reconcile()).toBe(false)
+    clock.now += 1
+    expect(await b.reconcile()).toBe(true)
+    expect(await b.get(live.id)).toMatchObject({ state: 'lost', error: true, noted: true })
+    const [note] = await inbox.pending()
+    expect(note).toMatchObject({
+      id: noteId(live.id, a.owner),
+      kind: 'mechanism',
+      label: 'ws-ps',
+      call: live.id,
+    })
+    expect(note?.text).toMatch(/^Call t1 \(terminal: npm run build\) was lost: /)
+    expect(defaultFrame(note as NonNullable<typeof note>)).toMatch(
+      /^\[ws-ps — the workspace reporting on your own tool calls/,
+    )
+    expect(await b.reconcile()).toBe(false)
+    expect(await inbox.pending()).toHaveLength(1)
+  })
+
+  it('finds a closed tab’s calls lost at once, where liveness can tell', async () => {
+    const liveness = new FakeLiveness()
+    const { make } = await shared({ liveness })
+    const [a, b] = [make(), make()]
+    const live = await a.start('terminal', 'sleep 100')
+    expect((await a.get(live.id)).locked).toBe(true)
+    expect(await b.reconcile()).toBe(false)
+    a.close()
+    expect(await b.reconcile()).toBe(true)
+    expect((await b.get(live.id)).state).toBe('lost')
+  })
+
+  it('does not tell again of a call told of before it was lost', async () => {
+    const { clock, inbox, make } = await shared()
+    const [a, b] = [make(), make()]
+    const live = await a.start('terminal', 'deploy')
+    await inbox.put('deploy finished', {
+      id: noteId(live.id, a.owner),
+      kind: 'mechanism',
+      label: 'ws-ps',
+      ifAbsent: true,
+    })
+    a.close()
+    clock.now += 10_000
+    expect(await b.reconcile()).toBe(true)
+    expect((await inbox.pending()).map((n) => n.text)).toEqual(['deploy finished'])
+  })
+
+  it('ends a wait on a lost call with it lost, and a kill finds it lost', async () => {
+    const { clock, make } = await shared()
+    const [a, b] = [make(), make()]
+    const one = await a.start('terminal', 'one')
+    const two = await a.start('terminal', 'two')
+    a.close()
+    clock.now += 10_000
+    expect((await b.wait(one.id)).state).toBe('lost')
+    expect(await b.kill(two.id)).toBe(false)
+    expect((await b.get(two.id)).state).toBe('lost')
+  })
+
+  it('records nothing over a call another table found lost', async () => {
+    const { clock, make } = await shared()
+    const [a, b] = [make(), make()]
+    const live = await a.start('terminal', 'slow')
+    clock.now += 10_000
+    await b.reconcile()
+    await live.finish('done', { output: 'late' })
+    expect((await b.get(live.id)).state).toBe('lost')
+    expect(await b.output(live.id)).toBeNull()
+    a.close()
+  })
+
+  it('holds a forked call found lost, and says a claimed landing may have landed', async () => {
+    const { clock, make } = await shared()
+    const [a, b] = [make(), make()]
+    const lost = await a.start('terminal', 'make', { fork: 's.call-1' })
+    const landing = await a.start('terminal', 'make', { fork: 's.call-2' })
+    expect(await landing.decide()).toBe('land')
+    expect(await b.kill(landing.id)).toBe(false)
+    clock.now += 10_000
+    await b.reconcile()
+    expect(await lost.decide()).toBe('hold')
+    expect(await b.get(landing.id)).toMatchObject({ state: 'lost', landing: true })
+    const notes = await b.inbox?.pending()
+    expect(notes?.find((n) => n.call === landing.id)?.text).toContain(
+      'the change may already be in the workspace',
+    )
+    // the owner's word on how a claimed landing ended replaces the loss
+    await landing.finish('done', { commit: 'abc' })
+    expect(await b.get(landing.id)).toMatchObject({ state: 'done', commit: 'abc' })
+    a.close()
+  })
+
+  it('renews leases on the beat, and reconciles there too', async () => {
+    const kv = await newKV()
+    const make = () =>
+      new CallTable({
+        records: new KvCallStore(kv, 's'),
+        beatEvery: 20,
+        orphanAfter: 150,
+        pollEvery: 5,
+        liveness: null,
+      })
+    const [a, b] = [make(), make()]
+    const kept = await a.start('terminal', 'kept alive')
+    const before = (await a.get(kept.id)).beat
+    const dropped = await b.start('terminal', 'left behind')
+    b.close()
+    await nap(300)
+    expect((await a.get(kept.id)).beat).toBeGreaterThan(before)
+    expect((await a.get(kept.id)).state).toBe('running')
+    expect((await a.get(dropped.id)).state).toBe('lost')
+    await kept.finish('done')
+    a.close()
+  })
+
+  it('changes nothing when a memory table reconciles', async () => {
+    let now = 0
+    const table = new CallTable({ now: () => now })
+    const live = await table.start('terminal', 'x')
+    now += 60 * 60_000
+    expect(await table.reconcile()).toBe(false)
+    expect((await table.get(live.id)).state).toBe('running')
+    await live.finish('done')
+  })
+
+  it('keeps a call the agent is owed a note about until it is told', async () => {
+    const kv = await newKV()
+    let now = 0
+    const inbox = Inbox.shared(kv, 's', { liveness: null })
+    const store = new KvCallStore(kv, 's')
+    const opts = { records: store, now: () => now, liveness: null, beatEvery: 10, orphanAfter: 100 }
+    const a = new CallTable({ ...opts })
+    const b = new CallTable({ ...opts, inbox, keep: 0 })
+    const live = await a.start('terminal', 'lost one')
+    a.close()
+    now += 100
+    // marked lost with a trim in the same change: owed a note, it stays
+    await b.records.change((rows) => {
+      for (const [id, call] of rows.calls) {
+        if (b.lapsed(call, now)) rows.calls.set(id, { ...call, state: 'lost', finished: now })
+      }
+      return { result: undefined, removed: b.trim(rows) }
+    })
+    expect((await b.get(live.id)).state).toBe('lost')
+    expect(await b.tell()).toBe(1)
+    const done = await b.start('terminal', 'next')
+    await done.finish('done')
+    await expect(b.get(live.id)).rejects.toThrow(UnknownCallError)
+  })
+
+  it('goes with the session when it is deleted', async () => {
+    const kv = await newKV()
+    const store = await Store.open(kv)
+    const ws = await store.open('s')
+    await ws.close()
+    const table = store.calls('s', { liveness: null })
+    await (await table.start('terminal', 'x')).finish('done', { output: 'y' })
+    expect(await keysUnder(kv, `${CALLS_PREFIX}s/`)).not.toEqual([])
+    await store.delete('s')
+    expect(await keysUnder(kv, `${CALLS_PREFIX}s/`)).toEqual([])
+  })
+
+  it('writes a lease liveness vouches for only on a shared table', async () => {
+    const liveness = new FakeLiveness()
+    expect((await new CallTable({ liveness }).lease()).locked).toBe(false)
+    const { make } = await shared({ liveness })
+    const table = make()
+    expect(await table.lease()).toMatchObject({ owner: table.owner, locked: true })
+    table.close()
+    expect(liveness.held.size).toBe(0)
+  })
+
+  it('lets go of a lock that comes only after it closed', async () => {
+    const liveness = new SlowLiveness()
+    const { make } = await shared({ liveness })
+    const table = make()
+    const leasing = table.lease()
+    await liveness.asking
+    table.close()
+    liveness.open()
+    expect((await leasing).locked).toBe(false)
+    expect(liveness.held.size).toBe(0)
+  })
+})

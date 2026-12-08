@@ -424,6 +424,42 @@ from), the harness's record, and a body per run, read back with
 `ws.conversation`. So a checkout rewinds it with the files, a full fork
 carries it (as the child's), and a fresh fork starts without it.
 
+## The call table
+
+A session's calls, as every tab on the store sees them: one row per
+call a loop records, with its tool, the start of its command, when it
+started and ended, what became of it, and the output the agent read.
+
+```ts
+const calls = store.calls(ws.session) // shared; new CallTable() is in memory
+const live = await calls.start('terminal', command)
+live.bind(() => ws.interrupt()) // or watch live.signal
+// … run it, then:
+await live.finish('done', { output, error })
+// from anywhere on the store:
+await calls.calls() // every call kept, oldest first
+await calls.kill('t3') // another tab's call: a request its owner carries out
+await calls.wait('t3') // the call once it has ended
+```
+
+- **States:** `running`, then `done`, `failed`, `killed`, `held` (a
+  forked call whose change no longer applied), or `lost`. The newest
+  100 finished calls are kept (`keep`), with their outputs.
+- **Leases:** a running call's row names its owner, the table running
+  it, which renews it every 30 s. `reconcile()` finds a call lost once
+  nobody renewed it for five minutes, or at once where Web Locks say its
+  owner is gone, and tells the agent in a note in the session's inbox
+  (one note per call, `noteId(id, owner)`, framed as the workspace
+  reporting on its own tool calls). Reads never change the table; a
+  table reconciles as it starts, kills or waits for calls, and on its
+  beat while it runs them.
+- **Fencing:** a forked call asks `live.decide()` before landing its
+  change; a call found lost or killed first holds or drops it, and once
+  it has claimed the landing a kill is too late.
+- **A runner of its own** (a delegate's runs) writes rows through
+  `calls.records` with `calls.lease()`, then `calls.adopt(id, onKill)`
+  for the live handle.
+
 ## Compaction's record
 
 Past a token budget, a loop replaces the earlier turns, in what the
@@ -749,6 +785,8 @@ The same script syncs nontainer's ws-git scripts and trace cases into
 | `__ws_git__` | the agent's git: index, head, merge, tags |
 | `__ws_view__` | a narrowed fork's view and seed |
 | `world:media:<sha256>`, `world:media-at:<sha256>` | the media store's bytes and when each was last put, outside every commit |
+| `world:inbox:<session>/…` | a session's shared inbox: `state`, `note/<id>`, `image/<id>/<n>`, outside every commit |
+| `world:calls:<session>/…` | a session's call table: `state`, `out/<id>`, outside every commit |
 
 Content and metadata are separate keys, so unchanged content keeps its
 stored blob.

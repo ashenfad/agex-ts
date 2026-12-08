@@ -6,6 +6,7 @@ import {
   type TagInfo,
   UnknownTagError,
 } from '@agex-ts/kvgit'
+import { CallTable, type CallTableOptions, KvCallStore, dropCalls } from './calltable'
 import { UnknownSessionError } from './errors'
 import { Patterns } from './ignore'
 import { Inbox, type InboxOptions, dropInboxes } from './inbox'
@@ -118,6 +119,23 @@ export class Store {
     return Inbox.shared(this.#kv, session, opts)
   }
 
+  /**
+   * Session `session`'s call table: the calls its tools run, as every
+   * tab and worker on this store sees them, outliving them all. Kept
+   * beside the sessions and outside every one, as its {@link inbox} is,
+   * where the table tells the agent of a call that was lost; deleting
+   * the session deletes its calls. Each call returns a new table on the
+   * same calls, with an owner of its own.
+   */
+  calls(session: string, opts: Omit<CallTableOptions, 'records' | 'inbox'> = {}): CallTable {
+    checkSessionName(session)
+    const inbox = this.inbox(session, {
+      ...(opts.now !== undefined && { now: opts.now }),
+      ...(opts.liveness !== undefined && { liveness: opts.liveness }),
+    })
+    return new CallTable({ ...opts, records: new KvCallStore(this.#kv, session), inbox })
+  }
+
   /** Every session's id, sorted. */
   async sessions(): Promise<string[]> {
     return (await this.repo.branches.list()).filter(isSessionName).sort()
@@ -128,7 +146,7 @@ export class Store {
   }
 
   /**
-   * Delete sessions with their tags and inboxes, then collect what
+   * Delete sessions with their tags, inboxes and calls, then collect what
    * nothing else keeps. A workspace still open on a deleted session
    * fails its next commit.
    *
@@ -148,6 +166,7 @@ export class Store {
       await this.repo.branches.delete(name)
     }
     await dropInboxes(this.#kv, names)
+    await dropCalls(this.#kv, names)
     await this.repo.gc({ minAge: opts.minAge ?? DEFAULT_MIN_AGE })
   }
 

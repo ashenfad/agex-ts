@@ -62,3 +62,9 @@ export class CommitConflictError extends WorldError {
     )
   }
 }
+
+/** A call table holds no call by that id: never started, or forgotten
+ *  as newer ones finished. */
+export class UnknownCallError extends WorldError {
+  override readonly name: string = 'UnknownCallError'
+}

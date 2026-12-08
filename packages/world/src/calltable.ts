@@ -164,7 +164,9 @@ export interface Call {
    *  afterwards can't say whether the change landed. */
   readonly landing: boolean
   /** Whether the call came back to the agent as a stand-in while it
-   *  ran, so the agent hears how it ended in a note. */
+   *  ran, so the agent hears how it ended in a note. Set when the
+   *  stand-in goes back: a running call that has it runs on in the
+   *  background. */
   readonly detached: boolean
   /** Whether the session's agent was told how the call ended in a note:
    *  a detached call's end, or a lost call's loss. */
@@ -580,6 +582,7 @@ interface Seat {
   finish(live: LiveCall, state: CallState, opts: FinishOptions): Promise<void>
   verdict(id: string): Promise<Verdict>
   setFork(id: string, fork: string): Promise<void>
+  setDetached(id: string): Promise<void>
   forget(id: string): void
   watch(): void
 }
@@ -701,6 +704,12 @@ export class LiveCall {
   async moved(fork: string): Promise<void> {
     this.fork = fork
     await this.#seat.setFork(this.id, fork)
+  }
+
+  /** The call came back to the agent as a stand-in and runs on: its row
+   *  says so from now on, not only once it ends. */
+  async markDetached(): Promise<void> {
+    await this.#seat.setDetached(this.id)
   }
 
   /** Record how the call ended. A detached call's end is told in a note,
@@ -866,6 +875,7 @@ export class CallTable {
       finish: (live, state, o) => this.#finish(live, state, o),
       verdict: (id) => this.#verdict(id),
       setFork: (id, fork) => this.#setFork(id, fork),
+      setDetached: (id) => this.#setDetached(id),
       forget: (id) => {
         this.#live.delete(id)
       },
@@ -1090,6 +1100,16 @@ export class CallTable {
       const row = rows.calls.get(id)
       if (row !== undefined && row.owner === this.#owner && row.state === 'running') {
         rows.calls.set(id, { ...row, fork })
+      }
+      return { result: undefined }
+    })
+  }
+
+  async #setDetached(id: string): Promise<void> {
+    await this.#records.change((rows) => {
+      const row = rows.calls.get(id)
+      if (row !== undefined && row.owner === this.#owner && row.state === 'running') {
+        rows.calls.set(id, { ...row, detached: true })
       }
       return { result: undefined }
     })

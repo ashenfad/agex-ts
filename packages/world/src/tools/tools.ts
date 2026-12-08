@@ -545,6 +545,12 @@ export class Toolset {
     const drop = () => this.#background.delete(ended)
     ended.then(drop, drop)
     if (await this.#listen(race, ended, grace, turn)) {
+      // its row says it runs on in the background, for a host to show
+      try {
+        await live.markDetached()
+      } catch (e) {
+        warn(`tools: marking call ${live.id} detached failed`, e)
+      }
       return text(standIn(live.id, tool, command, Date.now() - started, this.#wsps, this.wakes))
     }
     const settled = await ended

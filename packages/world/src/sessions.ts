@@ -845,6 +845,10 @@ export class Sessions {
     opts: AskOptions,
     shaping: readonly string[],
   ): Promise<Job | Answer | null> {
+    // the turn asking, which the change recording the ask checks again
+    const turn = this.#ws.turnForCall()
+    const scope = turn?.scope ?? null
+    const turnRun = turn?.runId ?? null
     let rows = await this.#rows()
     const name = this.#resolve(resume, rows)
     for (let attempt = 0; attempt < MINT_TRIES; attempt++) {
@@ -868,7 +872,10 @@ export class Sessions {
       })
       const now = this.#now()
       type Sent = readonly ['sent', Job] | readonly ['landed' | 'lost' | 'stopping', null]
-      const [outcome, job] = await this.#table.records.change<Sent>((rows) => {
+      const recorded = this.#table.records.change<Sent>((rows) => {
+        // a stop of the turn asking that came while the note went in
+        // refuses the ask
+        this.#table.admit(rows, scope, turnRun, 'sessions ask')
         const row = latestRun(rows, name)
         const child = rows.children.get(name)
         if (row === null || child === undefined || row.childRun !== run) {
@@ -886,6 +893,15 @@ export class Sessions {
         rows.children.set(name, touched)
         return { result: ['sent', jobOf(touched, sent)] }
       })
+      let outcome: Sent[0]
+      let job: Job | null
+      try {
+        ;[outcome, job] = await recorded
+      } catch (e) {
+        // not recorded: the note is taken back, and the ask refused
+        await this.#retire(name, [id])
+        throw e
+      }
       if (outcome === 'sent' && job !== null) {
         return opts.wait === true ? this.#waitJob(name, opts.signal) : job
       }

@@ -1318,6 +1318,34 @@ describe('stops', () => {
     await sessions.close()
   })
 
+  it('refuses a follow-up whose turn is stopped as its note goes in, and takes the note back', async () => {
+    const runner = new Steered()
+    const sessions = attached(runner)
+    const first = await parent.turn('r1')
+    await sessions.ask('one', { name: 'editor' })
+    await first.end('completed')
+    await until(() => runner.runs.length === 1)
+    const second = await parent.turn('r2')
+    const put = Inbox.prototype.put
+    vi.spyOn(Inbox.prototype, 'put').mockImplementation(async function (
+      this: Inbox,
+      ...args: Parameters<typeof put>
+    ) {
+      const note = await put.apply(this, args)
+      // the follow-up is in the delegate's inbox: the turn asking stops
+      if (this.name === 'analyst.editor') await second.end('cancelled')
+      return note
+    })
+    await expect(sessions.ask('two', { resume: 'editor' })).rejects.toThrow(ScopeClosedError)
+    vi.restoreAllMocks()
+    expect((await sessions.list())[0]?.asks).toEqual([])
+    expect(await childNotes('analyst.editor')).toEqual([])
+    runner.answer(true)
+    await idle(sessions)
+    expect((await sessions.result('editor')).text).toBe('did one')
+    await sessions.close()
+  })
+
   it('a quiet cancel unsays a running delegate, and tells nothing', async () => {
     const runner = new Held()
     const sessions = attached(runner)

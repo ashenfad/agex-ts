@@ -237,6 +237,27 @@ describe('ws.land', () => {
     expect(await ws.files.list('dir')).toEqual(['ours.txt', 'theirs.txt'])
   })
 
+  it("records the size of the content that lands, whichever side's record wins", async () => {
+    const store = await fresh()
+    const ws = await seeded(store, { 'a.txt': 'a', 'b.txt': 'b' })
+    await ws.commit()
+    const base = ws.head
+    const scratch = await scratchOf(ws)
+    await scratch.files.write('a.txt', 'their text')
+    await ws.files.write('b.txt', 'our text')
+    await new Promise((r) => setTimeout(r, 5))
+    // a write of the same bytes changes only the record, later than the other side's
+    await ws.files.write('a.txt', 'a')
+    await scratch.files.write('b.txt', 'b')
+    await scratch.commit()
+    await ws.commit()
+    await ws.land(...change(scratch, base))
+    expect(await ws.files.readText('a.txt')).toBe('their text')
+    expect((await ws.files.fs.stat('a.txt')).size).toBe(10)
+    expect(await ws.files.readText('b.txt')).toBe('our text')
+    expect((await ws.files.fs.stat('b.txt')).size).toBe(8)
+  })
+
   it('refuses removing a directory this session has put something in since', async () => {
     const store = await fresh()
     const ws = await seeded(store)
@@ -358,6 +379,31 @@ describe('same', () => {
       [[1, [2]], [1, [2]], true],
       [{ a: 1 }, { a: 1, b: undefined }, false],
       [[1], new Set([1]), false],
+      // structural matches pair one to one
+      [new Set([[1], [1]]), new Set([[1], [2]]), false],
+      [new Set([[1], [1]]), new Set([[1], [1]]), true],
+      [
+        new Map([
+          [{ k: 1 }, 1],
+          [{ k: 1 }, 1],
+        ]),
+        new Map([
+          [{ k: 1 }, 1],
+          [{ k: 2 }, 1],
+        ]),
+        false,
+      ],
+      [
+        new Map([
+          [{ k: 1 }, 1],
+          [{ k: 1 }, 2],
+        ]),
+        new Map([
+          [{ k: 1 }, 2],
+          [{ k: 1 }, 1],
+        ]),
+        true,
+      ],
     ]
     for (const [a, b, equal] of pairs) {
       expect([a, b, same(a, b)]).toEqual([a, b, equal])

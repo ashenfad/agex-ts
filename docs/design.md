@@ -4,11 +4,13 @@ The decisions behind agex-ts as rebuilt in October 2026, and why they
 were made. How things work now is in each package's README; this keeps
 the reasons, which the code doesn't. The full rebuild plan
 (`plan.md`) and the first design for sync over GitHub
-(`kvgit-remotes.md`) are in the repository's history, at `1f0879d`:
+(`kvgit-remotes.md`) are in the repository's history, at `1f0879d`,
+and the plan for porting nontainer's background work at `f6044fe`:
 
 ```bash
 git show 1f0879d:plan.md
 git show 1f0879d:kvgit-remotes.md
+git show f6044fe:docs/background-work-plan.md
 ```
 
 ## The rebuild
@@ -164,3 +166,86 @@ brings a fine-grained token scoped to one private sync repo.
 - **App databases sync on top** (`@agex-ts/kvsql`): a log of changesets
   per database, in epochs, each starting from a snapshot. Its README has
   the details; agex-studio's `roadmap/app-db.md` has its design.
+
+## Background work
+
+In December 2026 the world and the loop took nontainer 0.18–0.21's
+background work: a durable inbox every tab on a session shares, a call
+table with a row for every delegate run and every long call, turn
+scopes so a stop or an edit reaches what a turn started, one retention
+sweep, notes sent apart from tool results, `ws-ps`, detach, and calls
+on forks. It went out as world 0.5.0 with agex-ts 0.10.0, then world
+0.6.0 with agex-ts 0.11.0, and agex-studio took it on.
+
+- **Semantics, not bytes.** Rows and notes needn't match nontainer's
+  byte for byte, but the harness corpus's scenarios pass as written.
+- **Device-local state.** Call tables and shared inboxes live in the
+  store's raw KV, as media does, and sync leaves them alone. A checkout
+  unsays rows rather than rewinding them, and beats and leases cost no
+  history. agex-studio's sync skips delegate and task branches, so a
+  session's delegates and their rows stay on one device together. A
+  note still pending on one device doesn't reach another; what was
+  delivered is in the synced transcript. If delegate branches ever
+  sync, the sweep must count a branch's latest commit as activity, or
+  one device sweeps what another is using.
+- **Liveness by Web Locks, with beats behind them.** Each helper writes
+  under an owner token and holds a Web Lock named by it while it lives.
+  The browser lets go of the lock when the page closes or reloads, so
+  reconcile marks an owner lost as soon as `navigator.locks.query()`
+  no longer shows it: a reload settles at once rather than after
+  `orphanAfter`, and a throttled tab keeps its lock, so it is never
+  marked lost while it can come back. Beats stay, at nontainer's 30 s
+  and 300 s, where Web Locks are missing and to tell `ws-ps` how long a
+  call has gone without one.
+- **Notes apart came first.** The loop sends the notes due in a user
+  message after a round's tool results, framed as not tool output.
+  It's the change a person notices, it needed nothing else, and every
+  later step was written against the loop as it ended up.
+- **Detach before forks.** nontainer detaches only calls on forks,
+  since a call in place holds the workspace until it ends. A call that
+  holds no workspace has no such need: the studio's `test_app` reads
+  the app's files as it starts and runs in a hidden frame, and a
+  `sessions` wait holds nothing. So every long call got a row and
+  `ws-ps` first, then the calls that hold no workspace detached, and
+  only then did `terminal` and `run_ts` run on forks so they detach
+  too.
+- **Each phase a stack, released once, after the studio ran on it.**
+  Each phase was one linear stack of PRs with no release in between,
+  and agex-studio ran against the stack's tip (its tests and a
+  real-model smoke) before the release. nontainer 0.21.0 shipped
+  without that check; its studio's port then found a missing public
+  `collect` and a cancel reply that said the wrong thing, and both
+  needed 0.21.1.
+
+What the ports to both studios taught:
+
+- **The loop opens a turn per run,** or the calls and delegates a run
+  starts carry no scope, and a stop or an edit misses them.
+- **A cut turn owes its answers back.** An edit owes the replacement
+  turn the answers the cut turns read: the inbox remembers them as
+  read, and the conversation that read them is gone. A stop that cuts
+  off a `sessions` call as it returns owes one too: the call took the
+  answer's note back to hand it on, and its result never reached the
+  model.
+- **A note lands a moment before its run lets go,** so a sweep run as
+  soon as an answer waits finds the run still in flight. Tests wait for
+  the run (`CallTable.wait`).
+
+agex-studio's side:
+
+- **The retention sweep runs in the page,** once as the studio opens
+  and then hourly, in one tab at a time (a Web Lock), on what has sat
+  idle `retentionHours` (24 by default; 0 turns it off). It never takes
+  a session open in any tab (each tab holds a shared lock per session
+  it has open), one pinned, one whose answer waits unread, or one above
+  any of those. A delegate's or a call's session opens only between
+  sweeps.
+- **Every session keeps its delegates in the store's table,** a
+  delegate's own session included, so a delegate resumed later still
+  has its delegates, and the sweep sees their pins.
+- **Two tabs share a session through its table and two kinds of lock:**
+  a turn lock per session, so one tab at a time runs a turn, a fold or
+  a sync on it, and the owner locks above. A tab catches up with the
+  session's branch before a turn and while it sits idle, stops only the
+  runs it owns, and reconciles the table when another owner's runs
+  show, so a closed tab's runs read lost.

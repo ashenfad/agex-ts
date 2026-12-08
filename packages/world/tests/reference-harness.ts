@@ -67,6 +67,9 @@ export class ReferenceSession implements HarnessSession {
   constructor(ws: Workspace, clock: Clock, opts: OpenOptions = {}) {
     this.inbox = opts.sessions?.inbox ?? new Inbox()
     const { sessions, budget } = opts
+    // the table the helper records delegates in, so a turn that ends
+    // cancelled closes its scope there and stops the delegates it asked
+    if (sessions !== undefined) ws.attachCalls(sessions.calls)
     this.#ws = ws
     this.#clock = clock
     this.#budget = budget

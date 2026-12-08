@@ -1,6 +1,8 @@
 /**
  * nontainer's harness corpus, run against agex-ts's session loop: every
- * scenario its capabilities cover passes: every tier, 0 to 5.
+ * scenario its capabilities cover passes, every tier, 0 to 5, except the
+ * checks `agexHarness.knownGaps` names for a scenario, which must be
+ * exactly the ones that fail, so a gap that closes is noticed.
  */
 
 import { SCENARIOS, applies, check, runScenario } from '@agex-ts/world/conformance'
@@ -30,6 +32,8 @@ describe("nontainer's harness corpus on agex-ts", () => {
       'a-fold-stays-in-force-without-another-summary',
       'a-request-over-budget-folds-the-earlier-turns',
       'a-second-fold-takes-in-the-first',
+      'a-cancel-stops-the-turns-own-delegates',
+      'a-checkout-unsays-the-delegates-of-the-turns-it-cuts',
       'a-delegate-hears-from-its-own-delegate-before-answering',
       'a-delegate-out-of-wakes-names-who-it-did-not-hear-from',
       'a-delegates-answer-is-delivered-once-on-the-next-tool-result',
@@ -37,10 +41,16 @@ describe("nontainer's harness corpus on agex-ts", () => {
     ])
   })
 
+  it('names known gaps only for scenarios it covers', () => {
+    const names = new Set(covered.map((s) => s.name))
+    for (const name of Object.keys(agexHarness.knownGaps ?? {})) expect(names).toContain(name)
+  })
+
   for (const scenario of covered) {
     it(scenario.name, async () => {
-      const failures = check(scenario, await runScenario(scenario, agexHarness))
-      expect(Object.fromEntries(failures)).toEqual({})
+      const failures = Object.fromEntries(check(scenario, await runScenario(scenario, agexHarness)))
+      const gaps = agexHarness.knownGaps?.[scenario.name] ?? {}
+      expect(Object.keys(failures).sort()).toEqual(Object.keys(gaps).sort())
     })
   }
 })

@@ -146,9 +146,6 @@
             }
           ]
         },
-        "id": {
-          "type": "string"
-        },
         "call": {
           "anyOf": [
             {
@@ -159,10 +156,14 @@
             }
           ]
         },
+        "id": {
+          "type": "string"
+        },
         "kind": {
           "enum": [
             "principal",
-            "mechanism"
+            "mechanism",
+            "event"
           ]
         },
         "label": {

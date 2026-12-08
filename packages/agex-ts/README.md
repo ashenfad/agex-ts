@@ -103,6 +103,14 @@ chat.cancel('stopped by the user') // the turn ends cancelled, its work kept
   built-in replaces it). With vision on, the images a note carries go
   to the model in the notes message, after the text naming them, and
   `media` keeps them by reference as it does a tool's.
+- **Calls are recorded:** a session over a workspace with no call
+  table attached attaches its own (and detaches it on `close()`),
+  shared with its `sessions` helper. Every `terminal` and `run_ts`
+  call is a row in it, stamped with the turn's run, as is every call
+  of one of your tools that has a `summary(args)`; such a tool gets a
+  `signal` that aborts when its row is killed. Add `wsPs` to the
+  profile's commands (`{ 'ws-ps': wsPs }`) and the model can list the
+  calls, read one's result and stop one from its terminal.
 - **Endings:** `completed`, `cancelled`, `failed` (an error, or
   `maxSteps` model calls) or `interrupted` (a provider error worth
   retrying), which `resume()` continues in place and `abandon(reason)`

@@ -318,6 +318,35 @@ descriptions name what the world grants (variables, secrets, commands,
 host objects, packages), and `toolInstructions(ws)` says how to pace
 calls.
 
+`new Toolset(ws, opts)` is the same set as an object (`toolset.tools`),
+with the embedder's own tools after the world's (`extra`; one named like
+a world tool replaces it). Its long calls are rows in the call table
+attached to the workspace (`ws.attachCalls`, read as each call starts;
+with none attached, nothing is recorded): every `terminal` and `run_ts`
+call, and each call of an extra tool that says how to name one
+(`summary(args)`, for a call that can run long, a browser test say).
+Each row carries the turn the call belongs to. A kill (`calls.kill(id)`,
+`ws-ps kill`, a stop of that turn) interrupts a `terminal` or `run_ts`
+call where it runs, and no other call (`ws.interrupt({call})`), or
+aborts an extra tool's `signal`; the call's result then ends with
+`[call t3 was stopped (ws-ps kill).]`. A call whose turn was stopped
+before it started runs nothing and reads `NOT_RUN`.
+
+**`ws-ps`** reads the table from the agent's terminal, for a profile
+that offers it:
+
+```ts
+import { wsPs } from '@agex-ts/world'
+const ws = await store.open('main', { profile: { commands: { 'ws-ps': wsPs } } })
+await ws.terminal('ws-ps') // the last 20 calls: id, state, time, tool, command
+await ws.terminal('ws-ps out t3') // the result the agent read
+await ws.terminal('ws-ps kill t3') // stop it
+```
+
+`-n N` lists the last N, `-a` all kept. Rows an edit unsaid are hidden,
+and a call another tab runs that has gone quiet shows how long it has
+gone without a beat. A call can't kill itself.
+
 `file_edit` (and `ws.files.edit`) is nontainer's edit engine, checked
 against it case by case: an exact match, then trailing-whitespace and
 indent-flexible ones (the replacement re-indented), "already applied"

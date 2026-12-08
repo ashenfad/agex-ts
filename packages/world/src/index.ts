@@ -19,6 +19,7 @@ export {
 } from './agentgit'
 export { WorkspaceCache } from './cache'
 export { wsGit } from './wsgit/command'
+export { WSPS_LIMIT, wsPs } from './wsps'
 export { AttachFS, SubtreeFS } from './attach'
 export { Patterns, isIgnored, whyIgnored } from './ignore'
 export { ViewFS, type ViewRecord, normalizeView } from './views'
@@ -61,6 +62,7 @@ export {
 export {
   type AttachOptions,
   type Attachment,
+  type CallMark,
   type CodeResult,
   type EditOutcome,
   type TerminalResult,
@@ -168,10 +170,13 @@ export {
   type CallOptions,
   MAX_VIEW_IMAGE_BYTES,
   type McpContent,
+  NOT_RUN,
   type Tool,
   type ToolImage,
   type ToolOptions,
   type ToolOutput,
+  Toolset,
+  stoppedLine,
   toMcpResult,
   worldTools,
 } from './tools/tools'

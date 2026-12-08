@@ -176,6 +176,13 @@ export interface WriteOutcome {
 }
 
 /** What `runCode` gave. */
+/** A tool call's row in the call table, for a run that a toolset
+ *  records ({@link Workspace.terminal}, {@link Workspace.runCode},
+ *  {@link Workspace.interrupt}). */
+export interface CallMark {
+  readonly call?: string
+}
+
 export interface CodeResult {
   /** What `console.log` and `console.info` printed, a line per call. */
   readonly stdout: string
@@ -378,6 +385,9 @@ export class Workspace {
   /** The call a shell script runs in, while one does: the commands'
    *  workspace is part of it. */
   #shellCall: symbol | null = null
+  /** The call-table row of the tool call running here now, if its
+   *  toolset recorded one. */
+  #callId: string | null = null
   /** The turn open on this workspace, if any. */
   #turn: Turn | null = null
   /** The last turn, while none is open, if it was stopped. */
@@ -622,30 +632,55 @@ export class Workspace {
    *
    * On a frozen workspace the code runs, and a write fails with
    * `EROFS`.
+   *
+   * `call` is the run's row in the call table, for a toolset that
+   * records it: `interrupt({call})` then stops this run and no other,
+   * and {@link callId} names it while it runs.
    */
-  async runCode(code: string): Promise<CodeResult> {
-    return this.#queue.run(async () => {
-      this.#checkOpen()
-      const active = this.#queue.active
-      const call: HostCall = { ws: this.#asPartOf(() => active) }
-      // one read: the run's env and its secrets' names checked together
-      const config = this.configuration()
-      const out = await this.#kernelFor().run(code, {
-        fs: this.#top,
-        cache: this.#cache,
-        env: { ...config.variables },
-        secrets: Object.keys(config.secrets).sort(),
-        hostObjects: this.#hostObjects,
-        values: this.#settings.profile.values ?? {},
-        call,
-        settings: this.#settings.profile.code ?? {},
-      })
-      const { ui, ...rest } = out
-      const { artifacts, notes } =
-        ui === null ? { artifacts: [], notes: [] } : await writeUi(this.#top, this.root, ui)
-      const commit = this.#wt === null ? null : await this.autoCommit({ tool: 'run_ts' })
-      return { ...rest, commit, artifacts, uiNotes: notes }
-    }, this.#reentry)
+  async runCode(code: string, opts: CallMark = {}): Promise<CodeResult> {
+    return this.#queue.run(async () => this.#marked(opts, () => this.#runCode(code)), this.#reentry)
+  }
+
+  async #runCode(code: string): Promise<CodeResult> {
+    this.#checkOpen()
+    const active = this.#queue.active
+    const call: HostCall = { ws: this.#asPartOf(() => active) }
+    // one read: the run's env and its secrets' names checked together
+    const config = this.configuration()
+    const out = await this.#kernelFor().run(code, {
+      fs: this.#top,
+      cache: this.#cache,
+      env: { ...config.variables },
+      secrets: Object.keys(config.secrets).sort(),
+      hostObjects: this.#hostObjects,
+      values: this.#settings.profile.values ?? {},
+      call,
+      settings: this.#settings.profile.code ?? {},
+    })
+    const { ui, ...rest } = out
+    const { artifacts, notes } =
+      ui === null ? { artifacts: [], notes: [] } : await writeUi(this.#top, this.root, ui)
+    const commit = this.#wt === null ? null : await this.autoCommit({ tool: 'run_ts' })
+    return { ...rest, commit, artifacts, uiNotes: notes }
+  }
+
+  /** `fn` with {@link callId} set to `opts.call`, when given. */
+  async #marked<T>(opts: CallMark, fn: () => Promise<T>): Promise<T> {
+    if (opts.call === undefined) return fn()
+    const previous = this.#callId
+    this.#callId = opts.call
+    try {
+      return await fn()
+    } finally {
+      this.#callId = previous
+    }
+  }
+
+  /** The call-table row of the tool call running on this workspace now
+   *  (`terminal` or `runCode` given `call`), if any: what `ws-ps` reads
+   *  to know the call it runs in. */
+  get callId(): string | null {
+    return this.#callId
   }
 
   /**
@@ -653,8 +688,12 @@ export class Workspace {
    * terminated, and `runCode` returns with a `CancelledError`, having
    * committed what the code wrote. Returns false if no code was
    * running.
+   *
+   * With `call`, only the run of that call-table row is stopped: a
+   * kill that arrives as its call ends leaves the next call alone.
    */
-  interrupt(): boolean {
+  interrupt(opts: CallMark = {}): boolean {
+    if (opts.call !== undefined && opts.call !== this.#callId) return false
     if (this.#shell !== null) {
       this.#shell.abort()
       return true
@@ -801,52 +840,59 @@ export class Workspace {
    * A failure is a result, not a throw: a non-zero `exitCode` with
    * `stderr` saying why. `interrupt()` stops a script between commands
    * (and tells a running command through its signal), exit code 130.
+   *
+   * `call` is the script's row in the call table, as for `runCode`.
    */
-  async terminal(command: string): Promise<TerminalResult> {
-    return this.#queue.run(async () => {
-      this.#checkOpen()
-      const controller = new AbortController()
-      this.#shell = controller
-      this.#shellCall = this.#queue.active
-      let stdout = ''
-      let stderr = ''
-      let exitCode = 0
-      try {
-        stdout = await execute(command, this.#top, {
-          commands: this.#commands,
-          env: shellEnv(this.configuration(), this.root),
-          signal: controller.signal,
-        })
-      } catch (e) {
-        if (e instanceof ParseError) {
-          exitCode = 2
-          stderr = `parse error: ${e.message}`
-        } else if (e instanceof TerminalError) {
-          // Only what reached the screen: the failing command's own
-          // diagnostic, named once, or '' when it failed silently or its
-          // stderr was redirected (2>&1 put it in stdout already).
-          // Earlier failures the script ran past are in stdout.
-          stdout = e.partialOutput
-          exitCode = e.exitCode
-          stderr = e.displayStderr
-        } else {
-          throw e
-        }
-      } finally {
-        this.#shell = null
-        this.#shellCall = null
+  async terminal(command: string, opts: CallMark = {}): Promise<TerminalResult> {
+    return this.#queue.run(
+      async () => this.#marked(opts, () => this.#terminal(command)),
+      this.#reentry,
+    )
+  }
+
+  async #terminal(command: string): Promise<TerminalResult> {
+    this.#checkOpen()
+    const controller = new AbortController()
+    this.#shell = controller
+    this.#shellCall = this.#queue.active
+    let stdout = ''
+    let stderr = ''
+    let exitCode = 0
+    try {
+      stdout = await execute(command, this.#top, {
+        commands: this.#commands,
+        env: shellEnv(this.configuration(), this.root),
+        signal: controller.signal,
+      })
+    } catch (e) {
+      if (e instanceof ParseError) {
+        exitCode = 2
+        stderr = `parse error: ${e.message}`
+      } else if (e instanceof TerminalError) {
+        // Only what reached the screen: the failing command's own
+        // diagnostic, named once, or '' when it failed silently or its
+        // stderr was redirected (2>&1 put it in stdout already).
+        // Earlier failures the script ran past are in stdout.
+        stdout = e.partialOutput
+        exitCode = e.exitCode
+        stderr = e.displayStderr
+      } else {
+        throw e
       }
-      const limit = this.#settings.profile.code?.maxObservation ?? DEFAULT_MAX_OBSERVATION
-      const cut = stdout.length > limit || stderr.length > limit
-      const commit = this.#wt === null ? null : await this.autoCommit({ tool: 'terminal' })
-      return {
-        stdout: stdout.slice(0, limit),
-        exitCode,
-        stderr: stderr.slice(0, limit),
-        truncated: cut,
-        commit,
-      }
-    }, this.#reentry)
+    } finally {
+      this.#shell = null
+      this.#shellCall = null
+    }
+    const limit = this.#settings.profile.code?.maxObservation ?? DEFAULT_MAX_OBSERVATION
+    const cut = stdout.length > limit || stderr.length > limit
+    const commit = this.#wt === null ? null : await this.autoCommit({ tool: 'terminal' })
+    return {
+      stdout: stdout.slice(0, limit),
+      exitCode,
+      stderr: stderr.slice(0, limit),
+      truncated: cut,
+      commit,
+    }
   }
 
   // ---------- versioning ----------

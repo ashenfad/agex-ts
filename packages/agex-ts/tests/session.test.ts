@@ -7,7 +7,7 @@
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Memory } from '@agex-ts/kvgit/backends/memory'
-import { Inbox, Store, type TurnEvent, type Workspace } from '@agex-ts/world'
+import { CallTable, Inbox, Store, type Tool, type TurnEvent, type Workspace } from '@agex-ts/world'
 import type { ModelStep } from '@agex-ts/world/conformance'
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -595,5 +595,56 @@ describe('what the model is told of the tools', () => {
     expect(told).toHaveLength(2)
     expect(told[0]).not.toContain('$LIVE')
     expect(told[1]).toContain('$LIVE')
+  })
+})
+
+describe("a session's calls", () => {
+  it('are rows of a call table it attaches, under the turn’s run, taken off as it closes', async () => {
+    const session = agent([calls('terminal', { command: 'echo hi' }), says('done')]).session(ws)
+    const table = ws.calls
+    expect(table).not.toBeNull()
+    await session.say('go')
+    const [run] = await session.runs()
+    const rows = await (table as CallTable).calls()
+    expect(rows.map((r) => [r.tool, r.summary, r.state, r.run])).toEqual([
+      ['terminal', 'echo hi', 'done', run?.runId],
+    ])
+    await session.close()
+    expect(ws.calls).toBeNull()
+  })
+
+  it('share that table with the helper it delegates through', async () => {
+    const session = agent([says('done')]).session(ws, { sessions: true })
+    await session.say('go')
+    expect(session.sessions?.calls).toBe(ws.calls)
+    await session.close()
+    expect(ws.calls).toBeNull()
+  })
+
+  it('go in a table already attached, which stays as the session closes', async () => {
+    const table = new CallTable({ inbox: new Inbox() })
+    ws.attachCalls(table)
+    const session = agent([calls('terminal', { command: 'echo hi' }), says('done')]).session(ws)
+    await session.say('go')
+    expect((await table.calls()).map((r) => r.tool)).toEqual(['terminal'])
+    await session.close()
+    expect(ws.calls).toBe(table)
+  })
+
+  it('of an embedder tool that gives a summary are rows too', async () => {
+    const probe: Tool = {
+      name: 'probe',
+      description: 'checks a page',
+      parameters: { type: 'object', properties: { target: { type: 'string' } } },
+      summary: (args) => `probe ${String(args.target)}`,
+      call: async () => ({ text: 'looked', images: [], isError: false }),
+    }
+    const session = agent([calls('probe', { target: '#go' }), says('done')]).session(ws, {
+      tools: [probe],
+    })
+    await session.say('go')
+    const rows = await (ws.calls as CallTable).calls()
+    expect(rows.map((r) => [r.tool, r.summary, r.state])).toEqual([['probe', 'probe #go', 'done']])
+    await session.close()
   })
 })

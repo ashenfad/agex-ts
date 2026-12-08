@@ -830,9 +830,24 @@ export class CallTable {
    *  @throws UnknownCallError for a call not kept. */
   async wait(id: string, timeout?: number): Promise<Call> {
     const live = this.#live.get(id)
-    if (live !== undefined) {
+    if (live !== undefined && !this.shared) {
       await live.wait(timeout)
       return this.get(id)
+    }
+    if (live !== undefined) {
+      // Another table may find it lost (its lease lapsed while this tab
+      // was suspended): its row is looked at between waits.
+      let left = timeout ?? null
+      for (;;) {
+        const slice = left === null ? this.#pollEvery : Math.min(left, this.#pollEvery)
+        if (await live.wait(slice)) return this.get(id)
+        const call = await this.get(id)
+        if (call.state !== 'running') return call
+        if (left !== null) {
+          left -= slice
+          if (left <= 0) return call
+        }
+      }
     }
     const deadline = timeout === undefined ? null : this.#now() + timeout
     for (;;) {

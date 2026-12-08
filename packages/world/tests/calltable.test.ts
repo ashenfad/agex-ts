@@ -375,6 +375,17 @@ describe('a shared table', () => {
     expect((await b.get(two.id)).state).toBe('lost')
   })
 
+  it('ends its own wait on a call another table found lost', async () => {
+    const { clock, make } = await shared()
+    const [a, b] = [make(), make()]
+    const live = await a.start('terminal', 'sleep 9')
+    a.close() // as a suspended tab: its lease lapses
+    clock.now += 10_000
+    expect(await b.reconcile()).toBe(true)
+    expect((await a.wait(live.id)).state).toBe('lost')
+    expect((await a.wait(live.id, 20)).state).toBe('lost')
+  })
+
   it('records nothing over a call another table found lost', async () => {
     const { clock, make } = await shared()
     const [a, b] = [make(), make()]

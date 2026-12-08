@@ -42,6 +42,7 @@ import { type CallTable, type LiveCall, noteId, summarize } from '../calltable'
 import { EditError } from '../editing'
 import { ScopeClosedError, UnknownCallError } from '../errors'
 import { CALLS_LABEL, type Inbox, type Note, type NoteImage, WAKE_HINT, warn } from '../inbox'
+import { normalize, resolve } from '../path'
 import { type SessionRunner, type Sessions, sessionsTool } from '../sessions'
 import type { CallMark, Workspace } from '../workspace'
 import {
@@ -220,6 +221,14 @@ class BadArguments extends Error {}
 
 function str(args: Readonly<Record<string, unknown>>, name: string): string {
   const v = args[name]
+  if (typeof v !== 'string') throw new BadArguments(`${name} must be a string`)
+  return v
+}
+
+/** An optional string argument; an empty one counts as left out. */
+function optStr(args: Readonly<Record<string, unknown>>, name: string): string | undefined {
+  const v = args[name]
+  if (v === undefined || v === null || v === '') return undefined
   if (typeof v !== 'string') throw new BadArguments(`${name} must be a string`)
   return v
 }
@@ -705,12 +714,19 @@ export class Toolset {
         get description() {
           return terminalDescription(ws, opts.terminalPrimer)
         },
-        parameters: object({ command: { type: 'string' } }, ['command']),
+        parameters: object({ command: { type: 'string' }, cwd: { type: 'string' } }, ['command']),
         call: guarded('terminal', async (args) => {
           const command = str(args, 'command')
+          const cwd = optStr(args, 'cwd')
           return this.#record('terminal', command, 'workspace', async (recorded) => {
-            const result = await ws.terminal(command, mark(recorded))
-            return text(renderTerminal(result), result.exitCode !== 0)
+            const result = await ws.terminal(command, {
+              ...mark(recorded),
+              ...(cwd !== undefined && { cwd }),
+            })
+            return text(
+              renderTerminal(result) + cwdNote(result.cwd, cwd, ws.root),
+              result.exitCode !== 0,
+            )
           })
         }),
       },
@@ -814,13 +830,19 @@ export class Toolset {
       get description() {
         return codeDescription(ws, opts.codePrimer)
       },
-      parameters: object({ code: { type: 'string' } }, ['code']),
+      parameters: object({ code: { type: 'string' }, cwd: { type: 'string' } }, ['code']),
       call: guarded('run_ts', async (args) => {
         const code = str(args, 'code')
+        const cwd = optStr(args, 'cwd')
         return this.#record('run_ts', code, 'workspace', async (recorded) => {
-          const result = await ws.runCode(code, mark(recorded))
+          const result = await ws.runCode(code, {
+            ...mark(recorded),
+            ...(cwd !== undefined && { cwd }),
+          })
           return {
-            text: renderCode(result, { resolver: ws.settings.profile.code?.resolve !== undefined }),
+            text:
+              renderCode(result, { resolver: ws.settings.profile.code?.resolve !== undefined }) +
+              cwdNote(result.cwd, cwd, ws.root),
             images: result.images,
             isError: result.error !== null,
           }
@@ -850,6 +872,14 @@ async function finish(
   } catch (e) {
     warn(`tools: recording call ${live.id}'s end failed`, e)
   }
+}
+
+/** A line for a call that ended in another directory than it started
+ *  in: the next call won't start there. */
+export function cwdNote(ended: string | null, cwd: string | undefined, root: string): string {
+  if (ended === null) return ''
+  if (ended === normalize(resolve(cwd ?? root, root))) return ''
+  return `\n[cwd isn't kept between calls: the next one starts at ${root} unless it passes \`cwd\`]`
 }
 
 /** The workspace's mark for a recorded call: its row, and its kill. */

@@ -301,15 +301,19 @@ describe('attachments', () => {
     const store = await fresh()
     const ws = await seeded(store, { 'a.txt': 'mine\n' })
     await reviewer(store)
-    await ws.terminal('mkdir -p deep; cd deep')
+    await ws.terminal('mkdir -p deep')
     await ws.files.attach('reviewer', 'reviews')
-    expect((await ws.terminal('pwd')).stdout.trim()).toBe('/workspace/deep')
-    expect((await ws.terminal('cat ../a.txt')).stdout).toBe('mine\n')
-    expect((await ws.terminal('cat ../reviews/review.md')).stdout).toBe('looks fine\n')
-    await ws.terminal('cd /workspace/reviews')
-    expect((await ws.terminal('cat review.md')).stdout).toBe('looks fine\n')
-    await ws.files.detach('reviews')
+    const deep = { cwd: 'deep' }
+    expect((await ws.terminal('pwd', deep)).stdout.trim()).toBe('/workspace/deep')
+    expect((await ws.terminal('cat ../a.txt', deep)).stdout).toBe('mine\n')
+    expect((await ws.terminal('cat ../reviews/review.md', deep)).stdout).toBe('looks fine\n')
+    const inside = await ws.terminal('cat review.md', { cwd: '/workspace/reviews' })
+    expect(inside).toMatchObject({ stdout: 'looks fine\n', cwd: '/workspace/reviews' })
+    // a call that ended inside it leaves the next one at the root
     expect((await ws.terminal('pwd')).stdout.trim()).toBe('/workspace')
+    await ws.files.fs.chdir('/workspace/reviews')
+    await ws.files.detach('reviews')
+    expect(ws.files.fs.getcwd()).toBe('/workspace')
     await ws.close()
   })
 
@@ -421,14 +425,16 @@ describe('attachments', () => {
     await ws.files.detach('/reviews/.notes')
     expect((await ws.terminal('ls /reviews/.notes')).stdout).toBe('hidden.md\n')
     // standing where only the inner mount led, its detach sends the cwd home
-    await ws.terminal('cd /reviews/more')
+    await ws.files.fs.chdir('/reviews/more')
     await ws.files.detach('/reviews/more/drafts')
-    expect((await ws.terminal('pwd')).stdout).toBe('/workspace\n')
+    expect(ws.files.fs.getcwd()).toBe('/workspace')
     // inside the outer mount's own directory, the cwd stays
     await ws.files.attach('writer', '/reviews/sub/x')
-    await ws.terminal('cd /reviews/sub')
+    await ws.files.fs.chdir('/reviews/sub')
     await ws.files.detach('/reviews/sub/x')
-    expect((await ws.terminal('pwd')).stdout).toBe('/reviews/sub\n')
+    expect(ws.files.fs.getcwd()).toBe('/reviews/sub')
+    // and the next call starts at the root
+    expect((await ws.terminal('pwd')).stdout).toBe('/workspace\n')
     await ws.close()
   })
 

@@ -11,8 +11,8 @@
  *   the other keeps the surviving record.
  * - **A directory keeps its record** while this side still has files
  *   in it, whatever the other side did to the record.
- * - **The session's own state takes ours:** the working directory, the
- *   agent's git, and, whole, the cache, the conversation and
+ * - **The session's own state takes ours:** a working directory an
+ *   older commit holds, the agent's git, and, whole, the cache, the conversation and
  *   compaction's record, including keys the other side only added. A
  *   merge brings files and nothing else.
  *

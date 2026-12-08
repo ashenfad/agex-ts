@@ -68,6 +68,7 @@ export {
   type TerminalResult,
   type ForkOptions,
   type Inherit,
+  type ExecOptions,
   type RemoveOutcome,
   Workspace,
   type WorkspaceDiff,

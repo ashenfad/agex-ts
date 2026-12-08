@@ -88,8 +88,7 @@ export class Store {
 
   /**
    * Open a session, creating it if it doesn't exist. A new session
-   * starts with its root directory and its working directory there,
-   * committed as `{tool: 'init'}`.
+   * starts with its root directory, committed as `{tool: 'init'}`.
    */
   async open(session: string, opts: WorkspaceOptions = {}): Promise<Workspace> {
     checkSessionName(session)

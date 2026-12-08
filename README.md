@@ -1,8 +1,8 @@
 # agex-ts
 
 TypeScript agents that act by writing code and running a shell, in a
-versioned world: one kvgit branch holds a session's files, cache,
-working directory and conversation, so a rewind is a checkout and a
+versioned world: one kvgit branch holds a session's files, cache and
+conversation, so a rewind is a checkout and a
 fork is O(1). The TypeScript counterpart of
 [agex](https://github.com/ashenfad/agex) and
 [nontainer](https://github.com/ashenfad/nontainer), kept aligned with

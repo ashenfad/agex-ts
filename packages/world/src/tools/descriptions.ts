@@ -21,7 +21,8 @@ realpath, stat, du, file, test, seq, paste, comm, rev, md5sum, sha256sum,
 date, which, command, help. \`help\` lists them all; \`help NAME\` shows
 one's usage.
 No loops, functions or variable assignments: write those in
-run_ts. cwd persists between calls.
+run_ts. Each call starts at the workspace root, or in the directory its
+\`cwd\` argument names; a \`cd\` lasts for that call only (\`cd app && ls\`).
 
 Braces expand ({a,b}, {1..3}). $HOME is the workspace root and $PWD the
 cwd; an unset variable is an error that stops the call (\${NAME:-default}
@@ -42,7 +43,8 @@ There is no node, npm or npx: run TypeScript with run_ts.`
 
 const CODE_CORE = `\
 Run TypeScript in a sandboxed worker attached to the same workspace as
-the terminal (shared files and cwd). The code is the body of an async
+the terminal (shared files). Each call starts at the workspace root, or
+in the directory its \`cwd\` argument names. The code is the body of an async
 function: top-level await works, and \`return value\` shows the value.
 Types are stripped, not checked (no enums or namespaces). Script
 semantics per call: variables do NOT persist between calls. What does

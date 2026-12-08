@@ -40,12 +40,31 @@ const tools = async (ws: Workspace): Promise<unknown[]> =>
   (await ws.log()).map((c) => c.info?.tool).reverse()
 
 describe('ws.terminal', () => {
-  it('runs a script, keeps the cwd, and commits as terminal', async () => {
+  it('runs a script and commits as terminal; the next call starts at the root, or its cwd', async () => {
     const ws = await open()
     const r = await ws.terminal('mkdir -p src && cd src && echo hi > a.txt && pwd')
-    expect(r).toMatchObject({ stdout: '/workspace/src\n', exitCode: 0, stderr: '' })
+    expect(r).toMatchObject({
+      stdout: '/workspace/src\n',
+      exitCode: 0,
+      stderr: '',
+      cwd: '/workspace/src',
+    })
     expect(r.commit).toBe(ws.head)
-    expect((await ws.terminal('cat a.txt')).stdout).toBe('hi\n')
+    expect(await ws.terminal('cat a.txt')).toMatchObject({ exitCode: 1, cwd: '/workspace' })
+    expect(await ws.terminal('cat a.txt', { cwd: 'src' })).toMatchObject({
+      stdout: 'hi\n',
+      cwd: '/workspace/src',
+    })
+    expect((await ws.terminal('pwd', { cwd: '/workspace/src' })).stdout).toBe('/workspace/src\n')
+    expect(ws.files.fs.getcwd()).toBe('/workspace')
+    expect(await ws.terminal('echo x', { cwd: 'nope' })).toEqual({
+      stdout: '',
+      exitCode: 1,
+      stderr: 'cwd: no such directory: nope',
+      truncated: false,
+      commit: null,
+      cwd: null,
+    })
     expect(await tools(ws)).toEqual(['init', 'terminal'])
     await ws.close()
   })
@@ -223,6 +242,41 @@ describe('the tools', () => {
     expect(out.isError).toBe(true)
     expect(await terminal.call({ cmd: 'ls' })).toMatchObject({
       text: 'terminal: invalid arguments: command must be a string',
+      isError: true,
+    })
+    await ws.close()
+  })
+
+  it('terminal and run_ts start in cwd, and say when a call ends elsewhere', async () => {
+    const ws = await open()
+    const list = worldTools(ws)
+    const terminal = tool(list, 'terminal')
+    const run = tool(list, 'run_ts')
+    const note =
+      "[cwd isn't kept between calls: the next one starts at /workspace unless it passes `cwd`]"
+    for (const t of [terminal, run]) {
+      expect(t.parameters).toMatchObject({ properties: { cwd: { type: 'string' } } })
+    }
+    expect((await terminal.call({ command: 'mkdir -p app && cd app && pwd' })).text).toBe(
+      `/workspace/app\n${note}`,
+    )
+    expect((await terminal.call({ command: 'pwd', cwd: 'app' })).text).toBe('/workspace/app')
+    expect((await terminal.call({ command: 'cd /workspace && pwd', cwd: 'app' })).text).toBe(
+      `/workspace\n${note}`,
+    )
+    expect((await terminal.call({ command: 'pwd', cwd: '' })).text).toBe('/workspace')
+    expect(await terminal.call({ command: 'pwd', cwd: 'gone' })).toMatchObject({
+      text: '[exit code 1]\n[stderr]\ncwd: no such directory: gone',
+      isError: true,
+    })
+    expect((await run.call({ code: 'return await fs.getcwd()', cwd: '/workspace/app' })).text).toBe(
+      '[returned]\n/workspace/app',
+    )
+    expect((await run.call({ code: "await fs.chdir('app')" })).text).toBe(
+      `(no output; success)\n${note}`,
+    )
+    expect(await terminal.call({ command: 'ls', cwd: 3 })).toMatchObject({
+      text: 'terminal: invalid arguments: cwd must be a string',
       isError: true,
     })
     await ws.close()

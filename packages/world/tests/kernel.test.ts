@@ -63,7 +63,7 @@ describe('running code', () => {
     await ws.close()
   })
 
-  it('writes files, committed as run_ts, with relative paths from the cwd', async () => {
+  it('writes files, committed as run_ts, with relative paths from where the run stands', async () => {
     const ws = await open()
     const out = await ws.runCode(`
       await fs.write('notes.txt', 'hi')
@@ -73,10 +73,20 @@ describe('running code', () => {
       return [await fs.read('/workspace/notes.txt', 'utf8'), await fs.getcwd()]
     `)
     expect(out.value).toBe('["hi","/workspace/sub"]')
+    expect(out.cwd).toBe('/workspace/sub')
     expect(out.commit).toBe(ws.head)
     expect(await tools(ws)).toEqual(['init', 'run_ts'])
     expect(await ws.files.readText('/workspace/sub/inner.txt')).toBe('deep')
-    expect(ws.files.fs.getcwd()).toBe('/workspace/sub')
+    expect(ws.files.fs.getcwd()).toBe('/workspace')
+    const there = await ws.runCode(`return await fs.read('inner.txt', 'utf8')`, { cwd: 'sub' })
+    expect(there).toMatchObject({ value: 'deep', cwd: '/workspace/sub' })
+    const nowhere = await ws.runCode('return 1', { cwd: 'gone' })
+    expect(nowhere).toMatchObject({
+      value: null,
+      error: { name: 'Error', message: 'cwd: no such directory: gone' },
+      commit: null,
+      cwd: null,
+    })
     await ws.close()
   })
 
@@ -244,8 +254,8 @@ describe('the files from code', () => {
   it('names the resolved path and the cwd when a relative path fails', async () => {
     const ws = await open()
     await ws.files.write('app/systems/research/index.js', 'r')
-    await ws.terminal('cd /workspace/app/systems')
-    const out = await ws.runCode(`
+    const out = await ws.runCode(
+      `
       const errors = []
       for (const call of [
         () => fs.read('app/systems/research/index.js'),
@@ -257,7 +267,9 @@ describe('the files from code', () => {
         try { await call() } catch (e) { errors.push([e.code, e.message]) }
       }
       return [await fs.read('research/index.js', 'utf8'), errors]
-    `)
+    `,
+      { cwd: '/workspace/app/systems' },
+    )
     expect(JSON.parse(out.value as string)).toEqual([
       'r',
       [

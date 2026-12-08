@@ -214,6 +214,12 @@ export class AttachFS implements FileSystem {
     return this.#cwd ?? this.#base.getcwd()
   }
 
+  /** Leave any attachment the cwd is in, for the session's own
+   *  filesystem's cwd, wherever that stands. */
+  home(): void {
+    this.#cwd = null
+  }
+
   async chdir(path: string): Promise<void> {
     const abs = this.#abs(path)
     const r = this.#route(abs)

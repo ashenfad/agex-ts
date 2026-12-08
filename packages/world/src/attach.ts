@@ -10,6 +10,11 @@
  * reaches the shell and the kernel through the object they already
  * hold. It keeps the working directory: standing inside an attachment
  * doesn't move the session's own (stored) one.
+ *
+ * Each `terminal` and `runCode` call sees it through a {@link CallFS} of
+ * its own, which keeps that call's working directory apart from every
+ * other's: a call run inside another (a host method's `call.ws`), or
+ * beside one, moves only its own.
  */
 
 import { type FileInfo, type FileMetadata, type FileSystem, FsError } from '@agex-ts/termish'
@@ -97,19 +102,62 @@ export class SubtreeFS implements FileSystem {
   }
 }
 
+/** Where a {@link CallFS} stands: its working directory, absolute, and
+ *  whether {@link AttachFS} keeps it itself (in or through a mount)
+ *  rather than the session's own filesystem. */
+export interface Stance {
+  readonly cwd: string
+  readonly held: boolean
+}
+
 /** The session's filesystem, with whatever is attached mounted in it. */
 export class AttachFS implements FileSystem {
   readonly #base: FileSystem
   readonly #home: string
+  readonly #standBase: (abs: string) => void
   /** Mount point → its filesystem, longest first. */
   #mounts: [string, FileSystem][] = []
   /** The working directory while it is inside an attachment. */
   #cwd: string | null = null
 
-  /** `home` is where the cwd lands when the attachment it was in goes. */
-  constructor(base: FileSystem, home: string) {
+  /** `home` is where the cwd lands when the attachment it was in goes.
+   *  `standBase` moves `base`'s working directory at once, unchecked. */
+  constructor(base: FileSystem, home: string, standBase: (abs: string) => void) {
     this.#base = base
     this.#home = home
+    this.#standBase = standBase
+  }
+
+  /**
+   * Where `chdir(abs)` would leave the working directory, `abs` being
+   * absolute, without moving it: for a {@link CallFS}. `spelled` is the
+   * path as its caller gave it, which an error names.
+   *
+   * @throws FsError (`ENOENT`, `ENOTDIR`) when `abs` is no directory.
+   */
+  async stanceAt(abs: string, spelled: string = abs): Promise<Stance> {
+    const r = this.#route(abs)
+    if (r.at === null) {
+      const own = await this.#base.isDir(abs)
+      if (!own && this.#holds(abs)) return { cwd: abs, held: true }
+      if (!own) {
+        throw new FsError((await this.#base.exists(abs)) ? 'ENOTDIR' : 'ENOENT', spelled)
+      }
+      return { cwd: abs, held: false }
+    }
+    if (!(await r.fs.isDir(r.path)) && !this.#holds(abs)) throw new FsError('ENOENT', spelled)
+    return { cwd: abs, held: true }
+  }
+
+  /** Stand where `stance` says, at once and unchecked: a {@link CallFS}
+   *  puts its own working directory back before each operation. */
+  standAt(stance: Stance): void {
+    if (stance.held) {
+      this.#cwd = stance.cwd
+      return
+    }
+    this.#cwd = null
+    this.#standBase(stance.cwd)
   }
 
   /** The mount points. */
@@ -264,8 +312,9 @@ export class AttachFS implements FileSystem {
   }
 
   async exists(path: string): Promise<boolean> {
+    const abs = this.#abs(path)
     const r = this.#to(path)
-    return (await r.fs.exists(r.path)) || this.#holds(this.#abs(path))
+    return (await r.fs.exists(r.path)) || this.#holds(abs)
   }
 
   async isFile(path: string): Promise<boolean> {
@@ -274,16 +323,18 @@ export class AttachFS implements FileSystem {
   }
 
   async isDir(path: string): Promise<boolean> {
+    const abs = this.#abs(path)
     const r = this.#to(path)
-    return (await r.fs.isDir(r.path)) || this.#holds(this.#abs(path))
+    return (await r.fs.isDir(r.path)) || this.#holds(abs)
   }
 
   async stat(path: string): Promise<FileMetadata> {
+    const abs = this.#abs(path)
     const r = this.#to(path)
     try {
       return await r.fs.stat(r.path)
     } catch (e) {
-      if (!this.#holds(this.#abs(path))) throw e
+      if (!this.#holds(abs)) throw e
       return { size: 0, createdAt: EPOCH, modifiedAt: EPOCH, isDir: true }
     }
   }
@@ -400,5 +451,99 @@ export class AttachFS implements FileSystem {
     if (a.at !== null) throw this.#readOnly(src, a.at)
     if (b.at !== null) throw this.#readOnly(dst, b.at)
     return this.#base.rename(a.path, b.path)
+  }
+}
+
+/**
+ * One call's view of the session's filesystem ({@link AttachFS}), with a
+ * working directory of its own: what a `terminal` or `runCode` call runs
+ * on, so a call run inside another, or beside it, can't move where the
+ * other stands. Before each operation it puts the shared working
+ * directory back where it stands, in the same step as the operation
+ * reads it: every method below resolves its path before it first waits.
+ */
+export class CallFS implements FileSystem {
+  readonly #top: AttachFS
+  #stance: Stance
+
+  constructor(top: AttachFS, stance: Stance) {
+    this.#top = top
+    this.#stance = stance
+  }
+
+  /** The shared filesystem, standing where this call does. */
+  #here(): AttachFS {
+    this.#top.standAt(this.#stance)
+    return this.#top
+  }
+
+  getcwd(): string {
+    return this.#stance.cwd
+  }
+
+  async chdir(path: string): Promise<void> {
+    const abs = normalize(resolve(path, this.#stance.cwd))
+    this.#stance = await this.#top.stanceAt(abs, path)
+  }
+
+  read(path: string): Promise<Uint8Array> {
+    return this.#here().read(path)
+  }
+
+  /** Each path by its absolute form, since a batch reads its mounts one
+   *  after another; keyed as given. */
+  async readMany(paths: readonly string[]): Promise<Map<string, Uint8Array>> {
+    const abs = paths.map((p) => normalize(resolve(p, this.#stance.cwd)))
+    const found = await this.#top.readMany(abs)
+    const out = new Map<string, Uint8Array>()
+    paths.forEach((path, i) => {
+      const bytes = found.get(abs[i] as string)
+      if (bytes !== undefined) out.set(path, bytes)
+    })
+    return out
+  }
+
+  write(path: string, content: Uint8Array, mode?: 'w' | 'a'): Promise<void> {
+    return this.#here().write(path, content, mode)
+  }
+
+  exists(path: string): Promise<boolean> {
+    return this.#here().exists(path)
+  }
+
+  isFile(path: string): Promise<boolean> {
+    return this.#here().isFile(path)
+  }
+
+  isDir(path: string): Promise<boolean> {
+    return this.#here().isDir(path)
+  }
+
+  stat(path: string): Promise<FileMetadata> {
+    return this.#here().stat(path)
+  }
+
+  mkdir(path: string, opts?: { parents?: boolean; existOk?: boolean }): Promise<void> {
+    return this.#here().mkdir(path, opts)
+  }
+
+  remove(path: string): Promise<void> {
+    return this.#here().remove(path)
+  }
+
+  rmdir(path: string): Promise<void> {
+    return this.#here().rmdir(path)
+  }
+
+  rename(src: string, dst: string): Promise<void> {
+    return this.#here().rename(src, dst)
+  }
+
+  list(path?: string, opts?: { recursive?: boolean }): Promise<string[]> {
+    return this.#here().list(path, opts)
+  }
+
+  listDetailed(path?: string, opts?: { recursive?: boolean }): Promise<FileInfo[]> {
+    return this.#here().listDetailed(path, opts)
   }
 }

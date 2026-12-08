@@ -126,7 +126,7 @@ export class WorldFS implements FileSystem {
   async chdir(path: string): Promise<void> {
     const abs = resolve(path, this.#cwd)
     if (!(await this.#isDir(abs))) {
-      throw new FsError((await this.exists(path)) ? 'ENOTDIR' : 'ENOENT', path)
+      throw new FsError((await this.#record(abs)) !== undefined ? 'ENOTDIR' : 'ENOENT', path)
     }
     this.#cwd = abs
   }
@@ -194,7 +194,7 @@ export class WorldFS implements FileSystem {
   async list(path = '.', opts: { recursive?: boolean } = {}): Promise<string[]> {
     const abs = resolve(path, this.#cwd)
     if (!(await this.#isDir(abs))) {
-      throw new FsError((await this.exists(path)) ? 'ENOTDIR' : 'ENOENT', path)
+      throw new FsError((await this.#record(abs)) !== undefined ? 'ENOTDIR' : 'ENOENT', path)
     }
     return [...(await this.#entriesUnder(abs, opts.recursive ?? false)).keys()].sort()
   }
@@ -202,7 +202,7 @@ export class WorldFS implements FileSystem {
   async listDetailed(path = '.', opts: { recursive?: boolean } = {}): Promise<FileInfo[]> {
     const abs = resolve(path, this.#cwd)
     if (!(await this.#isDir(abs))) {
-      throw new FsError((await this.exists(path)) ? 'ENOTDIR' : 'ENOENT', path)
+      throw new FsError((await this.#record(abs)) !== undefined ? 'ENOTDIR' : 'ENOENT', path)
     }
     const entries = await this.#entriesUnder(abs, opts.recursive ?? false)
     const names = [...entries.keys()].sort()

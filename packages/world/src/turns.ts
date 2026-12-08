@@ -28,9 +28,18 @@
  * appends it to the result instead, for a harness that can't add a
  * message. The end settles them. A turn woken for what is waiting
  * rather than by a prompt opens with `turn.opening()`.
+ *
+ * **Its scope.** Every turn attempt has a scope of its own
+ * (`turn.scope`), a resume of the same run included. The calls it
+ * starts are recorded under it in the call table attached to the
+ * workspace (`ws.attachCalls`), and a turn that ends cancelled or
+ * interrupted closes it (`CallTable.cancel`): its running calls stop,
+ * and a tool call still on its way runs nothing. Calls an earlier turn
+ * left running go on.
  */
 
 import type { CommitInfo, Worktree } from '@agex-ts/kvgit'
+import type { CallTable } from './calltable'
 import { readIndex, storeRun } from './conversation'
 import { WorldError } from './errors'
 import { type Inbox, type Note, type NoteKind, warn } from './inbox'
@@ -90,6 +99,8 @@ export interface TurnHost {
   commitPending(info: CommitInfo): Promise<string | null>
   /** The turn is over: another may open. */
   release(turn: Turn): void
+  /** The call table attached to the workspace, if one is. */
+  calls(): CallTable | null
 }
 
 export class Turn {
@@ -101,8 +112,17 @@ export class Turn {
   status: RunStatus | null = null
   /** The commit the end made; null when it made none. */
   commit: string | null = null
+  /** This attempt's scope, fresh for every turn (a resume of the same
+   *  run included): the calls it starts are recorded under it
+   *  (`Call.scope`), and `CallTable.cancel({ scopes: [turn.scope] })`
+   *  stops them. A turn that ends cancelled or interrupted closes it
+   *  itself. */
+  readonly scope: string = `turn-${hex(6)}`
   #runId: string | null
   #ending = false
+  /** The naming of the run on the calls already started, while it
+   *  lands. */
+  #naming: Promise<void> | null = null
   readonly #host: TurnHost
 
   /** @internal Opened by `ws.turn`. */
@@ -131,6 +151,12 @@ export class Turn {
       throw new WorldError(`this turn's run is ${this.#runId}; it can't be ${runId} too`)
     }
     this.#runId = runId
+    // A naming that fails leaves the calls findable by scope.
+    this.#naming =
+      this.#host
+        .calls()
+        ?.bindRun(this.scope, runId)
+        .catch((e) => warn(`naming run ${runId} on its calls failed`, e)) ?? null
   }
 
   // ---------- delivery ----------
@@ -269,6 +295,10 @@ export class Turn {
     if (this.#ending) throw new WorldError('this turn already ended: another end is landing it')
     this.#ending = true
     try {
+      await this.#naming
+      // Before the workspace's queue: a call running in place holds it
+      // until a kill stops it.
+      if (status === 'cancelled' || status === 'interrupted') await this.#closeScope()
       return await this.#host.run('turn', async (wt) => {
         if (opts.body !== undefined || 'record' in opts) {
           try {
@@ -299,6 +329,16 @@ export class Turn {
       this.status = status
       this.#ending = false
       this.#host.release(this)
+    }
+  }
+
+  /** Stop the calls this attempt started, and refuse any it starts from
+   *  now on (`CallTable.cancel`). */
+  async #closeScope(): Promise<void> {
+    try {
+      await this.#host.calls()?.cancel({ scopes: [this.scope] })
+    } catch (e) {
+      warn(`closing turn ${this.#runId ?? '(unnamed)'}'s scope failed`, e)
     }
   }
 
@@ -384,3 +424,8 @@ export type TurnEvent =
     }
   | { readonly kind: 'Usage'; readonly inputTokens: number; readonly cachedTokens?: number }
   | { readonly kind: 'RunEnded'; readonly status: RunStatus; readonly message: string | null }
+
+function hex(bytes: number): string {
+  const raw = globalThis.crypto.getRandomValues(new Uint8Array(bytes))
+  return Array.from(raw, (b) => b.toString(16).padStart(2, '0')).join('')
+}

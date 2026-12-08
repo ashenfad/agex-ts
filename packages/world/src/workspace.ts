@@ -36,6 +36,7 @@ import {
 } from './agentgit'
 import { AttachFS, SubtreeFS } from './attach'
 import { WorkspaceCache } from './cache'
+import type { CallTable } from './calltable'
 import { WorkspaceCompaction } from './compaction'
 import {
   WorkspaceConversation,
@@ -379,7 +380,10 @@ export class Workspace {
   #shellCall: symbol | null = null
   /** The turn open on this workspace, if any. */
   #turn: Turn | null = null
+  /** The last turn, while none is open, if it was stopped. */
+  #stopped: Turn | null = null
   #inbox: Inbox | null = null
+  #calls: CallTable | null = null
   readonly #secrets: Secrets
   /** The profile with its fixed secrets as they were at open. */
   readonly #profile: Profile
@@ -689,6 +693,28 @@ export class Workspace {
     return this.#turn
   }
 
+  /** The turn a call starting now belongs to, whose scope and run its
+   *  row records: the open turn; with none open, the last turn if it
+   *  was stopped (ended cancelled or interrupted), so a tool call still
+   *  on its way from it finds that scope closed rather than running
+   *  outside any turn; else null. */
+  turnForCall(): Turn | null {
+    return this.#turn ?? this.#stopped
+  }
+
+  /** The call table attached with {@link attachCalls}, if any. */
+  get calls(): CallTable | null {
+    return this.#calls
+  }
+
+  /** Make `table` the one this workspace's turns record their calls
+   *  in: a turn names its run on its calls there, and a turn that ends
+   *  cancelled or interrupted stops its calls there. Null detaches. The
+   *  table stays its creator's to close. */
+  attachCalls(table: CallTable | null): void {
+    this.#calls = table
+  }
+
   /**
    * Open a turn for one run (see `Turn`). The run's id may come later
    * (`turn.bind`); resuming one names it.
@@ -716,13 +742,17 @@ export class Workspace {
         run: (op, fn) => this.#run(op, fn),
         commitPending: (info) => this.#commitPending(info),
         release: (t) => {
-          if (this.#turn === t) this.#turn = null
+          if (this.#turn !== t) return
+          this.#turn = null
+          this.#stopped = t.status === 'cancelled' || t.status === 'interrupted' ? t : null
         },
+        calls: () => this.#calls,
       },
       runId,
       opts,
     )
     this.#turn = turn
+    this.#stopped = null
     return turn
   }
 

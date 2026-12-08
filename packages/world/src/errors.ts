@@ -68,3 +68,12 @@ export class CommitConflictError extends WorldError {
 export class UnknownCallError extends WorldError {
   override readonly name: string = 'UnknownCallError'
 }
+
+/** A call was started in a turn attempt that was stopped.
+ *  `CallTable.cancel({ scopes })` closes a turn's scope, and a turn that
+ *  ends cancelled or interrupted closes its own: a call starting in it
+ *  afterwards (a tool call already on its way when the stop came) is
+ *  refused, and runs nothing. */
+export class ScopeClosedError extends WorldError {
+  override readonly name: string = 'ScopeClosedError'
+}

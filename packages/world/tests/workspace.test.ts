@@ -1,6 +1,6 @@
 import { TagExistsError, UnknownTagError } from '@agex-ts/kvgit'
 import { FsError } from '@agex-ts/termish'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   CONVERSATION_PREFIX,
   CommitConflictError,
@@ -452,6 +452,24 @@ describe.each(BACKENDS)('on %s', (_, make) => {
       expect(await store.clean({ minAge: 10 })).toBe(0)
       clock += 60
       expect(await store.clean({ minAge: 10 })).toBeGreaterThan(0)
+    })
+
+    it('drops the inbox of each session whose branch went, when a delete fails partway', async () => {
+      await (await store.open('a')).close()
+      await (await store.open('b')).close()
+      await store.inbox('a').put('for a')
+      await store.inbox('b').put('for b')
+      const remove = store.repo.branches.delete.bind(store.repo.branches)
+      vi.spyOn(store.repo.branches, 'delete').mockImplementation(async (name) => {
+        if (name === 'b') throw new Error('refused')
+        return remove(name)
+      })
+      await expect(store.delete(['a', 'b'])).rejects.toThrow('refused')
+      vi.restoreAllMocks()
+      expect(await store.exists('a')).toBe(false)
+      expect(await store.exists('b')).toBe(true)
+      expect(await store.inbox('a').pending()).toEqual([])
+      expect((await store.inbox('b').pending()).map((n) => n.text)).toEqual(['for b'])
     })
 
     it('deletes names only, leaving their commits for clean', async () => {

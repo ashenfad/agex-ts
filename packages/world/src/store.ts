@@ -216,6 +216,8 @@ export class Store {
    * go: the commits nothing else keeps stay until {@link clean} collects
    * them, so a delete is quick however much the sessions hold. A
    * workspace still open on a deleted session fails its next commit.
+   * A delete that fails partway still drops the inbox and calls of each
+   * session whose branch went.
    *
    * @throws UnknownSessionError if one doesn't exist; nothing is
    *   deleted then.
@@ -225,13 +227,20 @@ export class Store {
     for (const name of names) {
       if (!(await this.exists(name))) throw new UnknownSessionError(name)
     }
-    const tags = await this.repo.tags.list()
-    for (const name of names) {
-      for (const tag of tags) if (tag.startsWith(`${name}/`)) await this.repo.tags.delete(tag)
-      await this.repo.branches.delete(name)
+    const gone: string[] = []
+    try {
+      const tags = await this.repo.tags.list()
+      for (const name of names) {
+        for (const tag of tags) if (tag.startsWith(`${name}/`)) await this.repo.tags.delete(tag)
+        await this.repo.branches.delete(name)
+        gone.push(name)
+      }
+    } finally {
+      if (gone.length > 0) {
+        await dropInboxes(this.#kv, gone)
+        await dropCalls(this.#kv, gone)
+      }
     }
-    await dropInboxes(this.#kv, names)
-    await dropCalls(this.#kv, names)
   }
 
   /** @internal Delete a scratch session a call ran on: its branch, tags,

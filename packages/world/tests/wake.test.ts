@@ -68,6 +68,8 @@ describe('the policy', () => {
       wake.ended(status)
       expect(wake.on).toBe(false)
       expect(await wake.next(inbox)).toEqual({ kind: 'idle' }) // queued messages wait too
+      await inbox.put('one after the stop')
+      expect(await wake.next(inbox)).toEqual({ kind: 'idle' }) // the host says when it heard
       wake.heard()
       expect((await wake.next(inbox)).kind).toBe('message')
     })

@@ -18,7 +18,9 @@
  * - **A turn that was stopped stays stopped.** After a turn ends
  *   without completing (cancelled, failed, interrupted) nothing starts
  *   another on the principal's behalf, queued messages included, until
- *   the principal speaks again.
+ *   the principal speaks again. The host says so with {@link Wake.heard}:
+ *   it is the one that knows a person typed something, while a note
+ *   in the inbox may have been queued before the stop.
  *
  * {@link Wake} holds that state and {@link Wake.next} reads the inbox
  * and says what comes next. It starts nothing: the embedder runs the
@@ -101,12 +103,15 @@ export class Wake {
   }
 
   /** Whether waking is on: off from a turn that did not complete until
-   *  the principal speaks. */
+   *  {@link heard}. */
   get on(): boolean {
     return this.#on
   }
 
-  /** The principal spoke: waking is on again, with a full budget. */
+  /** The principal spoke: waking is on again, with a full budget. A
+   *  host calls it when the person sends something (whether it starts a
+   *  turn with it or puts it in the inbox), and the only thing that
+   *  turns waking back on after a stop. */
   heard(): void {
     this.#on = true
     this.#left = this.budget
@@ -123,7 +128,8 @@ export class Wake {
   }
 
   /**
-   * What comes next, read off what `inbox` holds pending.
+   * What comes next, read off what `inbox` holds pending. While waking
+   * is off it reads nothing and says `idle`, principal notes included.
    *
    * A `message` refills the budget, as the principal speaking does (with
    * `refill: false` it spends one instead); a `woken` spends one.

@@ -11,8 +11,7 @@ move into `design.md` and this file goes, as `plan.md` did.
 
 The phasing is decided: the world foundation and the loop's delegation
 first, since 0.21 keeps delegates in the call table; calls on forks,
-detach and `ws-ps` after. The decisions marked **proposed** are open
-for markup.
+detach and `ws-ps` after. The decisions below were settled in review.
 
 ## Where things stand
 
@@ -36,8 +35,9 @@ for markup.
 
 ## Decisions
 
-- **Phased (decided).** Phase 1, then the loop's A1 and A2 and the
-  studio's S1; Phase 2 with A3 and S2 later.
+- **Phased, as one stack (decided).** Phase 1 with the loop's A1 and
+  A2 is one linear stack of PRs with no release in between; the
+  studio's S1 follows it. Phase 2 with A3 and S2 later, the same way.
 - **Device-local state (decided).** Call tables and shared inboxes live
   in the store's raw KV, as media does, and sync leaves them alone: a
   checkout unsays rows rather than rewinding them, and beats and leases
@@ -58,17 +58,22 @@ for markup.
   30 s and 300 s: they decide where Web Locks are missing, and they
   give `ws-ps` how long a call has gone without one. Web Locks are per
   origin, as the device-local tables are.
-- **Notes apart ship early (proposed).** A1 lands with Phase 1: it is
-  the change a person notices.
+- **Notes apart first (decided).** A1 is the bottom of the stack: it
+  needs nothing from the rest (today's in-memory inbox is enough, text
+  only until W1 brings images), it is the change a person notices, and
+  every later slice is then written against the loop as it ends up.
 - **Semantics, not bytes,** as for the rest of the world: rows and
   notes need not be byte-compatible with nontainer's, but the corpus
   scenarios must pass as written.
 
 ## Phase 1: the world foundation
 
-Each slice is a PR with a changeset, ported from the nontainer modules
-named, with nontainer's tests as the checklist. All of it is breaking
-for the world's API, which is fine: agex-studio is the only embedder.
+Each slice is a PR in the stack, with a changeset, ported from the
+nontainer modules named, with nontainer's tests as the checklist. The
+world and agex-ts share the repo, so each PR keeps agex-ts building and
+passing: W4 moves agex-ts's delegation onto the new `Sessions` as far as
+it must, and A2 finishes it. All of it is breaking for the world's API,
+which is fine: agex-studio is the only embedder.
 
 **W1. A durable inbox** (`nontainer/inbox.py`; docs/api/inbox.md;
 CHANGELOG 0.18, 0.19, 0.21). Size M.
@@ -210,14 +215,22 @@ model). Size L.
 
 ## Order and releases
 
-W1 → W2 → W3 → W4 → W5 → W6 → W7, with A1 able to start once W1 lands
-and A2 after W4. S1 follows A2. Phase 2 starts once S1 is merged.
+One linear stack of PRs in agex-ts, built with `gh stack`:
 
-Before a world or agex-ts release, agex-studio runs against the
-unreleased packages, linked from a local build. nontainer 0.21.0
-shipped without that check, and the studio port then found a missing
-public `collect` and a cancel reply that said the wrong thing; both
-needed 0.21.1.
+A1 → W1 → W2 → W3 → W4 → W5 → W6 → W7 → A2
+
+No release in between. CI runs on every pull request whatever its base,
+and the changesets gather on the stack until the one release takes them
+in. agex-studio's S1 is written against the stack's tip, with the world
+and agex-ts linked from a local build. Once S1 passes there (its tests
+and a real-model smoke), the stack is released as one world and one
+agex-ts release, and S1 raises its floors to them. Phase 2 (C1 → C2 → C3
+→ A3) is a second stack after that, with S2 following it the same way.
+
+Nothing is released before agex-studio has run against it. nontainer
+0.21.0 shipped without that check, and the studio port then found a
+missing public `collect` and a cancel reply that said the wrong thing;
+both needed 0.21.1.
 
 ## Expect these
 

@@ -183,6 +183,7 @@ export {
   WorkspaceConversation,
 } from './conversation'
 export {
+  type DeliverOptions,
   type DeliveredNote,
   type EndOptions,
   RUN_STATUSES,
@@ -196,19 +197,35 @@ export {
   statusOf,
 } from './turns'
 export {
+  type AttemptOptions,
   DONE_TTL,
+  INBOX_PREFIX,
   Inbox,
+  type InboxChange,
   type InboxOptions,
+  type InboxRow,
+  type InboxStore,
+  KvInboxStore,
   MARK,
+  MAX_HOLD,
+  MAX_ID_LENGTH,
+  MemoryInboxStore,
   type Note,
+  type NoteImage,
   type NoteKind,
   type NoteOptions,
   type NoteState,
+  type PutOptions,
   type RenderOptions,
+  type WaitOptions,
   defaultFrame,
+  dropInboxes,
+  imagesLine,
+  noteImages,
   render as renderNotes,
   split as splitNotes,
 } from './inbox'
+export { BEAT_EVERY, type Liveness, ORPHAN_AFTER, webLocks } from './liveness'
 export {
   type ActionOptions,
   type Answer,

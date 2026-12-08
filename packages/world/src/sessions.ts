@@ -507,8 +507,9 @@ export class Sessions {
     if (opts.resume !== undefined) {
       const sent = this.#send(task, opts.resume, opts)
       if (sent !== null) {
-        if (opts.wait === true) return this.#waitJob(sent.name, opts.signal)
-        return sent
+        await sent.queued
+        if (opts.wait === true) return this.#waitJob(sent.job.name, opts.signal)
+        return sent.job
       }
     }
     let name: string
@@ -720,7 +721,10 @@ export class Sessions {
       this.#uncollected.add(name)
     }
     this.#jobs.set(name, job)
-    this.#inboxes.get(name)?.retire(unanswered.map((a) => a.id))
+    this.#inboxes
+      .get(name)
+      ?.retire(unanswered.map((a) => a.id))
+      .catch((e) => warn(`sessions: the asks to ${name} could not be withdrawn`, e))
     const token = this.#busy.get(name)
     if (token !== undefined) this.#aborts.get(token)?.abort()
     this.#notify()
@@ -1030,12 +1034,17 @@ export class Sessions {
 
   /**
    * Send `task` to the run in flight on `resume`, as a note in the
-   * child's inbox, and record it on the job; null when no run is in
-   * flight, and the ask starts one of its own. The note and the record
-   * are one step with no await, so the run's landing finds every ask
-   * sent to it.
+   * child's inbox, and record it on the job; the job, and the put to
+   * wait for. Null when no run is in flight, and the ask starts one of
+   * its own. The put is queued and the ask recorded in one step with no
+   * await, so the run's landing finds every ask sent to it; an ask whose
+   * note never arrives is carried into the next run, as an unread one is.
    */
-  #send(task: string, resume: string, opts: AskOptions): Job | null {
+  #send(
+    task: string,
+    resume: string,
+    opts: AskOptions,
+  ): { job: Job; queued: Promise<unknown> } | null {
     const name = this.#resolve(resume)
     const job = this.#jobs.get(name)
     const token = this.#busy.get(name)
@@ -1063,18 +1072,20 @@ export class Sessions {
     const run = runId(token)
     const id = askId(run)
     const now = this.#now()
-    this.#inboxOf(name).put(task, {
-      id,
-      kind: 'principal',
-      label: `session ${this.#ws.session}, which delegated this task to you`,
-    })
+    const queued = this.#inboxOf(name)
+      .put(task, {
+        id,
+        kind: 'principal',
+        label: `session ${this.#ws.session}, which delegated this task to you`,
+      })
+      .catch((e) => warn(`sessions: an ask to ${name} could not be queued`, e))
     const sent: Job = {
       ...job,
       touched: now,
       asks: [...job.asks, { id, task, state: 'sent', asked: now, run }],
     }
     this.#jobs.set(name, sent)
-    return sent
+    return { job: sent, queued }
   }
 
   /** Wait for job `name`'s answer, through every run that goes on with
@@ -1258,7 +1269,7 @@ export class Sessions {
         text: `${answer.text}\n\n[the delegate answered, and its work could not be landed: ${errorText(e)}]`,
         branch: name,
       }
-      settled = this.#record(name, settled, token)
+      settled = await this.#record(name, settled, token)
     }
     await this.#announce(name, settled, token)
     return settled
@@ -1296,7 +1307,7 @@ export class Sessions {
           (await child.index.sourceState(child.session, child.head)).uncommitted.length > 0,
         provenance: await this.#provenance(answer, child, name, base, commit),
       }
-      return this.#record(name, landed, token)
+      return await this.#record(name, landed, token)
     } finally {
       await child.close()
     }
@@ -1408,7 +1419,8 @@ export class Sessions {
   /**
    * Store the answer and close the job out, or carry its unread asks
    * into the next run; the answer as recorded. Nothing is written for a
-   * job cancelled first: the check and the write are one step.
+   * job cancelled first, and the job reads as answering from the check
+   * on, so a cancel that comes while the asks are retired finds it so.
    *
    * The runner has returned, so nothing reads the child's inbox for this
    * run any more. Every ask sent to it is `read` if its note was
@@ -1418,18 +1430,34 @@ export class Sessions {
    * next run of the job together; on a helper closing, no run starts,
    * and they are left unanswered and named in the answer.
    */
-  #record(name: string, answer: Answer, token: number): Answer {
-    const job = this.#jobs.get(name)
-    if (job === undefined || job.status === 'cancelled') return answer
+  async #record(name: string, answer: Answer, token: number): Promise<Answer> {
+    const checked = this.#jobs.get(name)
+    if (checked === undefined || checked.status === 'cancelled') return answer
     if (this.#current.get(name) !== token) return answer
     const run = runId(token)
     const inbox = this.#inboxes.get(name)
-    const ours = job.asks.filter((a) => a.run === run)
+    // Read ones settled, unread ones withdrawn: none is delivered again.
+    // Each ask's state as it was retired says which it was; an ask sent
+    // while the others were retired is retired in turn.
     const seen = new Map<string, NoteState>()
-    for (const ask of ours) {
-      const state = inbox?.state(ask.id) ?? null
-      if (state !== null) seen.set(ask.id, state)
+    const asked = new Set<string>()
+    const landing = this.#landing.has(name)
+    this.#landing.add(name)
+    try {
+      for (;;) {
+        const fresh = (this.#jobs.get(name)?.asks ?? [])
+          .filter((a) => a.run === run && !asked.has(a.id))
+          .map((a) => a.id)
+        if (fresh.length === 0) break
+        for (const id of fresh) asked.add(id)
+        if (inbox === undefined) continue
+        for (const [id, state] of await inbox.retire(fresh)) seen.set(id, state)
+      }
+    } finally {
+      if (!landing) this.#landing.delete(name)
     }
+    const job = this.#jobs.get(name)
+    if (job === undefined || job.status === 'cancelled') return answer
     const next = this.#closed ? null : this.#token + 1
     const [asks, carried, unanswered] = markAsks(
       job.asks,
@@ -1437,8 +1465,6 @@ export class Sessions {
       run,
       next === null ? null : runId(next),
     )
-    // Read ones settled, unread ones withdrawn: none is delivered again.
-    inbox?.retire(ours.map((a) => a.id))
     if (carried.length > 0 && next !== null) {
       const args = this.#runArgs.get(token) ?? { runner: this.#runner, budget: this.#budget }
       this.#priors.set(name, [...(this.#priors.get(name) ?? []), answer])
@@ -1678,12 +1704,12 @@ export async function untilSettled(
 ): Promise<Settled> {
   const maxWakes = opts.maxWakes ?? 10
   const poll = opts.poll ?? POLL
-  const spent = (reply: string, wakes: number, outstanding: string[]) =>
-    settled(reply, wakes, outstanding, inbox?.pending().length ?? 0)
+  const spent = async (reply: string, wakes: number, outstanding: string[]) =>
+    settled(reply, wakes, outstanding, (await inbox?.pending())?.length ?? 0)
   let reply = await runTurn(opts.prompt)
   let wakes = 0
   for (;;) {
-    const pending = inbox !== null && inbox.pending().length > 0
+    const pending = inbox !== null && (await inbox.pending()).length > 0
     const outstanding = sessions?.outstanding() ?? []
     if (!pending && outstanding.length === 0) return settled(reply, wakes, [], 0)
     if (wakes >= maxWakes) return spent(reply, wakes, outstanding)
@@ -1807,15 +1833,19 @@ export function renderAnswer(answer: Answer): string {
  * it as a source: `ws.turn(id, {inbox, sources: [(inbox) =>
  * answerNotes(sessions, inbox)]})`.
  */
-export function answerNotes(sessions: Pick<Sessions, 'take'>, inbox: Inbox): Note[] {
-  return sessions.take().map(([name, answer]) =>
-    inbox.deliverNow(renderAnswer(answer), {
-      kind: 'mechanism',
-      label: `delegate ${name}`,
-      job: name,
-      answer,
-    }),
-  )
+export async function answerNotes(sessions: Pick<Sessions, 'take'>, inbox: Inbox): Promise<Note[]> {
+  const notes: Note[] = []
+  for (const [name, answer] of sessions.take()) {
+    notes.push(
+      await inbox.deliverNow(renderAnswer(answer), {
+        kind: 'mechanism',
+        label: `delegate ${name}`,
+        job: name,
+        answer,
+      }),
+    )
+  }
+  return notes
 }
 
 /** One `sessions` tool call's arguments, as the model sends them. */

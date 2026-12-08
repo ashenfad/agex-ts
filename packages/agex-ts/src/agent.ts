@@ -226,8 +226,10 @@ export class Agent {
 
 export interface SessionOptions {
   /** Notes for the running turn, each sent to the model after the next
-   *  round's tool results. The embedder's, so it outlives an agent
-   *  replaced between turns. */
+   *  round's tool results. The session's shared inbox (`ws.inbox()`)
+   *  unless one is given, so a note any tab or worker on the store puts
+   *  reaches it, and outlives an agent replaced between turns; an
+   *  in-memory one on a frozen or closed workspace, which has none. */
   readonly inbox?: Inbox
   /** Tools of the embedder's own, in the world's tool shape; one named
    *  like a world tool replaces it. */
@@ -310,7 +312,7 @@ export class Session {
   constructor(agent: Agent, ws: Workspace, opts: SessionOptions = {}) {
     this.agent = agent
     this.ws = ws
-    this.inbox = opts.inbox ?? new Inbox()
+    this.inbox = opts.inbox ?? (ws.frozen || ws.closed ? new Inbox() : ws.inbox())
     this.#vision = opts.toolOptions?.vision ?? false
     this.#media = opts.media ?? null
     this.#mediaStore = opts.media?.store ?? ws.store.media
@@ -658,7 +660,7 @@ export class Session {
     try {
       push({ kind: 'RunStarted', runId })
       if (opts.wake === true) {
-        const opening = await turn.opening()
+        const opening = await turn.opening({ vision: this.#vision })
         messages.push({
           id: newId(),
           role: 'user',
@@ -788,7 +790,7 @@ export class Session {
           if (!done) {
             // a run that is done has no round left to read them in: they
             // wait for the next turn
-            const delivered = await turn.deliverApart()
+            const delivered = await turn.deliverApart({ vision: this.#vision })
             if (delivered.notes.length > 0) {
               push({ kind: 'Delivered', notes: delivered.notes.map(deliveredNote) })
               held.push(delivered.text)

@@ -199,7 +199,7 @@ describe('a turn', () => {
 
   it("delivers a note queued mid-turn with the next tool result, in a message of its own after the round's results", async () => {
     const session = agent([writes('/workspace/a.txt', 'A'), says('ok')]).session(ws)
-    const note = session.inbox.put('also mention the date')
+    const note = await session.inbox.put('also mention the date')
     const outcome = await session.say('write a')
     expect(kinds(outcome.events)).toEqual([
       'RunStarted',
@@ -219,7 +219,7 @@ describe('a turn', () => {
     expect(messageText(messages[3] as Message)).toBe(
       session.inbox.render([note], { marked: false }),
     )
-    expect([session.inbox.pending(), session.inbox.delivered()]).toEqual([[], []])
+    expect([await session.inbox.pending(), await session.inbox.delivered()]).toEqual([[], []])
   })
 
   it('reads a failed tool call back to the model', async () => {
@@ -540,10 +540,34 @@ describe('inbox', () => {
     const inbox = new Inbox()
     const first = agent([says('one')]).session(ws, { inbox })
     await first.say('go')
-    inbox.put('for the next agent')
+    await inbox.put('for the next agent')
     const second = agent([writes('/workspace/a.txt', 'A'), says('two')]).session(ws, { inbox })
     const outcome = await second.say('go')
     expect(outcome.events.some((e) => e.kind === 'Delivered')).toBe(true)
+  })
+
+  it("is the session's shared inbox unless one is given", async () => {
+    const session = agent([writes('/workspace/a.txt', 'A'), says('ok')]).session(ws)
+    expect(session.inbox).toBe(ws.inbox())
+    // another tab on the store puts a note
+    await store.inbox(ws.session).put('from the other tab')
+    const outcome = await session.say('write a')
+    const delivered = outcome.events.find((e) => e.kind === 'Delivered')
+    expect(delivered?.kind === 'Delivered' && delivered.notes.map((n) => n.text)).toEqual([
+      'from the other tab',
+    ])
+    expect(await store.inbox(ws.session).pending()).toEqual([])
+  })
+
+  it('names the images a note carries, or says they were left out', async () => {
+    const png = new Uint8Array([137, 80, 78, 71])
+    const blind = agent([writes('/workspace/a.txt', 'A'), says('ok')]).session(ws)
+    await blind.inbox.put('see this', { images: [{ png, label: 'chart' }] })
+    await blind.say('go')
+    const told = (await blind.runs())[0]?.messages ?? []
+    expect(messageText(told[3] as Message)).toContain(
+      '[1 image (chart) came with this note, left out because this model takes no images]',
+    )
   })
 })
 

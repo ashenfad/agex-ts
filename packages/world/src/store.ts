@@ -8,6 +8,7 @@ import {
 } from '@agex-ts/kvgit'
 import { UnknownSessionError } from './errors'
 import { Patterns } from './ignore'
+import { Inbox, type InboxOptions, dropInboxes } from './inbox'
 import { WORLD_MERGE_FNS, WORLD_MERGE_PREFIXES } from './layout'
 import { MediaStore } from './media'
 import {
@@ -58,12 +59,15 @@ export class Store {
   /** Bytes kept once for every session, outside their histories: the
    *  full images a run record refers to (see `media.ts`). */
   readonly media: MediaStore
+  readonly #kv: KVStore
 
   private constructor(
+    kv: KVStore,
     repo: Repo<unknown>,
     traces: ReadonlyMap<string, TraceSource>,
     media: MediaStore,
   ) {
+    this.#kv = kv
     this.repo = repo
     this.tags = new StoreTags(this)
     this.traces = traces
@@ -78,7 +82,7 @@ export class Store {
       ...(opts.now !== undefined && { now: opts.now }),
     })
     const media = new MediaStore(kv, opts.now)
-    return new Store(repo, new Map(Object.entries(opts.traces ?? {})), media)
+    return new Store(kv, repo, new Map(Object.entries(opts.traces ?? {})), media)
   }
 
   /**
@@ -99,6 +103,21 @@ export class Store {
     return Workspace._live(this, session, settings, wt)
   }
 
+  /**
+   * Session `session`'s inbox: notes for its agent that every tab and
+   * worker on this store sees, and that outlive them. Kept in the
+   * store's KV beside the sessions and outside every one, so restoring
+   * the session to an earlier commit unsends nothing; deleting the
+   * session deletes its inbox, and a fork starts with an empty one.
+   * Each call returns a new object on the same notes, with an attempt
+   * and leases of its own; `ws.inbox()` keeps one per workspace. `opts`
+   * belong to the object returned, not to the notes.
+   */
+  inbox(session: string, opts: Omit<InboxOptions, 'store'> = {}): Inbox {
+    checkSessionName(session)
+    return Inbox.shared(this.#kv, session, opts)
+  }
+
   /** Every session's id, sorted. */
   async sessions(): Promise<string[]> {
     return (await this.repo.branches.list()).filter(isSessionName).sort()
@@ -109,9 +128,9 @@ export class Store {
   }
 
   /**
-   * Delete sessions with their tags, then collect what nothing else
-   * keeps. A workspace still open on a deleted session fails its next
-   * commit.
+   * Delete sessions with their tags and inboxes, then collect what
+   * nothing else keeps. A workspace still open on a deleted session
+   * fails its next commit.
    *
    * @param opts.minAge Commits younger than this many seconds stay
    *   (default an hour).
@@ -128,6 +147,7 @@ export class Store {
       for (const tag of tags) if (tag.startsWith(`${name}/`)) await this.repo.tags.delete(tag)
       await this.repo.branches.delete(name)
     }
+    await dropInboxes(this.#kv, names)
     await this.repo.gc({ minAge: opts.minAge ?? DEFAULT_MIN_AGE })
   }
 

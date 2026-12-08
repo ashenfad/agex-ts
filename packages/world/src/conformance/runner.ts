@@ -234,12 +234,11 @@ export async function runScenario(
     })
   }
   let session = await openSession(ws)
-  clock.onEvent((event) => {
+  clock.onEvent(async (event) => {
     if (delegates !== null) return delegates.fire(event, session, helper as Sessions)
     if (event.what === 'cancel') session.cancel()
-    else if (event.what === 'queue_note') session.inbox.put(event.text)
+    else if (event.what === 'queue_note') await session.inbox.put(event.text)
     else throw new Error(`a ${event.what} event needs delegation`)
-    return undefined
   })
 
   const turns: TurnEvent[][] = []
@@ -296,8 +295,8 @@ export async function runScenario(
       runs: await session.runs(),
       commits: commits.reverse(),
       inbox: {
-        pending: session.inbox.pending().length,
-        delivered: session.inbox.delivered().length,
+        pending: (await session.inbox.pending()).length,
+        delivered: (await session.inbox.delivered()).length,
       },
       exhausted: clock.exhausted || delegatesRanOut,
       sent,

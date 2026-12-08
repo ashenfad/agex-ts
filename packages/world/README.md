@@ -373,7 +373,8 @@ its kernel serves the next call.
   pending on its fork are part of its change.
 - `ws.interrupt()` doesn't reach a forked call; a kill of its row stops
   it and drops its change (`… Nothing it changed was applied to the
-  workspace.`). `ws.close()` waits for a running one to land.
+  workspace.`). `ws.close()` waits for a running one to land and for
+  its row to record how it ended.
 - Runs in place instead: a frozen workspace, one whose calls don't
   commit (`autocommit` off), one with trees attached
   (`ws.files.attach`), which belong to the open workspace and not to its
@@ -400,6 +401,10 @@ inbox saying how it ended, with its result (cut at `END_INLINE`
 characters, `ws-ps out` printing the rest) and the images it
 returned. The tool's description says a call can come back still
 running. With nobody speaking, every call returns its own result.
+With `calls: 'fork'`, `terminal` and `run_ts` calls on a scratch
+session detach the same way, since they hold the workspace only to
+start and to land: when one ends, its change lands, or stays held on
+its scratch session, and its note says which.
 `toolset.settle()` waits for the calls still running to end and be
 told of.
 

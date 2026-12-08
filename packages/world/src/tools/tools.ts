@@ -14,15 +14,20 @@
  * say how to name a call ({@link Tool.summary}), are rows in the
  * workspace's call table: `ws-ps` lists them, and a kill stops one.
  *
- * **Detaching.** With `detach` (and an inbox), a call of an embedder's
- * tool that holds no workspace ({@link Tool.detachable}) listens to the
- * inbox while it runs. Once a note from the person the agent works for
- * (a `principal` note) has waited a grace window ({@link DETACH_GRACE}),
- * the call returns a stand-in that says it still runs, the loop delivers
- * the note with it, and the agent can answer at once. The call goes on,
+ * **Detaching.** With `detach` (and an inbox), a call that holds no
+ * workspace listens to the inbox while it runs: a call of an embedder's
+ * tool that says so ({@link Tool.detachable}), and, with `calls: 'fork'`,
+ * a `terminal` or `run_ts` call on a scratch session, which holds the
+ * workspace only to start and to land. Once a note from the person the
+ * agent works for (a `principal` note) has waited a grace window
+ * ({@link DETACH_GRACE}), the call returns a stand-in that says it
+ * still runs, the loop delivers the note with it, and the agent can
+ * answer at once. The call goes on,
  * and when it ends puts a `mechanism` note in the inbox saying how it
- * ended, with its result and the images it returned. With nobody
- * speaking, every call returns its own result.
+ * ended, with its result and the images it returned; a forked call's
+ * change lands first, or stays held on its scratch session, and the
+ * note says which. With nobody speaking, every call returns its own
+ * result.
  *
  * A note delivered with one call's result counts as waiting until the
  * model is sent it ({@link Toolset.unread}, {@link Toolset.read}): the
@@ -151,12 +156,13 @@ export interface ToolOptions {
    *  it. Needed for `detach` and `wakes`. */
   readonly inbox?: Inbox
   /**
-   * Let a call of a {@link Tool.detachable} tool come back before it
-   * ends, when a `principal` note waits in `inbox`: `true` once the note
-   * has waited {@link DETACH_GRACE}, a number of milliseconds for
-   * another grace window. The call returns a stand-in, runs on, and puts
-   * a note in `inbox` saying how it ended. Also the grace window a
-   * `sessions` wait gives a note before it ends.
+   * Let a call of a {@link Tool.detachable} tool, and a `terminal` or
+   * `run_ts` call on a scratch session (`calls: 'fork'`), come back
+   * before it ends, when a `principal` note waits in `inbox`: `true`
+   * once the note has waited {@link DETACH_GRACE}, a number of
+   * milliseconds for another grace window. The call returns a stand-in,
+   * runs on, and puts a note in `inbox` saying how it ended. Also the
+   * grace window a `sessions` wait gives a note before it ends.
    */
   readonly detach?: boolean | number
   /** The longest a `sessions` ask with `wait=true` waits, in
@@ -274,11 +280,11 @@ const text = (t: string, isError = false): ToolOutput => ({ text: t, images: [],
 /** Run a call, turning bad arguments into an error result. */
 function guarded(
   name: string,
-  call: (args: Readonly<Record<string, unknown>>) => Promise<ToolOutput>,
-): (args: Readonly<Record<string, unknown>>) => Promise<ToolOutput> {
-  return async (args) => {
+  call: (args: Readonly<Record<string, unknown>>, opts: CallOptions) => Promise<ToolOutput>,
+): (args: Readonly<Record<string, unknown>>, opts?: CallOptions) => Promise<ToolOutput> {
+  return async (args, opts) => {
     try {
-      return await call(args ?? {})
+      return await call(args ?? {}, opts ?? {})
     } catch (e) {
       if (e instanceof BadArguments) return text(`${name}: invalid arguments: ${e.message}`, true)
       throw e
@@ -307,6 +313,12 @@ interface Recorded {
 
 /** How a recorded call ended: what it returned, or what it threw. */
 type Settled = { readonly out: ToolOutput } | { readonly out: null; readonly error: unknown }
+
+/** How a detachable call's work ended, with where a forked call's
+ *  change went. */
+type Ran =
+  | { readonly out: ToolOutput; readonly landing: Landing | null }
+  | { readonly out: null; readonly landing: null; readonly error: unknown }
 
 /**
  * A workspace's tools, as an agent loop offers them: the world's, in
@@ -481,7 +493,10 @@ export class Toolset {
    * workspace's call table when one is attached, and return its result.
    * Given `detaching` (with `detach` on and a table attached), the call
    * can come back as a stand-in while it runs on (see {@link #detached});
-   * its `turn` signal, once aborted, keeps it from detaching.
+   * its `turn` signal, once aborted, keeps it from detaching. A forked
+   * call holds the workspace's close until its row records how it ended,
+   * not only until its change lands: a close that takes the store down
+   * would otherwise race that record.
    */
   async #record(
     tool: string,
@@ -509,9 +524,24 @@ export class Toolset {
       throw e
     }
     if (holds === 'workspace') live.bind(() => this.ws.interrupt({ call: live.id }))
-    if (detaching !== null && this.detach !== null) {
-      return this.#detached(table, live, tool, command, work, this.detach, detaching.turn)
+    if (detaching !== null && holds !== 'workspace' && this.detach !== null) {
+      return this.#detached(table, live, tool, command, holds, work, this.detach, detaching.turn)
     }
+    const release = holds === 'fork' ? this.ws._holdClose() : null
+    try {
+      return await this.#ran(live, tool, holds, work)
+    } finally {
+      release?.()
+    }
+  }
+
+  /** A recorded call run to its end: its result, its end recorded. */
+  async #ran(
+    live: LiveCall,
+    tool: string,
+    holds: Holds,
+    work: (recorded: Recorded, on: Workspace) => Promise<ToolOutput>,
+  ): Promise<ToolOutput> {
     const recorded: Recorded = { call: live.id, signal: live.signal }
     let out: ToolOutput
     let landing: Landing | null = null
@@ -576,22 +606,30 @@ export class Toolset {
     live: LiveCall,
     tool: string,
     command: string,
+    holds: 'fork' | 'nothing',
     work: (recorded: Recorded, on: Workspace) => Promise<ToolOutput>,
     grace: number,
     turn: AbortSignal | undefined,
   ): Promise<ToolOutput> {
     const started = Date.now()
     const race = { closed: false, detached: false }
-    let running: Promise<ToolOutput>
+    const recorded: Recorded = { call: live.id, signal: live.signal }
+    const forked = holds === 'fork'
+    // taken now: a close that comes while the call runs on waits for its
+    // row to record how it ended
+    const release = forked ? this.ws._holdClose() : null
+    let running: Promise<[ToolOutput, Landing | null]>
     try {
-      running = work({ call: live.id, signal: live.signal }, this.ws)
+      running = forked
+        ? runForked(this.ws, tool, (scratch) => work(recorded, scratch), { live })
+        : work(recorded, this.ws).then((out) => [out, null])
     } catch (e) {
       running = Promise.reject(e)
     }
     const ended: Promise<Settled> = running
       .then(
-        (out): Settled => ({ out }),
-        (error: unknown): Settled => ({ out: null, error }),
+        ([out, landing]): Ran => ({ out, landing }),
+        (error: unknown): Ran => ({ out: null, landing: null, error }),
       )
       .then(async (settled) => {
         // read with the close, in one step: no listen detaches the call
@@ -600,19 +638,32 @@ export class Toolset {
         const detached = race.detached
         // a kill from here on comes too late to stop anything
         live.release()
+        const { landing } = settled
         // a call that throws once killed was stopped, not failed
         let out: ToolOutput | null = null
         let error: unknown = null
-        if (settled.out !== null) out = live.killed ? stopped(settled.out, live.id) : settled.out
-        else if (live.killed) out = thrownOnKill(live, settled.error)
+        if (settled.out !== null) {
+          out = live.killed
+            ? stopped(settled.out, live.id, landing !== null)
+            : landing !== null
+              ? withLanding(settled.out, landing)
+              : settled.out
+        } else if (live.killed) out = thrownOnKill(live, settled.error, forked)
         else error = settled.error
         const noted =
           detached &&
           (await this.#tellEnd(table, live, tool, command, Date.now() - started, out, error))
         if (out !== null) {
-          await finish(live, live.killed ? 'killed' : 'done', {
+          const state = live.killed
+            ? 'killed'
+            : landing !== null && landing.held !== null
+              ? 'held'
+              : 'done'
+          await finish(live, state, {
             output: out.text,
             error: out.isError,
+            commit: landing?.commit ?? null,
+            held: landing?.held ?? null,
             detached,
             noted,
           })
@@ -621,6 +672,7 @@ export class Toolset {
         await finish(live, 'failed', { output: describe(error), error: true, detached, noted })
         return { out: null, error }
       })
+      .finally(() => release?.())
     this.#background.add(ended)
     const drop = () => this.#background.delete(ended)
     ended.then(drop, drop)
@@ -776,30 +828,44 @@ export class Toolset {
     }
   }
 
+  /** What `terminal` and `run_ts` descriptions add when their calls can
+   *  come back still running: on scratch sessions, with `detach` on. */
+  get #forkedDetachNote(): string {
+    if (this.detach === null || this.calls !== 'fork' || unforkable(this.ws) !== null) return ''
+    return detachNote({ wsps: this.#wsps, wakes: this.wakes })
+  }
+
   #world(opts: ToolOptions): Tool[] {
     const ws = this.ws
+    const toolset = this
     const tools: Tool[] = [
       {
         name: 'terminal',
         // read at each request: it names the secrets there are now
         get description() {
-          return terminalDescription(ws, opts.terminalPrimer)
+          return terminalDescription(ws, opts.terminalPrimer) + toolset.#forkedDetachNote
         },
         parameters: object({ command: { type: 'string' }, cwd: { type: 'string' } }, ['command']),
-        call: guarded('terminal', async (args) => {
+        call: guarded('terminal', async (args, call) => {
           const command = str(args, 'command')
           const cwd = optStr(args, 'cwd')
           const holds = this.#forks('terminal', command)
-          return this.#record('terminal', command, holds, async (recorded, on) => {
-            const result = await on.terminal(command, {
-              ...mark(recorded),
-              ...(cwd !== undefined && { cwd }),
-            })
-            return text(
-              renderTerminal(result) + cwdNote(result.cwd, cwd, ws.root),
-              result.exitCode !== 0,
-            )
-          })
+          return this.#record(
+            'terminal',
+            command,
+            holds,
+            async (recorded, on) => {
+              const result = await on.terminal(command, {
+                ...mark(recorded),
+                ...(cwd !== undefined && { cwd }),
+              })
+              return text(
+                renderTerminal(result) + cwdNote(result.cwd, cwd, ws.root),
+                result.exitCode !== 0,
+              )
+            },
+            holds === 'fork' ? { turn: call.signal } : null,
+          )
         }),
       },
       {
@@ -900,25 +966,32 @@ export class Toolset {
     tools.push({
       name: 'run_ts',
       get description() {
-        return codeDescription(ws, opts.codePrimer)
+        return codeDescription(ws, opts.codePrimer) + toolset.#forkedDetachNote
       },
       parameters: object({ code: { type: 'string' }, cwd: { type: 'string' } }, ['code']),
-      call: guarded('run_ts', async (args) => {
+      call: guarded('run_ts', async (args, call) => {
         const code = str(args, 'code')
         const cwd = optStr(args, 'cwd')
-        return this.#record('run_ts', code, this.#forks('run_ts', code), async (recorded, on) => {
-          const result = await on.runCode(code, {
-            ...mark(recorded),
-            ...(cwd !== undefined && { cwd }),
-          })
-          return {
-            text:
-              renderCode(result, { resolver: ws.settings.profile.code?.resolve !== undefined }) +
-              cwdNote(result.cwd, cwd, ws.root),
-            images: result.images,
-            isError: result.error !== null,
-          }
-        })
+        const holds = this.#forks('run_ts', code)
+        return this.#record(
+          'run_ts',
+          code,
+          holds,
+          async (recorded, on) => {
+            const result = await on.runCode(code, {
+              ...mark(recorded),
+              ...(cwd !== undefined && { cwd }),
+            })
+            return {
+              text:
+                renderCode(result, { resolver: ws.settings.profile.code?.resolve !== undefined }) +
+                cwdNote(result.cwd, cwd, ws.root),
+              images: result.images,
+              isError: result.error !== null,
+            }
+          },
+          holds === 'fork' ? { turn: call.signal } : null,
+        )
       }),
     })
     if (opts.sessions !== undefined) {

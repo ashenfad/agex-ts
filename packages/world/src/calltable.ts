@@ -1,0 +1,1092 @@
+/**
+ * The calls a session's tools run, as every tab and worker on its store
+ * sees them.
+ *
+ * A {@link CallTable} keeps one row per call a loop records with
+ * {@link CallTable.start}: its id (`t1`, `t2` and on), the tool, the
+ * start of the command, when it started and ended, what became of it,
+ * and the output the agent read. A host's stop button calls
+ * {@link CallTable.kill}, which stops a running call.
+ *
+ * Where the rows live is a {@link CallStore}. In memory
+ * ({@link MemoryCallStore}, the default) they last as long as the table.
+ * In the store's KV ({@link KvCallStore}, opened with
+ * `store.calls(session)`) they outlive the page, and every tab and worker
+ * opening the session sees the same calls: another one lists them, waits
+ * for one and reads its output, and its {@link CallTable.kill} is a
+ * request that the table running the call carries out.
+ *
+ * **Leases.** A running call's row names its `owner` (the table running
+ * it) and carries a `beat` the owner renews while the call runs. A
+ * shared table that reconciles ({@link CallTable.reconcile}) and finds a
+ * call whose beat is older than `orphanAfter` marks it `lost` and, with
+ * an inbox, tells the session's agent in a note. Where the platform has
+ * Web Locks, the owner holds one named by its token for as long as it
+ * lives (`liveness.ts`), and a call whose owner's lock nobody holds is
+ * lost at once: a closed or reloaded tab's calls settle without waiting
+ * out `orphanAfter`. Reading the table never changes it:
+ * {@link CallTable.calls}, {@link CallTable.get} and
+ * {@link CallTable.output} are only reads. A table reconciles when it
+ * starts a call, kills or waits for one, and on its watcher's beat while
+ * it runs calls; a host reconciles on its own for news of calls nobody
+ * here is running (on opening a session after a reload, say). The owner
+ * is a fencing token: a forked call lands only while its row is still
+ * running and still names its owner, so a call that was merely slow
+ * lands nothing over the loss.
+ */
+
+import type { KVStore } from '@agex-ts/kvgit'
+import { UnknownCallError } from './errors'
+import { CALLS_LABEL, type Inbox, warn } from './inbox'
+import {
+  type Decide,
+  type Document,
+  KvDocument,
+  MemoryDocument,
+  compactJson,
+  dropPrefixes,
+} from './kvdoc'
+import { BEAT_EVERY, type Liveness, ORPHAN_AFTER, webLocks } from './liveness'
+
+/** Where a session's shared call table is kept in the store's key-value
+ *  store, beside the repository and outside every commit:
+ *  `world:calls:<session>/state` and `…/out/<id>`. */
+export const CALLS_PREFIX = 'world:calls:'
+
+/** How often, in milliseconds, a table running calls on a shared store
+ *  looks for kill requests from other tabs, and interrupts again a
+ *  killed call that has not stopped yet. */
+export const POLL_EVERY = 500
+
+/** How many finished calls a table keeps, newest first. Running calls,
+ *  and calls whose work is held on a scratch session, are kept besides. */
+export const KEEP = 100
+
+/** The most of a call's output a table keeps, in characters. */
+export const MAX_OUTPUT = 256 * 1024
+
+/** The most of a command a call's summary keeps, in characters. */
+export const MAX_SUMMARY = 80
+
+/**
+ * The id of the one note that tells of call `callId`, run by the table
+ * `owner` names: its end, for a detached call, or its loss. The two
+ * share it, so whichever is put first stands (`put({ ifAbsent })`) and
+ * the agent hears of a call once. The owner is in it because a memory
+ * table numbers its calls from `t1` again after a reload, while a shared
+ * inbox remembers a done note's id for a day.
+ */
+export function noteId(callId: string, owner: string): string {
+  return `call-${callId}.${owner}`
+}
+
+/**
+ * What became of a call:
+ *
+ * - `running`: it has not ended;
+ * - `done`: it ended, and its change (if any) is on the session;
+ * - `held`: it ended on a fork, and its change no longer applied to the
+ *   session, so it is held on the scratch session `fork` names;
+ * - `killed`: {@link CallTable.kill} stopped it; a forked call's change
+ *   was dropped;
+ * - `failed`: running it threw, so it returned no result;
+ * - `lost`: the tab running it ended, or stopped renewing its lease,
+ *   before it did.
+ */
+export type CallState = 'running' | 'done' | 'held' | 'killed' | 'failed' | 'lost'
+
+/** One call in a {@link CallTable}: plain data. Times are milliseconds
+ *  since the epoch. */
+export interface Call {
+  /** `t1`, `t2` and on, unique within the session. */
+  readonly id: string
+  /** The tool that ran it: `terminal`, `run_ts`, or one of a loop's own. */
+  readonly tool: string
+  /** The start of the command or code: its first line, cut short. */
+  readonly summary: string
+  readonly state: CallState
+  readonly started: number
+  /** When it ended, or when it was found lost; null while it runs. */
+  readonly finished: number | null
+  /** Whether its result was an error (a command's non-zero exit, a
+   *  thrown error, a change not applied). */
+  readonly error: boolean
+  /** The commit its change landed as, for a forked call that landed one. */
+  readonly commit: string | null
+  /** The scratch session it runs on (a forked call), and, once it is
+   *  `held` or `lost`, the one holding its work. */
+  readonly fork: string | null
+  /** The table that runs it, or ran it. */
+  readonly owner: string
+  /** Whether that owner holds a Web Lock named by its token, so another
+   *  table can tell at once that it is gone. */
+  readonly locked: boolean
+  /** When its owner last renewed its lease. */
+  readonly beat: number
+  /** Whether a kill was asked for while it ran. */
+  readonly killRequested: boolean
+  /** Whether its owner claimed the landing of its change (a forked call
+   *  at its end): from then on a kill is too late, and a loss found
+   *  afterwards can't say whether the change landed. */
+  readonly landing: boolean
+  /** Whether the call came back to the agent as a stand-in while it
+   *  ran, so the agent hears how it ended in a note. */
+  readonly detached: boolean
+  /** Whether the session's agent was told how the call ended in a note:
+   *  a detached call's end, or a lost call's loss. */
+  readonly noted: boolean
+}
+
+/** What a {@link CallStore} holds besides outputs: every call by id,
+ *  oldest first, and the number the next call takes. */
+export interface CallRows {
+  next: number
+  readonly calls: Map<string, Call>
+}
+
+/** A change to a table's rows (a copy it may edit in place), with the
+ *  outputs it adds by id and the ids whose outputs it removes. */
+export type CallChange<R> = Decide<CallRows, string, R>
+
+/**
+ * Where a {@link CallTable} keeps its rows and the calls' outputs: the
+ * seam for a backend of an embedder's own. `change(decide)` runs
+ * `decide` on a copy of the rows and keeps the result atomically,
+ * deciding again when another writer got there first; reads through
+ * one store object come after the changes it was asked for before them.
+ */
+export interface CallStore {
+  /** Whether other tabs and workers see the same rows. */
+  readonly shared: boolean
+  rows(): Promise<CallRows>
+  outputs(ids: Iterable<string>): Promise<Map<string, string>>
+  change<R>(decide: CallChange<R>): Promise<R>
+}
+
+const copyRows = (rows: CallRows): CallRows => ({ next: rows.next, calls: new Map(rows.calls) })
+
+/** The order calls started in: `t12` is 12. */
+function numberOf(call: Call): number {
+  return Number(call.id.slice(1))
+}
+
+/** A {@link CallStore} in memory: the default. */
+export class MemoryCallStore implements CallStore {
+  readonly shared = false
+  readonly #doc: Document<CallRows, string> = new MemoryDocument<CallRows, string>(
+    { next: 1, calls: new Map() },
+    copyRows,
+  )
+
+  rows(): Promise<CallRows> {
+    return this.#doc.state()
+  }
+
+  outputs(ids: Iterable<string>): Promise<Map<string, string>> {
+    return this.#doc.bodies(ids)
+  }
+
+  change<R>(decide: CallChange<R>): Promise<R> {
+    return this.#doc.change(decide)
+  }
+}
+
+const STATES: readonly CallState[] = ['running', 'done', 'held', 'killed', 'failed', 'lost']
+
+function encodeRows(rows: CallRows): Uint8Array {
+  return compactJson({ v: 1, next: rows.next, calls: [...rows.calls.values()] })
+}
+
+function decodeRows(raw: Uint8Array): CallRows {
+  const data = JSON.parse(new TextDecoder().decode(raw)) as {
+    next: number
+    calls: Record<string, unknown>[]
+  }
+  const calls = new Map<string, Call>()
+  for (const c of data.calls) {
+    const call = decodeCall(c)
+    calls.set(call.id, call)
+  }
+  return { next: Number(data.next), calls }
+}
+
+function decodeCall(c: Record<string, unknown>): Call {
+  const str = (v: unknown) => (typeof v === 'string' ? v : null)
+  if (typeof c.id !== 'string' || !STATES.includes(c.state as CallState)) {
+    throw new TypeError(`a call row doesn't read as one: ${JSON.stringify([c.id, c.state])}`)
+  }
+  return {
+    id: c.id,
+    tool: String(c.tool ?? ''),
+    summary: String(c.summary ?? ''),
+    state: c.state as CallState,
+    started: Number(c.started),
+    finished: typeof c.finished === 'number' ? c.finished : null,
+    error: c.error === true,
+    commit: str(c.commit),
+    fork: str(c.fork),
+    owner: String(c.owner ?? ''),
+    locked: c.locked === true,
+    beat: Number(c.beat ?? 0),
+    killRequested: c.killRequested === true,
+    landing: c.landing === true,
+    detached: c.detached === true,
+    noted: c.noted === true,
+  }
+}
+
+/**
+ * A {@link CallStore} in a `KVStore` (the store's own, beside its
+ * repository), which every tab and worker opening the same session
+ * shares: `state`, one JSON value holding every row, and `out/<id>`,
+ * each call's output, written once. Every change is a compare-and-swap
+ * on `state`.
+ */
+export class KvCallStore implements CallStore {
+  readonly shared = true
+  readonly session: string
+  readonly #doc: Document<CallRows, string>
+
+  constructor(kv: KVStore, session: string) {
+    if (session === '') throw new TypeError('a shared call table needs a session name')
+    this.session = session
+    this.#doc = new KvDocument<CallRows, string>(kv, `${CALLS_PREFIX}${session}/`, {
+      bodyDir: 'out/',
+      empty: () => ({ next: 1, calls: new Map() }),
+      encode: encodeRows,
+      decode: decodeRows,
+      dump: (text) => new TextEncoder().encode(text),
+      load: (raw) => new TextDecoder().decode(raw),
+      what: 'call table',
+    })
+  }
+
+  rows(): Promise<CallRows> {
+    return this.#doc.state()
+  }
+
+  outputs(ids: Iterable<string>): Promise<Map<string, string>> {
+    return this.#doc.bodies(ids)
+  }
+
+  change<R>(decide: CallChange<R>): Promise<R> {
+    return this.#doc.change(decide)
+  }
+}
+
+/** Remove the shared call tables of these sessions from `kv`: what
+ *  deleting a session does to its calls. */
+export function dropCalls(kv: KVStore, sessions: Iterable<string>): Promise<void> {
+  return dropPrefixes(
+    kv,
+    [...sessions].map((name) => `${CALLS_PREFIX}${name}/`),
+  )
+}
+
+/** A call's summary: the first non-blank line of `command`, cut to
+ *  {@link MAX_SUMMARY} characters, with `…` where anything was left out. */
+export function summarize(command: string): string {
+  const lines = command
+    .trim()
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+  let first = lines[0] ?? ''
+  let more = lines.length > 1
+  if (first.length > MAX_SUMMARY) {
+    first = first.slice(0, MAX_SUMMARY - 1).trimEnd()
+    more = true
+  }
+  return first + (more ? ' …' : '')
+}
+
+/** At the end of a forked call: land its change, drop it (the call was
+ *  killed), or hold it on its scratch session (its row was found lost,
+ *  or no longer names this table). */
+export type Verdict = 'land' | 'drop' | 'hold'
+
+/** How a call ended, as {@link LiveCall.finish} records it. */
+export interface FinishOptions {
+  /** What the agent read as the call's result. */
+  readonly output?: string
+  readonly error?: boolean
+  /** The commit a landed change made. */
+  readonly commit?: string | null
+  /** The scratch session a `held` change is on. */
+  readonly held?: string | null
+  /** The call came back to the agent as a stand-in while it ran: its
+   *  end is told in a note, put before this. */
+  readonly detached?: boolean
+  /** Whether that note went in. */
+  readonly noted?: boolean
+}
+
+/** What a {@link LiveCall} needs of its table. */
+interface Seat {
+  finish(live: LiveCall, state: CallState, opts: FinishOptions): Promise<void>
+  verdict(id: string): Promise<Verdict>
+  setFork(id: string, fork: string): Promise<void>
+  forget(id: string): void
+  watch(): void
+}
+
+/**
+ * A call this tab is running, as its {@link CallTable} holds it
+ * ({@link CallTable.start}): the handle that stops it, and where its end
+ * is recorded.
+ *
+ * The code running the call watches {@link signal}, which the first kill
+ * aborts, or hands over what interrupts it ({@link bind}). It records
+ * how the call ended ({@link finish}). A forked call asks
+ * {@link decide} whether its change lands before landing it.
+ */
+export class LiveCall {
+  readonly table: CallTable
+  readonly id: string
+  /** The scratch session it runs on, for a forked call. */
+  fork: string | null
+  readonly #seat: Seat
+  readonly #onKill: (() => void) | null
+  readonly #abort = new AbortController()
+  #interrupt: (() => void) | null = null
+  #killed = false
+  #landing = false
+  #released = false
+  #done = false
+  readonly #finished: Promise<void>
+  #resolve: () => void = () => {}
+
+  /** @internal The table's: {@link CallTable.start} and
+   *  {@link CallTable.adopt} make these. */
+  constructor(
+    table: CallTable,
+    seat: Seat,
+    id: string,
+    fork: string | null,
+    onKill: (() => void) | null = null,
+  ) {
+    this.table = table
+    this.#seat = seat
+    this.id = id
+    this.fork = fork
+    this.#onKill = onKill
+    this.#finished = new Promise<void>((resolve) => {
+      this.#resolve = resolve
+    })
+  }
+
+  /** Aborted by the first kill that reaches the call: what the code
+   *  running it watches. */
+  get signal(): AbortSignal {
+    return this.#abort.signal
+  }
+
+  /** Whether a kill reached this call. */
+  get killed(): boolean {
+    return this.#killed
+  }
+
+  /** Whether its end was recorded. */
+  get done(): boolean {
+    return this.#done
+  }
+
+  /** What interrupts the call where it runs (a kernel's interrupt): a
+   *  kill calls it, and again on the table's watch until the call ends.
+   *  A kill that came first calls it at once. */
+  bind(interrupt: () => void): void {
+    this.#interrupt = interrupt
+    if (this.#killed) interrupt()
+  }
+
+  /** The call's work has returned on a runtime other calls run on (a
+   *  call run in place): nothing interrupts that runtime for this call
+   *  from now on, since the next call may already be running there, and
+   *  a kill comes too late. Called before the next call can start. */
+  release(): void {
+    this.#released = true
+    this.#interrupt = null
+  }
+
+  /** Stop the call: abort its signal, interrupt it, and see that a
+   *  forked one lands nothing. False once it has ended, begun to land,
+   *  or let go of a runtime it shared. */
+  kill(): boolean {
+    if (this.#landing || this.#released || this.#done) return false
+    const first = !this.#killed
+    this.#killed = true
+    if (first) this.#abort.abort(new DOMException('the call was killed', 'AbortError'))
+    this.#interrupt?.()
+    if (this.#onKill !== null) {
+      if (first) this.#onKill()
+      return true
+    }
+    // a call not yet where its interrupt reaches it is not stopped by
+    // one: the table keeps interrupting until the call ends
+    this.#seat.watch()
+    return true
+  }
+
+  /** @internal Interrupt a killed call that is still running. */
+  interruptAgain(): void {
+    if (this.#killed && !this.#done) this.#interrupt?.()
+  }
+
+  /** At the end of a forked call: whether its change lands. Once this
+   *  has said `'land'`, a kill comes too late. */
+  async decide(): Promise<Verdict> {
+    if (this.#killed) return 'drop'
+    this.#landing = true
+    const verdict = await this.#seat.verdict(this.id)
+    if (verdict === 'drop') this.#killed = true
+    return verdict
+  }
+
+  /** The call runs on scratch session `fork`, not the one it was
+   *  started with: the name was taken when the session was made. */
+  async moved(fork: string): Promise<void> {
+    this.fork = fork
+    await this.#seat.setFork(this.id, fork)
+  }
+
+  /** Record how the call ended. A detached call's end is told in a note,
+   *  put before this, so a reader who finds the call ended finds the
+   *  note too. Nothing is recorded over a row another table marked lost. */
+  async finish(state: CallState, opts: FinishOptions = {}): Promise<void> {
+    try {
+      await this.#seat.finish(this, state, opts)
+    } finally {
+      this.forget()
+    }
+  }
+
+  /** Wait for the call's end to be recorded; whether it was within
+   *  `timeout` milliseconds (none: for as long as it takes). */
+  async wait(timeout?: number): Promise<boolean> {
+    if (this.#done) return true
+    if (timeout === undefined) {
+      await this.#finished
+      return true
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), timeout)
+    })
+    try {
+      return await Promise.race([this.#finished.then(() => true as const), late])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** The call's end was recorded in a row change of its runner's own (a
+   *  run handed over by {@link CallTable.adopt}): wake its waiters, and
+   *  let the table forget it, which ends its lease. */
+  forget(): void {
+    this.#done = true
+    this.#resolve()
+    this.#seat.forget(this.id)
+  }
+}
+
+/** What a table writes into a row it adds: its owner, whether
+ *  liveness vouches for it, and the beat. */
+export interface Lease {
+  readonly owner: string
+  readonly locked: boolean
+  readonly beat: number
+}
+
+export interface CallTableOptions {
+  /** Where the rows live: in memory unless one is given
+   *  (`store.calls(session)` builds a table on the store's KV). */
+  readonly records?: CallStore
+  /** The session's inbox, where the table tells the agent about a call
+   *  it is owed a note about. */
+  readonly inbox?: Inbox | null
+  /** How many finished calls are kept ({@link KEEP}). */
+  readonly keep?: number
+  /** The lease and polling periods, in milliseconds. */
+  readonly beatEvery?: number
+  readonly orphanAfter?: number
+  readonly pollEvery?: number
+  /** The clock, in milliseconds since the epoch. */
+  readonly now?: () => number
+  /** How a shared table tells at once that another tab is gone: Web
+   *  Locks where there are any (`webLocks()`), null for beats alone. */
+  readonly liveness?: Liveness | null
+}
+
+/** The calls one session's tools run: see the module's comment. */
+export class CallTable {
+  readonly #records: CallStore
+  readonly #inbox: Inbox | null
+  readonly #keep: number
+  readonly #beatEvery: number
+  readonly #orphanAfter: number
+  readonly #pollEvery: number
+  readonly #now: () => number
+  readonly #liveness: Liveness | null
+  /** Who this table is in the rows: the owner its calls' leases name,
+   *  unique across tabs. */
+  readonly #owner = mint()
+  readonly #live = new Map<string, LiveCall>()
+  readonly #seat: Seat
+  #locked: Promise<boolean> | null = null
+  #watcher: ReturnType<typeof setInterval> | null = null
+  #ticking = false
+  #beaten = 0
+  #closed = false
+
+  constructor(opts: CallTableOptions = {}) {
+    const beatEvery = opts.beatEvery ?? BEAT_EVERY
+    const orphanAfter = opts.orphanAfter ?? ORPHAN_AFTER
+    const pollEvery = opts.pollEvery ?? POLL_EVERY
+    const keep = opts.keep ?? KEEP
+    if (!(beatEvery > 0 && beatEvery < orphanAfter)) {
+      throw new RangeError(
+        `beatEvery (${beatEvery}) must be positive and shorter than orphanAfter (${orphanAfter}), or every lease lapses between beats`,
+      )
+    }
+    if (!(pollEvery > 0)) throw new RangeError(`pollEvery must be positive: ${pollEvery}`)
+    if (!(keep >= 0)) throw new RangeError(`keep must not be negative: ${keep}`)
+    this.#records = opts.records ?? new MemoryCallStore()
+    this.#inbox = opts.inbox ?? null
+    this.#keep = keep
+    this.#beatEvery = beatEvery
+    this.#orphanAfter = orphanAfter
+    this.#pollEvery = pollEvery
+    this.#now = opts.now ?? Date.now
+    this.#liveness = opts.liveness === undefined ? webLocks() : opts.liveness
+    this.#seat = {
+      finish: (live, state, o) => this.#finish(live, state, o),
+      verdict: (id) => this.#verdict(id),
+      setFork: (id, fork) => this.#setFork(id, fork),
+      forget: (id) => {
+        this.#live.delete(id)
+      },
+      watch: () => this.#watch(),
+    }
+  }
+
+  /** Whether other tabs and workers see these calls. */
+  get shared(): boolean {
+    return this.#records.shared
+  }
+
+  /** This table's name in the rows' `owner`. */
+  get owner(): string {
+    return this.#owner
+  }
+
+  /** Where the rows live. A runner that keeps rows of its own here
+   *  changes them through it, trims in the same change ({@link trim})
+   *  and tells of an end with {@link tell}. */
+  get records(): CallStore {
+    return this.#records
+  }
+
+  /** The inbox the table tells the agent in, if it has one. */
+  get inbox(): Inbox | null {
+    return this.#inbox
+  }
+
+  /** How long a running call's lease lasts without a beat, in
+   *  milliseconds. */
+  get orphanAfter(): number {
+    return this.#orphanAfter
+  }
+
+  // ---------- recording calls ----------
+
+  /** What a row this table adds says of its lease: for a runner that
+   *  adds rows of its own through {@link records}, then {@link adopt}s
+   *  them. On a shared table, liveness holds the owner first; a lock
+   *  that comes only after the table closed is let go at once, and
+   *  vouches for nothing. */
+  async lease(): Promise<Lease> {
+    let locked = false
+    if (this.shared && this.#liveness !== null && !this.#closed) {
+      const liveness = this.#liveness
+      this.#locked ??= liveness.hold(this.#owner).then(
+        () => {
+          if (!this.#closed) return true
+          liveness.release(this.#owner)
+          return false
+        },
+        () => false,
+      )
+      locked = (await this.#locked) && !this.#closed
+    }
+    return { owner: this.#owner, locked, beat: this.#now() }
+  }
+
+  /**
+   * Record a call starting: `tool` runs `command` (summarized with
+   * {@link summarize}), on scratch session `fork` when it runs on one.
+   * Returns the live handle the code running it watches and finishes,
+   * and (for a forked call) asks whether its change lands.
+   */
+  async start(
+    tool: string,
+    command: string,
+    opts: { fork?: string | null } = {},
+  ): Promise<LiveCall> {
+    const fork = opts.fork ?? null
+    const lease = await this.lease()
+    const lost = await this.#lostOwners(await this.#records.rows())
+    const now = this.#now()
+    const [id, owed] = await this.#records.change((rows) => {
+      const owed = this.#markLapsed(rows, now, lost)
+      const id = `t${rows.next}`
+      rows.next += 1
+      rows.calls.set(id, {
+        id,
+        tool,
+        summary: summarize(command),
+        state: 'running',
+        started: now,
+        finished: null,
+        error: false,
+        commit: null,
+        fork,
+        owner: lease.owner,
+        locked: lease.locked,
+        beat: lease.beat,
+        killRequested: false,
+        landing: false,
+        detached: false,
+        noted: false,
+      })
+      return { result: [id, owed] as const, removed: this.trim(rows) }
+    })
+    const live = new LiveCall(this, this.#seat, id, fork)
+    this.#live.set(id, live)
+    // a kill between the row and the handle found no handle to stop,
+    // and left its request in the row
+    if ((await this.#records.rows()).calls.get(id)?.killRequested === true) live.kill()
+    if (this.shared) this.#watch()
+    if (owed) await this.tell()
+    return live
+  }
+
+  /**
+   * The live handle for row `id`, which its runner added itself through
+   * {@link records} with this table's {@link lease}: the table renews
+   * its lease while it runs and hands a kill to `onKill`. The runner
+   * records the end in its own row change, then calls
+   * {@link LiveCall.forget}.
+   */
+  adopt(id: string, onKill: () => void): LiveCall {
+    const live = new LiveCall(this, this.#seat, id, null, onKill)
+    this.#live.set(id, live)
+    if (this.shared) this.#watch()
+    return live
+  }
+
+  async #finish(live: LiveCall, state: CallState, opts: FinishOptions): Promise<void> {
+    const now = this.#now()
+    const output = opts.output ?? ''
+    const text = output.length <= MAX_OUTPUT ? output : output.slice(0, MAX_OUTPUT)
+    await this.#records.change((rows) => {
+      const row = rows.calls.get(live.id)
+      const claimed = row?.state === 'lost' && row.landing
+      if (row === undefined || row.owner !== this.#owner || !(row.state === 'running' || claimed)) {
+        // Marked lost by another table before its landing was claimed
+        // (or forgotten): what it says stands. A loss found after the
+        // claim couldn't say how the call ended, so the owner's word on
+        // that replaces it.
+        return { result: undefined }
+      }
+      rows.calls.set(live.id, {
+        ...row,
+        state,
+        finished: now,
+        error: opts.error ?? false,
+        commit: opts.commit ?? null,
+        fork: state === 'held' ? (opts.held ?? null) : null,
+        detached: opts.detached ?? false,
+        noted: opts.noted ?? false,
+      })
+      const trimmed = this.trim(rows)
+      // A row trimmed as it finishes (keep 0) takes no output with it:
+      // an output no row names would never be removed.
+      return {
+        result: undefined,
+        added: trimmed.has(live.id) ? new Map() : new Map([[live.id, text]]),
+        removed: trimmed,
+      }
+    })
+  }
+
+  async #setFork(id: string, fork: string): Promise<void> {
+    await this.#records.change((rows) => {
+      const row = rows.calls.get(id)
+      if (row !== undefined && row.owner === this.#owner && row.state === 'running') {
+        rows.calls.set(id, { ...row, fork })
+      }
+      return { result: undefined }
+    })
+  }
+
+  /** Whether a forked call's change lands. On a shared table the landing
+   *  is claimed in the same change that checks the row is still running
+   *  and this table's, so a loss and a kill are decided either before
+   *  it (and the change does not land) or after it (and they know the
+   *  change may have). */
+  async #verdict(id: string): Promise<Verdict> {
+    if (!this.shared) return 'land'
+    return this.#records.change((rows) => {
+      const row = rows.calls.get(id)
+      if (row === undefined || row.owner !== this.#owner || row.state !== 'running') {
+        return { result: 'hold' as const }
+      }
+      if (row.killRequested) return { result: 'drop' as const }
+      rows.calls.set(id, { ...row, landing: true })
+      return { result: 'land' as const }
+    })
+  }
+
+  /**
+   * Forget the oldest finished calls in `rows` past `keep`, inside a
+   * change of {@link records}; the ids whose outputs go with them, for
+   * the change to remove. A call whose work is kept on a scratch session
+   * stays, and with an inbox, so does a call the agent is still owed a
+   * note about, until a reconcile has told it: the note is made from the
+   * row.
+   */
+  trim(rows: CallRows): Set<string> {
+    const finished = [...rows.calls.values()].filter(
+      (c) => c.state !== 'running' && c.fork === null && !(this.#inbox !== null && owed(c)),
+    )
+    const doomed = finished.slice(0, Math.max(0, finished.length - this.#keep))
+    for (const call of doomed) rows.calls.delete(call.id)
+    return new Set(doomed.map((c) => c.id))
+  }
+
+  // ---------- reading and stopping calls ----------
+
+  /** Every call kept, oldest first. A read: a call whose tab closed
+   *  shows as running until a {@link reconcile} finds it. */
+  async calls(): Promise<Call[]> {
+    return [...(await this.#records.rows()).calls.values()]
+  }
+
+  /** The call `id`. A read, as {@link calls} is.
+   *  @throws UnknownCallError for a call not kept. */
+  async get(id: string): Promise<Call> {
+    const call = (await this.#records.rows()).calls.get(id)
+    if (call === undefined) throw new UnknownCallError(unknown(id))
+    return call
+  }
+
+  /** What the agent read as call `id`'s result, once it has ended; null
+   *  while it runs, and for a call that never returned one.
+   *  @throws UnknownCallError for a call not kept. */
+  async output(id: string): Promise<string | null> {
+    await this.get(id)
+    return (await this.#records.outputs([id])).get(id) ?? null
+  }
+
+  /**
+   * Stop call `id`; whether it was running to be stopped.
+   *
+   * A call this table runs is killed at once, and interrupted again
+   * until it ends; one running on a fork then lands nothing. Too late
+   * once its change has begun to land. A call another table runs (on a
+   * shared table, another tab) is asked to stop: its owner kills it
+   * within `pollEvery`, unless it has already begun landing. Either way
+   * {@link wait} says what became of it.
+   *
+   * @throws UnknownCallError for a call not kept.
+   */
+  async kill(id: string): Promise<boolean> {
+    const live = this.#live.get(id)
+    if (live !== undefined) {
+      if (!live.kill()) return false
+      if (this.shared) await this.#requestKill(id)
+      return true
+    }
+    // a call whose owner is gone is lost, not stopping: settle that
+    // before asking an owner that will never answer
+    await this.reconcile()
+    await this.get(id)
+    return this.#requestKill(id)
+  }
+
+  async #requestKill(id: string): Promise<boolean> {
+    return this.#records.change((rows) => {
+      const row = rows.calls.get(id)
+      if (row === undefined) throw new UnknownCallError(unknown(id))
+      if (row.state !== 'running' || row.landing) return { result: false }
+      if (!row.killRequested) rows.calls.set(id, { ...row, killRequested: true })
+      return { result: true }
+    })
+  }
+
+  /** Wait up to `timeout` milliseconds (none: for as long as it takes)
+   *  for call `id` to end; the call as it is then, still `running` if it
+   *  did not.
+   *  @throws UnknownCallError for a call not kept. */
+  async wait(id: string, timeout?: number): Promise<Call> {
+    const live = this.#live.get(id)
+    if (live !== undefined) {
+      await live.wait(timeout)
+      return this.get(id)
+    }
+    const deadline = timeout === undefined ? null : this.#now() + timeout
+    for (;;) {
+      // a call whose tab closed would otherwise be waited on for ever:
+      // reconciling ends the wait with it lost
+      await this.reconcile()
+      const call = await this.get(id)
+      if (call.state !== 'running') return call
+      const left = deadline === null ? null : deadline - this.#now()
+      if (left !== null && left <= 0) return call
+      await new Promise((r) =>
+        setTimeout(r, left === null ? this.#pollEvery : Math.min(left, this.#pollEvery)),
+      )
+    }
+  }
+
+  // ---------- leases ----------
+
+  /** Whether `call` runs under another table whose lease on it lapsed
+   *  (at `now`): `orphanAfter` without a beat, or an owner `lost` names
+   *  (gone, by the liveness). A call the next reconcile marks lost. */
+  lapsed(call: Call, now = this.#now(), lost: ReadonlySet<string> | null = null): boolean {
+    return (
+      call.state === 'running' &&
+      call.owner !== this.#owner &&
+      (now - call.beat >= this.#orphanAfter || (call.locked && lost?.has(call.owner) === true))
+    )
+  }
+
+  /** The owners of running calls not this table's, under a lease not
+   *  yet run out, whose locks nobody holds; null when liveness can't
+   *  say, or there are none to ask about. Gone stays gone, so a change
+   *  may use what was read before it. */
+  async #lostOwners(rows: CallRows): Promise<ReadonlySet<string> | null> {
+    if (!this.shared || this.#liveness === null) return null
+    const now = this.#now()
+    const owners = new Set<string>()
+    for (const call of rows.calls.values()) {
+      if (
+        call.state === 'running' &&
+        call.locked &&
+        call.owner !== this.#owner &&
+        now - call.beat < this.#orphanAfter
+      ) {
+        owners.add(call.owner)
+      }
+    }
+    if (owners.size === 0) return null
+    const alive = await this.#liveness.alive(owners)
+    return new Set([...owners].filter((owner) => !alive.has(owner)))
+  }
+
+  /** Mark lost every call whose lease lapsed, on a shared table;
+   *  whether the agent is owed a note about a call it has not had. */
+  #markLapsed(rows: CallRows, now: number, lost: ReadonlySet<string> | null): boolean {
+    if (this.shared) {
+      for (const [id, call] of rows.calls) {
+        if (this.lapsed(call, now, lost)) {
+          rows.calls.set(id, { ...call, state: 'lost', finished: now, error: true })
+        }
+      }
+    }
+    return [...rows.calls.values()].some(owed)
+  }
+
+  /**
+   * On a shared table, mark lost the calls whose lease lapsed; on any
+   * table, tell the agent about every call it is owed a note about (a
+   * lost call, or a detached call whose own note telling of its end did
+   * not go in). Whether it marked a call lost or told of one.
+   *
+   * The one way rows change without a call running here. The table does
+   * it when it starts a call, kills or waits for one, and on its
+   * watcher's beat; a host calls it to hear about calls another tab was
+   * running when it closed, which no call here would otherwise look at
+   * (on opening a session after a reload, say).
+   */
+  async reconcile(): Promise<boolean> {
+    const rows = await this.#records.rows()
+    const lost = await this.#lostOwners(rows)
+    const now = this.#now()
+    const calls = [...rows.calls.values()]
+    const lapsed = calls.some((c) => this.lapsed(c, now, lost))
+    if (!lapsed && !calls.some(owed)) return false
+    const owes = await this.#records.change((rows) => ({
+      result: this.#markLapsed(rows, now, lost),
+    }))
+    const told = owes ? await this.tell() : 0
+    return lapsed || told > 0
+  }
+
+  /**
+   * Put the notes the agent is owed, as {@link reconcile} does, for
+   * calls `ids` only (none: every call); how many went in. Each note's
+   * id is its call's ({@link noteId}) and goes in only if absent: a put
+   * a reload repeats queues one note, and a call whose end was told
+   * before it was found lost is not told of again. A runner that
+   * records a row's end itself tells of it with this.
+   */
+  async tell(ids?: Iterable<string>): Promise<number> {
+    const inbox = this.#inbox
+    if (inbox === null) return 0
+    const wanted = ids === undefined ? null : new Set(ids)
+    const due = [...(await this.#records.rows()).calls.values()].filter(
+      (c) => owed(c) && (wanted === null || wanted.has(c.id)),
+    )
+    const told: Call[] = []
+    for (const call of due) {
+      try {
+        await inbox.put(noteText(call), {
+          id: noteId(call.id, call.owner),
+          kind: 'mechanism',
+          label: CALLS_LABEL,
+          call: call.id,
+          ifAbsent: true,
+        })
+        told.push(call)
+      } catch (e) {
+        warn(`noting call ${call.id} failed; the next reconcile tries again`, e)
+      }
+    }
+    if (told.length > 0) {
+      await this.#records.change((rows) => {
+        for (const call of told) {
+          const row = rows.calls.get(call.id)
+          if (row !== undefined && row.state === call.state && owed(row)) {
+            rows.calls.set(call.id, { ...row, noted: true })
+          }
+        }
+        return { result: undefined }
+      })
+    }
+    return told.length
+  }
+
+  async #renew(now: number): Promise<void> {
+    const mine = new Set(this.#live.keys())
+    await this.#records.change((rows) => {
+      for (const id of mine) {
+        const row = rows.calls.get(id)
+        if (row !== undefined && row.owner === this.#owner && row.state === 'running') {
+          rows.calls.set(id, { ...row, beat: now })
+        }
+      }
+      return { result: undefined }
+    })
+  }
+
+  /** Run the watcher while this table has calls running: it renews
+   *  their leases and carries out kill requests (shared tables), and
+   *  keeps interrupting killed calls until they end. */
+  #watch(): void {
+    if (this.#watcher !== null || this.#live.size === 0 || this.#closed) return
+    this.#beaten = this.#now()
+    // Held weakly: a table dropped isn't kept alive by its watcher, and
+    // its calls' leases lapse.
+    const ref = new WeakRef(this)
+    const timer = setInterval(
+      () => {
+        const table = ref.deref()
+        if (table === undefined) {
+          clearInterval(timer)
+          return
+        }
+        table.#tick().catch((e) => warn('a call table watch round failed', e))
+      },
+      Math.min(this.#pollEvery, this.#beatEvery),
+    )
+    ;(timer as { unref?: () => void }).unref?.()
+    this.#watcher = timer
+  }
+
+  /** One watcher round; ends the watch once no call runs here. */
+  async #tick(): Promise<void> {
+    if (this.#ticking) return
+    this.#ticking = true
+    try {
+      const live = [...this.#live.values()]
+      if (live.length === 0 || this.#closed) {
+        this.#stopWatch()
+        return
+      }
+      if (this.shared) {
+        const rows = (await this.#records.rows()).calls
+        for (const call of live) {
+          if (rows.get(call.id)?.killRequested === true && !call.killed) call.kill()
+        }
+        const now = this.#now()
+        if (now - this.#beaten >= this.#beatEvery) {
+          this.#beaten = now
+          await this.#renew(now)
+          // another tab's calls lapse while this one runs its own: its
+          // beat is a reconcile too
+          await this.reconcile()
+        }
+      }
+      for (const call of live) call.interruptAgain()
+    } finally {
+      this.#ticking = false
+    }
+  }
+
+  #stopWatch(): void {
+    if (this.#watcher !== null) clearInterval(this.#watcher)
+    this.#watcher = null
+  }
+
+  /** Stop watching and let go of this table's liveness: the calls it
+   *  still runs lapse for another table to find lost. Rows stay. */
+  close(): void {
+    this.#closed = true
+    this.#stopWatch()
+    if (this.#locked !== null) this.#liveness?.release(this.#owner)
+    this.#locked = null
+  }
+}
+
+function mint(): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(6))
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+function unknown(id: string): string {
+  return `no call ${JSON.stringify(id)} is kept here`
+}
+
+/** Whether the agent is owed a note about `call` it has not had: a lost
+ *  call, or a detached call that ended, neither told of yet. */
+function owed(call: Call): boolean {
+  if (call.noted) return false
+  if (call.state === 'lost') return true
+  return call.detached && call.state !== 'running'
+}
+
+/** The note that tells of `call`'s end or loss. */
+export function noteText(call: Call): string {
+  const what = `Call ${call.id} (${call.tool}: ${call.summary})`
+  if (call.state === 'lost') {
+    let where: string
+    if (call.landing) {
+      where = ` It was landing its change by then, so the change may already be in the workspace (ws-git log shows it); if it is not, it is on session ${call.fork}.`
+    } else if (call.fork !== null) {
+      where = ` Nothing it did was applied to the workspace; anything it did is on session ${call.fork} (ws-git diff ${call.fork} shows it).`
+    } else {
+      where = ' Whatever it wrote before then may be partly in the workspace.'
+    }
+    return `${what} was lost: the tab running it closed, or stopped renewing its hold on the call, before it finished.${where}`
+  }
+  let how: string
+  if (call.state === 'killed') how = 'was stopped'
+  else if (call.state === 'failed') how = 'failed'
+  else if (call.state === 'held') {
+    how = `finished, but its change was not applied to the workspace; it is on session ${call.fork}`
+  } else if (call.error) how = 'ended with an error'
+  else how = 'finished'
+  return `${what} ${how}.`
+}

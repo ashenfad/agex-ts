@@ -426,6 +426,33 @@ a visible mark, for a loop that can't add a message.
   pending again, so a note a closed tab held is delivered rather than
   lost. A turn stuck for an hour (`maxHold`) lapses the same way.
 
+**The wake policy** decides what a session does once a turn ends,
+reading only what its inbox holds. It starts nothing: the host runs the
+turn it is told to.
+
+```ts
+const wake = new Wake() // a budget of 10 woken turns
+// after each turn:
+wake.ended(status)
+const decision = await wake.next(inbox)
+// 'message': the person said something; start a turn with it
+// 'woken': only answers and events wait; start a turn with turn.opening()
+// 'spent': they wait for the person; say so once (decision.say)
+const [text, notes] = await wake.take(inbox, decision) // as the turn's own message
+```
+
+- **A principal note starts the next turn,** and refills the budget.
+- **Answers and events alone wake it,** `budget` turns at most before
+  the principal speaks again; `new Wake(0)` turns waking off.
+- **A stopped turn stays stopped:** after a turn that didn't complete,
+  nothing wakes the session, queued messages included, until the
+  principal speaks (`wake.heard()`, or a principal note).
+- **`take`** drains and settles what is pending, for a turn that sends
+  it as its own message: the answers and events rendered first, then the
+  principal's words, with the images named.
+- **`{refill: false}`** is for a delegate's loop, whose principal is its
+  parent: every woken turn counts. `untilSettled` runs on it.
+
 The conversation lives in the branch (`__conversation__/`): an index
 (the harness, the session, the runs in order, the session it was forked
 from), the harness's record, and a body per run, read back with
@@ -777,7 +804,8 @@ await ws.merge(answer.branch) // or checkout(answer.branch, {paths}), or leave i
   runner drives a delegate with: a reply given while the delegate's own
   delegates are out, or a note is waiting, is it waiting, so it's woken
   (`runTurn(null)`, which opens with `turn.opening()`) until nothing is
-  outstanding, or its wakes run out.
+  outstanding, or its wakes run out (a `Wake` with `maxWakes` as its
+  budget and no refill).
 - **`cancel`** kills the run's row: its signal is aborted, its answer
   discarded, and once it has ended a note says it was stopped (the job
   reads `killed`). The branch stays. Follow-ups the run was to answer

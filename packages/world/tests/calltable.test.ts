@@ -154,6 +154,20 @@ describe('recording calls', () => {
     table.close()
   })
 
+  it('forgets the calls that finished longest ago, not those that started first', async () => {
+    let now = 1_000
+    const table = new CallTable({ keep: 1, now: () => now })
+    const long = await table.start('terminal', 'sleep 9')
+    const short = await table.start('terminal', 'ls')
+    now = 2_000
+    await short.finish('done', { output: 'short' })
+    now = 3_000
+    await long.finish('done', { output: 'long' })
+    expect((await table.calls()).map((c) => c.id)).toEqual(['t1'])
+    expect(await table.output('t1')).toBe('long')
+    table.close()
+  })
+
   it('keeps no output for a table that keeps no calls', async () => {
     const kv = await newKV()
     const table = new CallTable({ records: new KvCallStore(kv, 's'), keep: 0, liveness: null })

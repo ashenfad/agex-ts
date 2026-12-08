@@ -15,23 +15,19 @@ detach and `ws-ps` after. The decisions below were settled in review.
 
 ## Where things stand
 
-- **Inbox:** in memory (`state`, `retire`, `withdraw`, `listen`). No
-  store behind it, no sharing between helpers or tabs, no leases, no
-  images, no `ifAbsent`, no `event` notes.
-- **Sessions:** jobs in an in-memory map, lost on reload; agex-studio
-  keeps its own `delegates/<name>` plane to say a delegate was
-  interrupted. Answers through `take`, `wait`, `outstanding`, `onAnswer`
-  and `answerNotes`; retention through `keep` and `Sessions.sweep`.
-- **No call table:** no record of calls, no forked calls, no detach, no
-  `ws-ps`, no turn scopes, no quiet unsay, no `ws.land`, no wake policy.
-- **The loop** appends notes to a tool result's text
-  (`turn.deliver(called.text)`), where Claude has been seen dismissing a
-  person's words as a prompt injection (nontainer's 0.20 smoke).
-- **Conformance:** 22 of nontainer's 24 harness scenarios, on the
-  schema before 0.20 (`clock.next` without the role, no `notesApart`,
-  no `killed` or `unsaid` delegate states).
-- **Already there to build on:** the store's raw KV with `casMany`,
-  which `MediaStore` keeps its state in outside every branch.
+Phase 1 shipped as `@agex-ts/world` 0.5.0 and `agex-ts` 0.10.0 (repo tag
+v0.7.0), and agex-studio's S1 adopted it.
+
+- **There:** the durable shared inbox, the call table with every
+  delegate run as a row, turn scopes (a stop or an edit reaches what a
+  turn started), one sweep, the wake policy, notes sent apart from tool
+  results, and the harness corpus at nontainer 0.21.1.
+- **Missing:** rows for the tool calls themselves (only delegates have
+  them), `ws-ps`, detach, calls on forks and `ws.land`, and a
+  `sessions` ask with `wait=true` that ends when the person speaks.
+  A note a person sends while a long call runs waits for that call's
+  result: the studio's real-model smoke of S1 had a long `test_app`
+  hold a message until it finished.
 
 ## Decisions
 
@@ -62,6 +58,15 @@ detach and `ws-ps` after. The decisions below were settled in review.
   needs nothing from the rest (today's in-memory inbox is enough, text
   only until W1 brings images), it is the change a person notices, and
   every later slice is then written against the loop as it ends up.
+- **Detach before forks (decided, after Phase 1).** nontainer detaches
+  only calls on forks, since a call in place holds the workspace until
+  it ends. A call that holds no workspace has no such need: the
+  studio's `test_app` reads the app's files as it starts, then runs in
+  a hidden frame whose writes are discarded, and a `sessions` wait holds
+  nothing. So Phase 2 gives every long call a row and `ws-ps` first,
+  then detaches the calls that hold no workspace, and only then runs
+  `terminal` and `run_ts` on forks so they detach too. The studio adopts
+  detach for `test_app` after the second slice rather than the last.
 - **Semantics, not bytes,** as for the rest of the world: rows and
   notes need not be byte-compatible with nontainer's, but the corpus
   scenarios must pass as written.
@@ -151,24 +156,49 @@ rows and the stops, as nontainer's d2 and d3 did.
 - The two 0.21 scenarios (a cancel stops the turn's own delegates; a
   checkout unsays the cut turns' delegates) pass.
 
-## Phase 2: calls (later)
+## Phase 2: calls, detach first
 
-**C1. Calls on forks** (`calls.py`, `ws.land`). Size L.
+One linear stack, in this order: D1 → D2 → F1 → F2. The loop's part of
+each slice ships with it (what Phase 3 listed as A3).
+
+**D1. A row for every long call, and `ws-ps`** (`wsps.py`). Size M.
+- Each `terminal` and `run_ts` call, and each call of an embedder's tool
+  that asks to be recorded, is a row in the workspace's call table under
+  its turn's scope. A kill interrupts a call in place (`ws.interrupt()`)
+  or aborts an embedder tool's signal; a killed call's result says it
+  was stopped, and a call whose turn was stopped first runs nothing.
+- An agex-ts session attaches a table when none is attached, so its
+  calls have rows without a delegation helper.
+- `ws-ps` (list, `out`, `kill`) as a command a profile includes, over
+  the attached table; quiet rows hidden, and how long another tab's call
+  has gone without a beat.
+
+**D2. Detach for calls that hold no workspace.** Size M.
+- An embedder's tool says its calls hold no workspace. With `detach`,
+  once a note from the person has waited the grace window (1.5 s) such
+  a call comes back as a stand-in saying it still runs, goes on, and
+  puts a note in the inbox when it ends, with its result and images.
+  The tool's description says a call can come back still running, and
+  how `ws-ps` reads and stops one.
+- A `sessions` ask with `wait=true` ends early on a person's note, a
+  stop, or a time limit, and says why; the delegate goes on.
+- In the loop: the `detach` and `wakes` options (with `wakes`, a
+  stand-in and a wait that ended early tell the agent to end its turn,
+  not sleep or poll), and a note delivered with one call's result counts
+  as waiting until the model is sent it, so the round's other calls
+  detach for it too (`unread`, `read`).
+
+**F1. Calls on forks** (`calls.py`, `ws.land`). Size L.
 - Port `ws.land`: a fork's change lands as one commit under the call's
   tool, and a change that no longer applies stays on the fork, held.
-- `terminal` and `run_ts` on a scratch fork, landed at the call's end;
-  `ws.interrupt()` stops calls in place and leaves forks to their own
-  stop.
+- `terminal` and `run_ts` on a scratch session at the session's head,
+  landed at the call's end (`calls: 'fork'`); a terminal command that
+  names `ws-git` runs in place. `ws.interrupt()` stops calls in place
+  and leaves forks to their rows.
 
-**C2. Detach.** Size M.
-- The grace window after a person's note, the "still running" stand-in
-  result, the report note when the call ends, and the wakes hint that
-  tells the agent to end its turn rather than sleep or poll.
-
-**C3. `ws-ps`** (`wsps.py`). Size M.
-- A termish command that lists, reads back and kills a session's calls;
-  quiet rows hidden; how long another tab's call has gone without a
-  beat.
+**F2. Detach forked calls.** Size S.
+- `terminal` and `run_ts` calls on forks detach as D2's calls do, and a
+  stop kills the turn's forked calls.
 
 ## Phase 3: the loop
 
@@ -184,10 +214,9 @@ rows and the stops, as nontainer's d2 and d3 did.
   through its scope; reports from calls and delegates wake the session
   through the wake policy.
 
-**A3. Calls, detach and wakes in the loop** (agex 0.15.1–0.16). Size
-M, after Phase 2.
-- `calls: 'fork'`, `detach` and `wakes` options; a stop kills the
-  turn's forked calls and cancels the task helpers on their forks.
+**A3. Calls, detach and wakes in the loop** (agex 0.15.1–0.16). Now
+part of Phase 2: D2 brings `detach` and `wakes`, F1 `calls: 'fork'`,
+and F2 a stop that kills the turn's forked calls.
 
 ## Phase 4: agex-studio
 
@@ -204,9 +233,16 @@ model). Size L.
   `requeue_returned` and `shows` do.
 - One watcher wakes the session, for answers and reports alike.
 
-**S2. Detach and `ws-ps`.** Size M, after Phase 2.
-- Still-running call chips, report cards, and `ws-ps` in the profile's
+**S2a. Detach for `test_app`, and `ws-ps`.** Size M, after D2.
+- `test_app` says it holds no workspace and stops on its signal; the
+  session turns on `detach` and `wakes`; `ws-ps` in the profile's
   commands.
+- Still-running call chips while a detached call runs, and a card for
+  the note that tells of its end.
+
+**S2b. Detached terminal and code calls.** Size S, after F2.
+- `calls: 'fork'`, so `terminal` and `run_ts` detach too, and a held
+  change shows where it is kept.
 
 **S3. Two tabs.** Size M, mostly tests.
 - A second tab on the same store sees the first tab's calls and
@@ -224,8 +260,12 @@ and the changesets gather on the stack until the one release takes them
 in. agex-studio's S1 is written against the stack's tip, with the world
 and agex-ts linked from a local build. Once S1 passes there (its tests
 and a real-model smoke), the stack is released as one world and one
-agex-ts release, and S1 raises its floors to them. Phase 2 (C1 → C2 → C3
-→ A3) is a second stack after that, with S2 following it the same way.
+agex-ts release, and S1 raises its floors to them.
+
+Phase 2 is a second stack, D1 → D2 → F1 → F2, released the same way:
+once. S2a is written against D2 with a local build and S2b against F2;
+before the release, the studio runs against the stack's tip with both,
+and passes its tests and a real-model smoke.
 
 Nothing is released before agex-studio has run against it. nontainer
 0.21.0 shipped without that check, and the studio port then found a

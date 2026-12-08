@@ -990,26 +990,22 @@ export class Session {
 
   /**
    * Stop the call a stop cut off, and wait until it ends. The turn's
-   * calls running on scratch sessions (a toolset's `calls: 'fork'`;
-   * `scope` is the turn's) are killed in the call table, which is what
-   * reaches them, and drops their change: the workspace's interrupt
-   * doesn't. The rest of the turn's calls, its delegates among them,
-   * are stopped as the turn ends. The workspace is interrupted until the
-   * call ends: one that hadn't reached its kernel when the stop came
-   * would otherwise run on to its timeout, holding up the turn's end.
+   * scope (`scope`) closes in the call table at once, so a call still
+   * starting is refused, and its calls running on scratch sessions (a
+   * toolset's `calls: 'fork'`) are killed there, which is what reaches
+   * them and drops their change: the workspace's interrupt doesn't. The
+   * rest of the turn's calls, its delegates among them, are stopped as
+   * the turn ends. The workspace is interrupted until the call ends: one
+   * that hadn't reached its kernel when the stop came would otherwise
+   * run on to its timeout, holding up the turn's end.
    */
   async #stopCall(running: Promise<unknown>, scope: string): Promise<void> {
     let settled = false
     running.then(() => {
       settled = true
     })
-    const table = this.ws.calls
     try {
-      for (const row of (await table?.calls()) ?? []) {
-        if (row.scope === scope && row.fork !== null && row.state === 'running') {
-          await table?.kill(row.id)
-        }
-      }
+      await this.ws.calls?.cancel({ scopes: [scope], stop: 'forked' })
     } catch (e) {
       console.warn(`agex: stopping the turn's forked calls failed: ${describe(e)}`)
     }

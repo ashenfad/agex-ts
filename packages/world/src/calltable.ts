@@ -779,6 +779,10 @@ export interface CancelOptions {
   readonly runs?: Iterable<string>
   /** Unsay them besides: the agent is never told of them. */
   readonly quiet?: boolean
+  /** Which of their running calls stop: all of them (the default), or
+   *  only those running on a scratch session. The scopes close either
+   *  way, so nothing starts in them after. */
+  readonly stop?: 'all' | 'forked'
 }
 
 export interface CallTableOptions {
@@ -1296,6 +1300,7 @@ export class CallTable {
     const scopes = new Set(opts.scopes ?? [])
     const runs = new Set(opts.runs ?? [])
     const quiet = opts.quiet ?? false
+    const forkedOnly = opts.stop === 'forked'
     const now = this.#now()
     const [picked, stopping] = await this.#records.change((rows) => {
       const picked = [...rows.calls.values()].filter(
@@ -1306,7 +1311,7 @@ export class CallTable {
       const stopping: string[] = []
       for (const call of picked) {
         let row = quiet ? { ...call, quiet: true } : call
-        if (call.state === 'running' && !call.landing) {
+        if (call.state === 'running' && !call.landing && (!forkedOnly || call.fork !== null)) {
           stopping.push(call.id)
           row = { ...row, killRequested: true }
         }

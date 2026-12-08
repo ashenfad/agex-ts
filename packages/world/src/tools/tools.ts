@@ -535,10 +535,36 @@ export class Toolset {
     let warned = false
     // asked afresh after every wait: either may change meanwhile
     const over = () => race.closed || turn?.aborted === true
+    // One reaction to the call's end for the whole wait, which cuts the
+    // nap in progress short: a reaction a look would pile up on a call
+    // that runs long.
+    let settled = false
+    let wake = () => {}
+    const done = () => {
+      settled = true
+      wake()
+    }
+    ended.then(done, done)
+    const nap = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (settled) {
+          resolve()
+          return
+        }
+        const timer = setTimeout(resolve, ms)
+        wake = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
     for (;;) {
-      const nap = heard === null ? LISTEN_EVERY : Math.min(LISTEN_EVERY, heard + grace - Date.now())
-      if (await settles(ended, Math.max(0, nap))) return false
-      if (over()) return false
+      await nap(
+        Math.max(
+          0,
+          heard === null ? LISTEN_EVERY : Math.min(LISTEN_EVERY, heard + grace - Date.now()),
+        ),
+      )
+      if (settled || over()) return false
       if (heard === null) {
         const now = Date.now()
         try {
@@ -814,18 +840,6 @@ function graceOf(detach: boolean | number | undefined): number | null {
   if (detach === true) return DETACH_GRACE
   if (typeof detach === 'number' && Number.isFinite(detach) && detach >= 0) return detach
   throw new RangeError(`detach must be a boolean or a number of milliseconds >= 0: ${detach}`)
-}
-
-/** Whether `promise` settles within `ms` milliseconds. */
-function settles(promise: Promise<unknown>, ms: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), ms)
-    const done = () => {
-      clearTimeout(timer)
-      resolve(true)
-    }
-    promise.then(done, done)
-  })
 }
 
 /** Whether a quiet cancel unsaid call `id` (`Call.quiet`): the agent

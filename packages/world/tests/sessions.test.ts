@@ -321,6 +321,24 @@ describe('the helper', () => {
     // a table passed in is its owner's to close
     expect((await calls.calls()).length).toBe(1)
   })
+
+  it('attaches a table of its own to the workspace while it is open', async () => {
+    const runner = new Scripted({})
+    const sessions = helper(runner)
+    expect(parent.calls).toBe(sessions.calls)
+    // a second helper leaves the first one's table attached
+    const second = helper(runner)
+    expect(parent.calls).toBe(sessions.calls)
+    await second.close()
+    expect(parent.calls).toBe(sessions.calls)
+    await sessions.close()
+    expect(parent.calls).toBeNull()
+    // a table passed in is left for whoever passed it to attach
+    const inbox = parent.inbox()
+    const given = new Sessions(parent, runner, { inbox, calls: new CallTable({ inbox }) })
+    expect(parent.calls).toBeNull()
+    await given.close()
+  })
 })
 
 describe('asking', () => {

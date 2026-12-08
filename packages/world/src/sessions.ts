@@ -254,7 +254,10 @@ export interface SessionsOptions {
   readonly inbox: Inbox
   /** The call table to keep the runs in, which must tell `inbox`: a
    *  table of the helper's own, in memory, unless one is given
-   *  (`store.calls(session)` for one every tab shares). */
+   *  (`store.calls(session)` for one every tab shares). The helper's own
+   *  is attached to the workspace (`ws.attachCalls`) when none is, and
+   *  taken off as the helper closes, so a turn that ends cancelled stops
+   *  the delegates it asked; one given is attached by whoever gave it. */
   readonly calls?: CallTable
   /** Handed to the runner when an ask names none. */
   readonly budget?: unknown
@@ -407,6 +410,11 @@ export class Sessions {
     this.#budget = opts.budget
     this.#maxWorkers = opts.maxWorkers ?? 4
     this.#chain = [...(opts.chain ?? [])]
+    // The table a turn on the workspace closes its scope on as it ends
+    // cancelled or interrupted, so the delegates the turn asked stop with
+    // it. A table the embedder passed, or one already attached, is left
+    // as it is.
+    if (this.#ownTable && ws.calls === null) ws.attachCalls(calls)
     INTERNALS.set(this, {
       outstanding: () => this.#outstanding(),
       awaitNews: (ms) => this.#awaitNews(ms),
@@ -612,7 +620,10 @@ export class Sessions {
     while (this.#all.size > 0) await Promise.allSettled([...this.#all])
     for (const inbox of this.#inboxes.values()) inbox.close()
     this.#inboxes.clear()
-    if (this.#ownTable) this.#table.close()
+    if (this.#ownTable) {
+      if (this.#ws.calls === this.#table) this.#ws.attachCalls(null)
+      this.#table.close()
+    }
   }
 
   // -- asking ---------------------------------------------------------------

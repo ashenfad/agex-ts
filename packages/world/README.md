@@ -351,6 +351,43 @@ await ws.terminal('ws-ps kill t3') // stop it
 and a call another tab runs that has gone quiet shows how long it has
 gone without a beat. A call can't kill itself.
 
+**Forked calls.** With `calls: 'fork'` (`new Toolset(ws, { calls:
+'fork' })`), each `terminal` and `run_ts` call runs in a scratch session
+at the workspace's head (`store.scratch`: files, cache, the agent's git
+and a narrowed view as the commit holds them), and its change lands on
+the workspace as one commit under the call's own tool (`ws.land`). The
+log, `ws-git status` and the result read as they would had the call run
+in place, but the workspace's queue is held only to start and to land
+the call, so a turn's end, a delegate's land or a host's write doesn't
+wait behind it. The scratch session is deleted once the call lands, and
+its kernel serves the next call.
+
+- A change that no longer applies when the call ends (the workspace
+  changed the same file or cache key meanwhile) is not applied: the
+  result says so, names the scratch session that keeps the change, and
+  is an error, and the call's row reads `held`. A change to other paths
+  lands onto the moved head.
+- Writes the workspace holds pending when a call starts or lands are
+  committed first, under `{tool: 'fork', call: tool}` at the start and
+  `{tool: 'land', call: tool}` at the land. Writes the call leaves
+  pending on its fork are part of its change.
+- `ws.interrupt()` doesn't reach a forked call; a kill of its row stops
+  it and drops its change (`… Nothing it changed was applied to the
+  workspace.`). `ws.close()` waits for a running one to land.
+- Runs in place instead: a frozen workspace, one whose calls don't
+  commit (`autocommit` off), one with trees attached
+  (`ws.files.attach`), which belong to the open workspace and not to its
+  commit, and a terminal command that names `ws-git`, whose index and
+  history live in the session's own bookkeeping. A `ws-git` reached
+  another way inside a forked call refuses and says to run it as a
+  command of its own.
+
+`runForked(ws, tool, call, { live })` does the same for an embedder's
+own call: `call(scratch)` runs on the scratch session, and it returns
+`[result, landing]` (`landing.commit`, or `held` and `reason` for a
+change kept apart). `unforkable(ws)` says why a workspace's calls run in
+place.
+
 **Detaching.** An extra tool whose calls hold no workspace says so
 (`detachable: true`, beside its `summary`). With `detach` and an
 `inbox` (`new Toolset(ws, { inbox, detach: true, extra })`), such a
@@ -749,6 +786,14 @@ Work comes back across sessions by three verbs, one three-way engine:
   outcome) and stay outstanding, refusing other moves, until the markers
   are gone or `ws.index.abortMerge()`. Something no rule settles (a file
   made a directory) isn't merged at all.
+
+**`ws.land(base, theirs, { info, expectHead })`** applies work run
+apart, outside the agent's git: the change between two exact states
+(`session@commit`) lands as one commit, files and cache only. A file or
+cache key this session changed differently since refuses all of it
+(`LandConflictError`), and `expectHead` refuses a head that moved
+(`HeadMovedError`). **`store.scratch('session@commit', name)`** opens a
+writable session whose head is that commit, for the work to run in.
 
 ## Views, takes and attachments
 

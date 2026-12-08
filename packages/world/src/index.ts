@@ -18,6 +18,7 @@ export {
   virtualParents,
 } from './agentgit'
 export { WorkspaceCache } from './cache'
+export { type Landing, landed, namesWsGit, runForked, scratchName, unforkable } from './calls'
 export { wsGit } from './wsgit/command'
 export { WSPS_LIMIT, wsPs } from './wsps'
 export { AttachFS, SubtreeFS } from './attach'
@@ -73,6 +74,7 @@ export {
   type ExecOptions,
   type LandOptions,
   type RemoveOutcome,
+  WS_GIT_REFUSAL,
   Workspace,
   type WorkspaceDiff,
   WorkspaceFiles,
@@ -172,6 +174,7 @@ export {
 } from './tools/descriptions'
 export { type HintContext, errorHint, errorText, renderCode, renderTerminal } from './tools/render'
 export {
+  type Calls,
   type CallOptions,
   DETACH_GRACE,
   END_INLINE,
@@ -185,6 +188,8 @@ export {
   Toolset,
   WAIT_LIMIT,
   type WaitStop,
+  cwdNote,
+  heldLine,
   stoppedLine,
   toMcpResult,
   worldTools,

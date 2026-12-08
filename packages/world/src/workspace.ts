@@ -341,6 +341,15 @@ export interface AttachOptions {
   readonly since?: string
 }
 
+/** How many kernels a workspace keeps for its scratch sessions' calls. */
+const SPARE_KERNELS = 2
+
+/** What `ws-git` says inside a call run on a scratch session. */
+export const WS_GIT_REFUSAL =
+  "ws-git: can't run inside this call, which runs on a fork of the session; the agent's git lives in the session itself. Run ws-git as a terminal command of its own."
+
+const refuseWsGit: CommandHandler = async () => ({ exitCode: 1, stderr: `${WS_GIT_REFUSAL}\n` })
+
 /** A ref as a message names it: a store tag's name, or the session and
  *  seven characters of the commit. */
 function shownRef(label: string): string {
@@ -446,6 +455,12 @@ export class Workspace {
    *  while a host method runs one inside another's (`call.ws`). */
   #running = 0
   #closed = false
+  /** Work that lands here after the code that started it returned (a
+   *  call run on a scratch session), which a close waits for. */
+  #holds = 0
+  #unheld: (() => void)[] = []
+  /** Kernels scratch sessions ran calls in, kept for the next one. */
+  readonly #spare: Kernel[] = []
 
   private constructor(
     store: Store,
@@ -805,7 +820,8 @@ export class Workspace {
    * Stop the code running in the kernel, if any: its worker is
    * terminated, and `runCode` returns with a `CancelledError`, having
    * committed what the code wrote. Returns false if no code was
-   * running.
+   * running. A call running on a scratch session for this one (a
+   * toolset's `calls: 'fork'`) is not reached: its row's kill stops it.
    *
    * With `call`, only the run of that call-table row is stopped: a
    * kill that arrives as its call ends leaves the next call alone.
@@ -1628,8 +1644,11 @@ export class Workspace {
   /** Stop: queued calls finish first; later ones throw, and the
    *  filesystem and cache turn read-only. Pending changes are dropped. */
   async close(): Promise<void> {
+    // calls running on scratch sessions land here first
+    while (this.#holds > 0) await new Promise<void>((resolve) => this.#unheld.push(resolve))
     await this.#queue.run(async () => {
       this.#kernel?.close()
+      for (const kernel of this.#spare.splice(0)) kernel.close()
       this.#wt?.discard()
       this.#inbox?.close()
       this.#closed = true
@@ -1638,6 +1657,82 @@ export class Workspace {
     this.#top.clear()
     for (const { ws } of this.#attached.values()) await ws.close()
     this.#attached.clear()
+  }
+
+  // ---------- calls on scratch sessions ----------
+
+  /** @internal Hold {@link close} off until the release this returns is
+   *  called: for work that lands here after the code that started it
+   *  has returned. Holds nest. */
+  _holdClose(): () => void {
+    this.#holds += 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.#holds -= 1
+      if (this.#holds === 0) for (const resolve of this.#unheld.splice(0)) resolve()
+    }
+  }
+
+  /** @internal Where a call on a scratch session starts: this session's
+   *  head, with what is pending here committed first so the call sees
+   *  it (`{tool: 'fork', call: tool}`). */
+  async _forkPoint(tool: string): Promise<string> {
+    return this.#run('fork', async (wt) => {
+      await this.#commitPending({ tool: 'fork', call: tool })
+      return wt.head
+    })
+  }
+
+  /**
+   * @internal A scratch session at `at`, named `name` when that is free
+   * (else a name of its own), with this workspace's settings, commands
+   * and call table, a spare kernel of this one's when there is one, and
+   * its `ws-git` refusing: the agent's git lives in this session.
+   */
+  async _openScratch(name: string, at: string, fresh: () => string): Promise<Workspace> {
+    let scratch: Workspace | null = null
+    let tried = name
+    for (let tries = 0; scratch === null; tries++) {
+      try {
+        scratch = await this.store.scratch(`${this.session}@${at}`, tried, this.settings)
+      } catch (e) {
+        if (!(e instanceof SessionExistsError) || tries >= 4) throw e
+        tried = fresh()
+      }
+    }
+    scratch.#kernel = this.#spare.pop() ?? null
+    if (scratch.#commands.has('ws-git')) scratch.#commands.set('ws-git', refuseWsGit)
+    scratch.attachCalls(this.#calls)
+    return scratch
+  }
+
+  /** @internal Close a scratch session a call ran on, keeping its kernel
+   *  for the next, and delete it unless it holds a change that didn't
+   *  land (`keep`). */
+  async _settleScratch(scratch: Workspace, opts: { readonly keep: boolean }): Promise<void> {
+    const kernel = scratch.#kernel
+    scratch.#kernel = null
+    try {
+      await scratch.close()
+    } finally {
+      if (kernel !== null) {
+        if (this.#closed || kernel.running || this.#spare.length >= SPARE_KERNELS) kernel.close()
+        else this.#spare.push(kernel)
+      }
+    }
+    if (!opts.keep) await this.store._dropScratch(scratch.session)
+  }
+
+  /** @internal Land a call's change from a scratch session, as one queued
+   *  call: what is pending here committed first (`{tool: 'land', call:
+   *  tool}`), then the change under the call's own tool. */
+  async _landCall(base: string, theirs: string, tool: string): Promise<string | null> {
+    return this.#run('land', async (wt) => {
+      await this.#commitPending({ tool: 'land', call: tool })
+      return this.#land(wt, base, theirs, { info: { tool } })
+    })
   }
 
   // ---------- internals ----------

@@ -38,6 +38,7 @@
  */
 
 import { FsError, describeFsError } from '@agex-ts/termish'
+import { type Landing, namesWsGit, runForked, scratchName, unforkable } from '../calls'
 import { type CallTable, type LiveCall, noteId, summarize } from '../calltable'
 import { EditError } from '../editing'
 import { ScopeClosedError, UnknownCallError } from '../errors'
@@ -166,7 +167,22 @@ export interface ToolOptions {
    *  tell the agent to end its turn rather than sleep or poll
    *  ({@link WAKE_HINT}). Needs `inbox`. */
   readonly wakes?: boolean
+  /**
+   * Where `terminal` and `run_ts` calls run: `'in-place'` (the default)
+   * on the workspace itself, holding it until they end; `'fork'` on a
+   * scratch session at its head, their change landed when they end
+   * (`runForked`), so the workspace is held only to start and to land
+   * one. A call whose change no longer applies is held on its scratch
+   * session, and its result says so and is an error. A workspace that
+   * can't fork its calls (`unforkable`), and a terminal command that
+   * names `ws-git`, run in place.
+   */
+  readonly calls?: Calls
 }
+
+/** Where a toolset runs `terminal` and `run_ts` calls (see
+ *  {@link ToolOptions.calls}). */
+export type Calls = 'in-place' | 'fork'
 
 /** How long, in milliseconds, a note from the person the agent works
  *  for waits while a detachable call runs before the call comes back as
@@ -194,9 +210,22 @@ const LISTEN_EVERY = 100
  *  started: it ran nothing. */
 export const NOT_RUN = '[not run: this turn was stopped before the call started]'
 
-/** The line a killed call's result ends with. */
-export function stoppedLine(id: string): string {
-  return `[call ${id} was stopped (ws-ps kill).]`
+/** The line a killed call's result ends with; for one that ran on a
+ *  scratch session (`dropped`), that its change was dropped. */
+export function stoppedLine(id: string, dropped = false): string {
+  const more = dropped ? ' Nothing it changed was applied to the workspace.' : ''
+  return `[call ${id} was stopped (ws-ps kill).${more}]`
+}
+
+/** The line a forked call's result ends with when its change did not
+ *  land; '' for one that landed, or changed nothing. */
+export function heldLine(landing: Landing): string {
+  if (landing.held === null) return ''
+  const why =
+    landing.conflicts.length > 0
+      ? `${landing.conflicts.join(', ')} changed in the workspace since the call began`
+      : landing.reason
+  return `[this call's changes were NOT applied to the workspace: ${why}. They are held on session ${landing.held}.]`
 }
 
 /** The largest image `view_image` returns, in bytes. */
@@ -263,8 +292,10 @@ export function worldTools(ws: Workspace, opts: ToolOptions = {}): Tool[] {
 }
 
 /** How a recorded call runs: holding the workspace (a kill interrupts
- *  it there), or apart from it (a kill aborts its signal). */
-type Holds = 'workspace' | 'nothing'
+ *  it there), on a scratch session landed when it ends (a kill
+ *  interrupts that, and drops its change), or apart from it all (a kill
+ *  aborts its signal). */
+type Holds = 'workspace' | 'fork' | 'nothing'
 
 /** What a recorded call's work is handed. */
 interface Recorded {
@@ -307,6 +338,8 @@ export class Toolset {
   /** Whether the agent is told to end its turn rather than wait for work
    *  that goes on after a call returns. */
   readonly wakes: boolean
+  /** Where `terminal` and `run_ts` calls run. */
+  readonly calls: Calls
   readonly #tools: Map<string, Tool>
   /** The `principal` notes delivered with a result and not yet sent. */
   readonly #unread = new Set<string>()
@@ -327,6 +360,11 @@ export class Toolset {
     if (opts.wakes === true && opts.inbox === undefined) {
       throw new TypeError('wakes needs an inbox: a note landing there is what wakes the agent')
     }
+    const calls = opts.calls ?? 'in-place'
+    if (calls !== 'in-place' && calls !== 'fork') {
+      throw new TypeError(`calls must be 'in-place' or 'fork': ${String(calls)}`)
+    }
+    this.calls = calls
     this.ws = ws
     this.inbox = opts.inbox ?? null
     this.detach = grace
@@ -449,15 +487,20 @@ export class Toolset {
     tool: string,
     command: string,
     holds: Holds,
-    work: (recorded: Recorded) => Promise<ToolOutput>,
+    work: (recorded: Recorded, on: Workspace) => Promise<ToolOutput>,
     detaching: { readonly turn: AbortSignal | undefined } | null = null,
   ): Promise<ToolOutput> {
     const table = this.ws.calls
-    if (table === null) return work({})
+    if (table === null) {
+      if (holds !== 'fork') return work({}, this.ws)
+      const [out, landing] = await runForked(this.ws, tool, (scratch) => work({}, scratch))
+      return withLanding(out, landing)
+    }
     const turn = this.ws.turnForCall()
     let live: LiveCall
     try {
       live = await table.start(tool, command, {
+        fork: holds === 'fork' ? scratchName(this.ws) : null,
         scope: turn?.scope ?? null,
         run: turn?.runId ?? null,
       })
@@ -469,9 +512,17 @@ export class Toolset {
     if (detaching !== null && this.detach !== null) {
       return this.#detached(table, live, tool, command, work, this.detach, detaching.turn)
     }
+    const recorded: Recorded = { call: live.id, signal: live.signal }
     let out: ToolOutput
+    let landing: Landing | null = null
     try {
-      out = await work({ call: live.id, signal: live.signal })
+      if (holds === 'fork') {
+        ;[out, landing] = await runForked(this.ws, tool, (scratch) => work(recorded, scratch), {
+          live,
+        })
+      } else {
+        out = await work(recorded, this.ws)
+      }
     } catch (e) {
       live.release()
       if (!live.killed) {
@@ -480,15 +531,35 @@ export class Toolset {
       }
       // a call that throws once killed (stopped on its signal, or killed
       // before its turn on the workspace came) was stopped, not failed
-      out = thrownOnKill(live, e)
+      out = thrownOnKill(live, e, holds === 'fork')
       await finish(live, 'killed', { output: out.text, error: true })
       return out
     }
     // a kill from here on comes too late to stop anything
     live.release()
-    if (live.killed) out = stopped(out, live.id)
-    await finish(live, live.killed ? 'killed' : 'done', { output: out.text, error: out.isError })
+    if (live.killed) out = stopped(out, live.id, landing !== null)
+    else if (landing !== null) out = withLanding(out, landing)
+    const state = live.killed
+      ? 'killed'
+      : landing !== null && landing.held !== null
+        ? 'held'
+        : 'done'
+    await finish(live, state, {
+      output: out.text,
+      error: out.isError,
+      commit: landing?.commit ?? null,
+      held: landing?.held ?? null,
+    })
     return out
+  }
+
+  /** Whether a call of `tool` running `command` runs on a scratch
+   *  session: with `calls: 'fork'`, unless the workspace can't fork, or
+   *  the command is the agent's git, which runs on the session itself. */
+  #forks(tool: 'terminal' | 'run_ts', command: string): Holds {
+    if (this.calls !== 'fork' || unforkable(this.ws) !== null) return 'workspace'
+    if (tool === 'terminal' && namesWsGit(command)) return 'workspace'
+    return 'fork'
   }
 
   /**
@@ -505,7 +576,7 @@ export class Toolset {
     live: LiveCall,
     tool: string,
     command: string,
-    work: (recorded: Recorded) => Promise<ToolOutput>,
+    work: (recorded: Recorded, on: Workspace) => Promise<ToolOutput>,
     grace: number,
     turn: AbortSignal | undefined,
   ): Promise<ToolOutput> {
@@ -513,7 +584,7 @@ export class Toolset {
     const race = { closed: false, detached: false }
     let running: Promise<ToolOutput>
     try {
-      running = work({ call: live.id, signal: live.signal })
+      running = work({ call: live.id, signal: live.signal }, this.ws)
     } catch (e) {
       running = Promise.reject(e)
     }
@@ -718,8 +789,9 @@ export class Toolset {
         call: guarded('terminal', async (args) => {
           const command = str(args, 'command')
           const cwd = optStr(args, 'cwd')
-          return this.#record('terminal', command, 'workspace', async (recorded) => {
-            const result = await ws.terminal(command, {
+          const holds = this.#forks('terminal', command)
+          return this.#record('terminal', command, holds, async (recorded, on) => {
+            const result = await on.terminal(command, {
               ...mark(recorded),
               ...(cwd !== undefined && { cwd }),
             })
@@ -834,8 +906,8 @@ export class Toolset {
       call: guarded('run_ts', async (args) => {
         const code = str(args, 'code')
         const cwd = optStr(args, 'cwd')
-        return this.#record('run_ts', code, 'workspace', async (recorded) => {
-          const result = await ws.runCode(code, {
+        return this.#record('run_ts', code, this.#forks('run_ts', code), async (recorded, on) => {
+          const result = await on.runCode(code, {
             ...mark(recorded),
             ...(cwd !== undefined && { cwd }),
           })
@@ -864,8 +936,15 @@ export class Toolset {
  *  told it of the end. */
 async function finish(
   live: LiveCall,
-  state: 'done' | 'killed' | 'failed',
-  opts: { output: string; error: boolean; detached?: boolean; noted?: boolean },
+  state: 'done' | 'held' | 'killed' | 'failed',
+  opts: {
+    output: string
+    error: boolean
+    commit?: string | null
+    held?: string | null
+    detached?: boolean
+    noted?: boolean
+  },
 ): Promise<void> {
   try {
     await live.finish(state, opts)
@@ -892,14 +971,20 @@ function mark(recorded: Recorded): CallMark {
 
 /** What a killed call that threw reads: what it threw, unless that was
  *  its kill's own abort, then the stopped line. */
-function thrownOnKill(live: LiveCall, e: unknown): ToolOutput {
-  const line = stoppedLine(live.id)
+function thrownOnKill(live: LiveCall, e: unknown, dropped = false): ToolOutput {
+  const line = stoppedLine(live.id, dropped)
   return text(e === live.signal.reason ? line : `${describe(e)}\n${line}`, true)
 }
 
 /** A killed call's result, saying it was stopped. */
-function stopped(out: ToolOutput, id: string): ToolOutput {
-  return { ...out, text: `${out.text}\n${stoppedLine(id)}`, isError: true }
+function stopped(out: ToolOutput, id: string, dropped = false): ToolOutput {
+  return { ...out, text: `${out.text}\n${stoppedLine(id, dropped)}`, isError: true }
+}
+
+/** A forked call's result, saying so when its change did not land. */
+function withLanding(out: ToolOutput, landing: Landing): ToolOutput {
+  const line = heldLine(landing)
+  return line === '' ? out : { ...out, text: `${out.text}\n${line}`, isError: true }
 }
 
 /** `detach` as the grace window in milliseconds, or null for calls

@@ -236,6 +236,18 @@ export class Store {
     await this.repo.gc({ minAge: opts.minAge ?? DEFAULT_MIN_AGE })
   }
 
+  /** @internal Delete a scratch session a call ran on: its branch, tags,
+   *  inbox and calls, leaving what it kept to the next collection rather
+   *  than collecting on every call. */
+  async _dropScratch(name: string): Promise<void> {
+    for (const tag of await this.repo.tags.list()) {
+      if (tag.startsWith(`${name}/`)) await this.repo.tags.delete(tag)
+    }
+    if (await this.repo.branches.has(name)) await this.repo.branches.delete(name)
+    await dropInboxes(this.#kv, [name])
+    await dropCalls(this.#kv, [name])
+  }
+
   /** Collect what no session or tag keeps; returns how many commits
    *  went. */
   async clean(opts: { minAge?: number } = {}): Promise<number> {

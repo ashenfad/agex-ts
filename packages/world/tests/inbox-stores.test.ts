@@ -617,6 +617,20 @@ describe('leases', () => {
     turn.close()
   })
 
+  it('leaves an adopted claim to its adopter, though the claimer beats on', async () => {
+    const liveness = new FakeLiveness()
+    const { make } = await tabs({ liveness })
+    const [host, turn, other] = [make(), make(), make()]
+    await host.put('waiting')
+    const [attempt] = await host.claim()
+    await turn.begin(attempt)
+    await host.renew()
+    host.close()
+    expect(await other.recover()).toBe(0)
+    turn.close()
+    expect((await other.pending()).map((n) => n.text)).toEqual(['waiting'])
+  })
+
   it('takes a positive maxHold, and beats shorter than orphanAfter', () => {
     expect(() => new Inbox({ maxHold: 0 })).toThrow(RangeError)
     expect(() => new Inbox({ beatEvery: 10, orphanAfter: 10 })).toThrow(RangeError)

@@ -15,19 +15,25 @@ detach and `ws-ps` after. The decisions below were settled in review.
 
 ## Where things stand
 
-Phase 1 shipped as `@agex-ts/world` 0.5.0 and `agex-ts` 0.10.0 (repo tag
-v0.7.0), and agex-studio's S1 adopted it.
+Phases 1 to 3 have shipped. Phase 1, with the loop's part of Phase 3,
+went out as `@agex-ts/world` 0.5.0 and `agex-ts` 0.10.0 (repo tag
+v0.7.0). Phase 2 went out as world 0.6.0 and agex-ts 0.11.0 (tag
+v0.8.0). agex-studio adopted both: S1, then S2a and S2b
+(ashenfad/agex-studio#288, ashenfad/agex-studio#289).
 
-- **There:** the durable shared inbox, the call table with every
-  delegate run as a row, turn scopes (a stop or an edit reaches what a
-  turn started), one sweep, the wake policy, notes sent apart from tool
-  results, and the harness corpus at nontainer 0.21.1.
-- **Missing:** rows for the tool calls themselves (only delegates have
-  them), `ws-ps`, detach, calls on forks and `ws.land`, and a
-  `sessions` ask with `wait=true` that ends when the person speaks.
-  A note a person sends while a long call runs waits for that call's
-  result: the studio's real-model smoke of S1 had a long `test_app`
-  hold a message until it finished.
+- **There:**
+  - the durable shared inbox, and the call table with a row for every
+    delegate run and every long call;
+  - turn scopes, so a stop or an edit reaches what a turn started;
+  - one sweep, the wake policy, and notes sent apart from tool results;
+  - `ws-ps`, detach, calls on forks and `ws.land`;
+  - a `sessions` wait that ends when the person speaks;
+  - the harness corpus at nontainer 0.21.1.
+- **Left, all in agex-studio:**
+  - the retention sweep on a timer (ashenfad/agex-studio#291);
+  - S3, two tabs on one store;
+  - handing back an answer that a cut turn had read but the person
+    never saw.
 
 ## Decisions
 
@@ -225,8 +231,7 @@ model). Size L.
 - Raise the floors; drop `onAnswer`, `outstanding` and the
   `delegates/` plane, which the durable inbox and the rows replace.
 - The rail and the strip read rows; a pin toggle; the sweep on a timer.
-  The studio sweeps no delegates today, so their branches stay until
-  deleted.
+  The sweep came after S1, in ashenfad/agex-studio#291.
 - A stop cancels the turn's scope; undo and edit unsay quietly
   (`cancel({runs, quiet: true})`) and hand back the answers the cut
   turns had read, as nontainer-studio's `Session.redeliver`,

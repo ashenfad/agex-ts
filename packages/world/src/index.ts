@@ -226,6 +226,7 @@ export {
   MemoryInboxStore,
   type Note,
   type NoteImage,
+  type NoteImageFormat,
   type NoteKind,
   type NoteOptions,
   type NoteState,

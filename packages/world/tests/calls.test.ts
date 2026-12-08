@@ -7,20 +7,27 @@
 
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import type { CommandContext } from '@agex-ts/termish'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
+  CALLS_LABEL,
   CallTable,
+  Inbox,
+  type Note,
   type Profile,
   Store,
   type Tool,
+  Toolset,
   WS_GIT_REFUSAL,
   type Workspace,
+  detachNote,
   namesWsGit,
   runForked,
   scratchName,
   unforkable,
   worldTools,
   wsGit,
+  wsPs,
 } from '../src/index'
 import { newKV } from './backends'
 
@@ -437,6 +444,160 @@ describe('stopping and failing', () => {
     const code = 'globalThis.seen = (globalThis.seen ?? 0) + 1\nreturn globalThis.seen'
     expect((await run.call({ code })).text).toBe('[returned]\n1')
     expect((await run.call({ code })).text).toBe('[returned]\n2')
+    await ws.close()
+  })
+})
+
+/** A grace window short enough for a test, long enough to see. */
+const GRACE = 50
+
+/** A terminal command that waits until the test opens it, or until its
+ *  script is stopped. */
+function gate() {
+  let opened = () => {}
+  const open = new Promise<void>((resolve) => {
+    opened = resolve
+  })
+  let begun = () => {}
+  const started = new Promise<void>((resolve) => {
+    begun = resolve
+  })
+  const handler = async (ctx: CommandContext): Promise<void> => {
+    begun()
+    await new Promise<void>((resolve, reject) => {
+      open.then(resolve)
+      ctx.signal.addEventListener('abort', () => reject(ctx.signal.reason), { once: true })
+    })
+    ctx.stdout.write('opened\n')
+  }
+  return { handler, started, open: () => opened() }
+}
+
+/** A workspace whose forked calls detach once the person speaks. */
+async function detaching(commands: Profile['commands'] = {}) {
+  const { store, ws } = await open({ profile: { commands: { 'ws-ps': wsPs, ...commands } } })
+  const inbox = new Inbox()
+  const table = new CallTable({ inbox })
+  ws.attachCalls(table)
+  const set = new Toolset(ws, { calls: 'fork', detach: GRACE, inbox })
+  const tool = (name: string): Tool => {
+    const found = set.tools.find((t) => t.name === name)
+    if (found === undefined) throw new Error(`no tool ${name}`)
+    return found
+  }
+  return { store, ws, inbox, table, set, terminal: tool('terminal'), run: tool('run_ts') }
+}
+
+/** The notes queued about the toolset's calls. */
+const callNotes = async (inbox: Inbox): Promise<Note[]> =>
+  (await inbox.pending()).filter((n) => n.label === CALLS_LABEL)
+
+describe('a forked call that detaches', () => {
+  it('comes back as a stand-in once the person speaks, then lands its change and tells of it', async () => {
+    const g = gate()
+    const { ws, inbox, table, set, terminal } = await detaching({ gate: g.handler })
+    const out = terminal.call({ command: 'gate && echo hi > out.txt' })
+    await g.started
+    await inbox.put('look at this')
+    const stand = await out
+    expect(stand.isError).toBe(false)
+    expect(stand.text).toMatch(
+      /^\[call t1 \(terminal: gate && echo hi > out\.txt\) is still running after \d+\.\d s\. .* `ws-ps kill t1` stops it, and then nothing it changed is applied\.\]$/,
+    )
+    expect(await table.get('t1')).toMatchObject({ state: 'running', detached: true })
+    // the workspace is free while the call runs on
+    await ws.files.write('mine.txt', 'mine\n')
+    expect(await ws.files.exists('out.txt')).toBe(false)
+
+    g.open()
+    await set.settle()
+    expect(await ws.files.readText('out.txt')).toBe('hi\n')
+    expect(await ws.files.readText('mine.txt')).toBe('mine\n')
+    const call = await table.get('t1')
+    expect([call.state, call.detached, call.noted]).toEqual(['done', true, true])
+    expect(call.commit).toBe(ws.head)
+    const [note] = await callNotes(inbox)
+    expect(note?.text).toMatch(
+      /^Call t1 \(terminal: gate && echo hi > out\.txt\) finished after \d+\.\d s\. Its result:\nopened/,
+    )
+    await ws.close()
+  })
+
+  it('keeps a change that no longer applies on its scratch session, and its note says where', async () => {
+    const g = gate()
+    const { store, ws, inbox, table, set, terminal } = await detaching({ gate: g.handler })
+    const out = terminal.call({ command: 'gate && echo call > out.txt' })
+    await g.started
+    await inbox.put('look at this')
+    await out
+    await ws.files.write('out.txt', 'mine\n')
+    await ws.commit()
+
+    g.open()
+    await set.settle()
+    const call = await table.get('t1')
+    expect([call.state, call.detached, call.noted]).toEqual(['held', true, true])
+    expect(call.fork).toMatch(/^s\.call-[0-9a-f]{6}$/)
+    expect(await scratches(store)).toEqual([call.fork])
+    const [note] = await callNotes(inbox)
+    expect(note?.text).toMatch(/^Call t1 \(terminal: .*\) ended with an error after /)
+    expect(note?.text).toContain(
+      `[this call's changes were NOT applied to the workspace: /workspace/out.txt changed in the workspace since the call began. They are held on session ${call.fork}.]`,
+    )
+    expect(await ws.files.readText('out.txt')).toBe('mine\n')
+    await ws.close()
+  })
+
+  it('drops its change when killed while it runs on, and says so in its note', async () => {
+    const { store, ws, inbox, table, set, run } = await detaching()
+    const out = run.call({
+      code: "await fs.write('half.txt', 'x')\nawait new Promise((r) => setTimeout(r, 60_000))",
+    })
+    await until('the call forks', async () => (await scratches(store)).length > 0)
+    await inbox.put('look at this')
+    expect((await out).text).toMatch(/^\[call t1 \(run_ts: .*\) is still running after /)
+
+    await table.kill('t1')
+    await set.settle()
+    const call = await table.get('t1')
+    expect([call.state, call.detached, call.noted]).toEqual(['killed', true, true])
+    const [note] = await callNotes(inbox)
+    expect(note?.text).toMatch(/^Call t1 \(run_ts: .*\) was stopped after /)
+    expect(note?.text).toContain(
+      '[call t1 was stopped (ws-ps kill). Nothing it changed was applied to the workspace.]',
+    )
+    expect(await ws.files.exists('half.txt')).toBe(false)
+    expect(await scratches(store)).toEqual([])
+    await ws.close()
+  })
+
+  it("holds the workspace's close until its end is recorded and told", async () => {
+    const g = gate()
+    const { ws, inbox, table, terminal } = await detaching({ gate: g.handler })
+    const out = terminal.call({ command: 'gate && echo hi > out.txt' })
+    await g.started
+    await inbox.put('look at this')
+    await out
+    let closed = false
+    const closing = ws.close().then(() => {
+      closed = true
+    })
+    await sleep(100)
+    expect(closed).toBe(false)
+    g.open()
+    await closing
+    const call = await table.get('t1')
+    expect([call.state, call.noted]).toEqual(['done', true])
+    expect(await callNotes(inbox)).toHaveLength(1)
+  })
+
+  it('says it can come back still running only where it runs on a fork', async () => {
+    const { ws, terminal, run } = await detaching()
+    const note = detachNote({ wsps: true })
+    expect(terminal.description.endsWith(note)).toBe(true)
+    expect(run.description.endsWith(note)).toBe(true)
+    const inPlace = new Toolset(ws, { detach: GRACE, inbox: new Inbox() })
+    for (const tool of inPlace.tools) expect(tool.description).not.toContain(note)
     await ws.close()
   })
 })

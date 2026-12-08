@@ -542,6 +542,61 @@ describe('cancel, with code running', () => {
     expect((await store.sessions()).filter((name) => name.includes('.call-'))).toEqual([])
   })
 
+  it('stops a call that detached on a fork earlier in the turn, whose change is dropped', async () => {
+    const forked = await coder()
+    let session: Session | null = null
+    const nudge: Tool = {
+      name: 'nudge',
+      description: 'quick',
+      parameters: { type: 'object', properties: {} },
+      // the person speaks while this round runs: run_ts detaches for it
+      call: async () => {
+        await session?.inbox.put('also check the footer')
+        return { text: 'nudged', images: [], isError: false }
+      },
+    }
+    const hold: Tool = {
+      name: 'hold',
+      description: 'waits until stopped',
+      parameters: { type: 'object', properties: {} },
+      call: (_args, opts) =>
+        new Promise((resolve) => {
+          const stop = () => resolve({ text: 'stopped', images: [], isError: true })
+          if (opts?.signal?.aborted === true) stop()
+          opts?.signal?.addEventListener('abort', stop, { once: true })
+        }),
+    }
+    session = agent([
+      step({
+        tool_calls: [
+          { name: 'nudge', args: {} },
+          { name: 'run_ts', args: { code: "await fs.write('half.txt', 'x')\nwhile (true) {}" } },
+        ],
+      }),
+      calls('hold'),
+      says('never said'),
+    ]).session(forked, { tools: [nudge, hold], toolOptions: { calls: 'fork', detach: 50 } })
+    const outcome = await session.say('go', {
+      onEvent: (e) => {
+        if (e.kind === 'ToolStarted' && e.name === 'hold') {
+          setTimeout(() => session?.cancel('stopped by the user'), 100)
+        }
+      },
+    })
+    expect(outcome.status).toBe('cancelled')
+    const standIn = ended(outcome.events).find((e) => e.name === 'run_ts')
+    expect(standIn?.result).toMatch(/^\[call t1 \(run_ts: .*\) is still running after /)
+    const table = forked.calls as CallTable
+    while ((await table.get('t1')).state === 'running') {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    const call = await table.get('t1')
+    expect([call.tool, call.state, call.detached]).toEqual(['run_ts', 'killed', true])
+    expect(await forked.files.exists('half.txt')).toBe(false)
+    await session.close()
+    expect((await store.sessions()).filter((name) => name.includes('.call-'))).toEqual([])
+  })
+
   it('stops a call that had not reached its kernel when the stop came', async () => {
     const session = agent([loop]).session(await coder())
     const began = Date.now()

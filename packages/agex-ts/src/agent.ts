@@ -326,8 +326,7 @@ export class Session {
   /** The call table this session attached to its workspace, which had
    *  none: its calls' rows, and its helper's delegates'. */
   readonly #ownTable: CallTable | null = null
-  /** The tools' calls: which detach, and the notes the model has yet to
-   *  be sent, which a detachable call listens for. */
+  /** The tools' calls, and which of them detach. */
   readonly #toolset: Toolset
   #helper: Sessions | null = null
   readonly #hooks: Hooks
@@ -773,7 +772,7 @@ export class Session {
         const afterNotice = told
         // every note delivered so far goes out with this request: none
         // keeps a call detaching for it any more
-        this.#toolset.read()
+        turn.sending()
         for await (const event of this.agent.provider.stream(request, specs, this.agent.settings, {
           signal,
         })) {
@@ -855,10 +854,10 @@ export class Session {
           if (!done) {
             // a run that is done has no round left to read them in: they
             // wait for the next turn
-            const delivered = await turn.deliverApart({ vision: this.#vision })
             // the model reads them after the round's other calls, which
             // detach for a note of the person's among them meanwhile
-            this.#toolset.unread(delivered.notes)
+            // (the turn counts it unsent until `turn.sending()`)
+            const delivered = await turn.deliver({ vision: this.#vision })
             if (delivered.notes.length > 0) {
               push({ kind: 'Delivered', notes: delivered.notes.map(deliveredNote) })
               held.push({

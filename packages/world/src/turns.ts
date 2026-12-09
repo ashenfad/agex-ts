@@ -22,12 +22,13 @@
  * One turn at a time per workspace; a fork has its own.
  *
  * **The inbox.** A turn opened with an `inbox` delivers its notes as
- * tool results land: `turn.deliverApart()` hands back what is queued
- * (and what each of its `sources` adds, a delegate's answer, say), for
- * a user message after the round's tool results; `turn.deliver(result)`
- * appends it to the result instead, for a harness that can't add a
- * message. The end settles them. A turn woken for what is waiting
- * rather than by a prompt opens with `turn.opening()`.
+ * tool results land: `turn.deliver()` hands back what is queued (and
+ * what each of its `sources` adds, a delegate's answer, say), for a
+ * user message after the round's tool results, and the loop calls
+ * `turn.sending()` as each model request goes out: until then the
+ * person's notes count as `turn.unsent`, so a forked call detaches for
+ * them. The end settles them. A turn woken for what is waiting rather
+ * than by a prompt opens with `turn.opening()`.
  *
  * **Its scope.** Every turn attempt has a scope of its own
  * (`turn.scope`), a resume of the same run included. The calls it
@@ -73,8 +74,8 @@ export interface TurnOptions {
   /** The harness's name, for storing the run (default: the name the
    *  conversation already has). */
   readonly harness?: string
-  /** The session's inbox, whose notes `deliverApart` (or `deliver`)
-   *  hands the model and the end settles. */
+  /** The session's inbox, whose notes `deliver` hands the model and
+   *  the end settles. */
   readonly inbox?: Inbox
   /** Add notes of their own at each delivery. */
   readonly sources?: readonly Source[]
@@ -135,6 +136,9 @@ export class Turn {
     this.sources = [...(opts.sources ?? [])]
   }
 
+  /** The person's notes delivered and not yet sent. */
+  readonly #unsent = new Set<string>()
+
   get runId(): string | null {
     return this.#runId
   }
@@ -169,7 +173,8 @@ export class Turn {
    *
    * To place the notes some other way, call this, render them yourself
    * (`inbox.render(notes)`), and `inbox.restore(notes)` if they can't
-   * be sent; otherwise use {@link deliverApart} or {@link deliver}.
+   * be sent; otherwise use {@link deliver}. Either way the person's
+   * notes count as {@link unsent} until {@link sending}.
    */
   async collect(): Promise<Note[]> {
     const inbox = this.inbox
@@ -188,42 +193,48 @@ export class Turn {
       }
     }
     if (stray.length > 0) await inbox.restore(stray)
+    for (const note of notes) if (note.kind === 'principal') this.#unsent.add(note.id)
     return notes
-  }
-
-  /**
-   * `result` with the notes waiting for it appended, and those notes.
-   * Call it on each tool result before the model sees it (not on one
-   * that threw, so the notes wait for the next). The end settles them;
-   * a loop that throws an attempt away puts them back with
-   * `inbox.requeue()`. Notes that can't be rendered (a frame that
-   * throws) go back to the queue, and the result goes on as it was.
-   */
-  async deliver(
-    result: string,
-    opts: DeliverOptions = {},
-  ): Promise<{ text: string; notes: Note[] }> {
-    const [rendered, notes] = await this.#render(true, opts.vision ?? true)
-    if (rendered === null) return { text: result, notes: [] }
-    await this.inbox?.announce(notes)
-    return { text: result + rendered, notes }
   }
 
   /**
    * The notes waiting as a tool result lands, rendered for a message of
    * their own, and those notes (`''` and none when nothing waits). Call
-   * it as each result lands, as {@link deliver}, and send the text in a
-   * user message after the round's tool results (several results' text
-   * joined): the slot a model reads as someone speaking, where text
-   * inside a tool result can read as the tool's output, or as an
-   * injection. Otherwise as `deliver`: the notes are delivered, not
-   * settled, and notes that can't be rendered go back to the queue.
+   * it as each result lands (not on one that threw, so the notes wait
+   * for the next), and send the text in a user message after the
+   * round's tool results (several results' text joined): the slot a
+   * model reads as someone speaking, where text inside a tool result
+   * can read as the tool's output, or as an injection. The notes are
+   * delivered, not settled, and the end settles them; a loop that
+   * throws an attempt away puts them back with `inbox.requeue()`. Notes
+   * that can't be rendered go back to the queue.
+   *
+   * Until {@link sending}, the person's notes count as {@link unsent}:
+   * the model is sent them only once the round's other calls end, so
+   * one detaches those calls, and ends a delegate wait, as one still
+   * queued does.
    */
-  async deliverApart(opts: DeliverOptions = {}): Promise<{ text: string; notes: Note[] }> {
+  async deliver(opts: DeliverOptions = {}): Promise<{ text: string; notes: Note[] }> {
     const [rendered, notes] = await this.#render(false, opts.vision ?? true)
     if (rendered === null) return { text: '', notes: [] }
     await this.inbox?.announce(notes)
     return { text: rendered, notes }
+  }
+
+  /** The model is being sent every note delivered so far: call it as
+   *  each model request goes out, the first included. None of them
+   *  counts as {@link unsent} any more. */
+  sending(): void {
+    this.#unsent.clear()
+  }
+
+  /** The ids of the notes from the person (`principal` notes) this
+   *  turn delivered that the model has not been sent yet: they still
+   *  count as waiting, so a forked call detaches for them and a
+   *  delegate wait ends, as for a queued one. Delivered since the last
+   *  {@link sending}. */
+  get unsent(): ReadonlySet<string> {
+    return new Set(this.#unsent)
   }
 
   /**

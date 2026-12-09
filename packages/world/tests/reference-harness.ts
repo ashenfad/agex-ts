@@ -5,8 +5,9 @@
  * Each run is a turn (`ws.turn`) that plays the clock's replies, calls
  * the world's own tools (each commits; `terminal` on a fork, detached
  * once a note from the person has waited while it runs), delivers the
- * inbox's notes as each tool result lands (`turn.deliverApart`), in a
- * user message after the round's results, and ends by handing the turn its
+ * inbox's notes as each tool result lands (`turn.deliver`), in a user
+ * message after the round's results (`turn.sending` as each request
+ * goes out), and ends by handing the turn its
  * body: the messages, with a closing note when the run was cancelled
  * or failed. A provider failure ends the run interrupted, and `resume`
  * continues it in place under the same id.
@@ -23,8 +24,8 @@ import {
   type Sent,
 } from '../src/conformance/index'
 import {
-  CallTable,
-  Inbox,
+  type CallTable,
+  type Inbox,
   Policy,
   type RunStatus,
   type Tool,
@@ -67,8 +68,8 @@ export class ReferenceSession implements HarnessSession {
   readonly #clock: Clock
   readonly #toolset: Toolset
   readonly #tools: Map<string, Tool>
-  /** The call table the reference made, when no helper brought one. */
-  readonly #table: CallTable | null = null
+  /** The call table the toolset attached, when no helper brought one. */
+  readonly #table: CallTable | null
   readonly #budget: number | undefined
   #cancelled = false
   #interrupted: string | null = null
@@ -77,23 +78,21 @@ export class ReferenceSession implements HarnessSession {
   /** `detach` is the grace window in milliseconds, or false for a
    *  reference that never detaches a call (for the checks' own tests). */
   constructor(ws: Workspace, clock: Clock, opts: OpenOptions = {}, detach: number | false = GRACE) {
-    this.inbox = opts.sessions?.inbox ?? new Inbox()
     const { sessions, budget } = opts
     this.#ws = ws
     this.#clock = clock
     this.#budget = budget
-    // Calls are recorded on the helper's table (attached by the helper),
-    // or on one made here: a detached call needs a row to run on.
-    if (ws.calls === null) {
-      this.#table = new CallTable({ inbox: this.inbox, store: ws.store, liveness: null })
-      ws.attachCalls(this.#table)
-    }
+    const attached = ws.calls
+    // Forks each call and detaches it over the helper's inbox, else the
+    // session's, recording it on the helper's table (attached by the
+    // helper) or on one the toolset attaches.
     this.#toolset = new Toolset(ws, {
       ...(sessions !== undefined && { sessions }),
       calls: 'fork',
       detach,
-      inbox: this.inbox,
     })
+    this.inbox = this.#toolset.inbox ?? sessions?.inbox ?? ws.inbox()
+    this.#table = attached === null ? ws.calls : null
     this.#tools = new Map(this.#toolset.tools.map((t) => [t.name, t]))
   }
 
@@ -161,7 +160,7 @@ export class ReferenceSession implements HarnessSession {
     let calls = 0
     for (;;) {
       const request = await this.request(messages, events)
-      this.#toolset.read() // every note delivered so far goes out now
+      turn.sending() // every note delivered so far goes out now
       const step = await this.#clock.next(sent(request))
       if (this.#cancelled) {
         status = 'cancelled'
@@ -188,12 +187,11 @@ export class ReferenceSession implements HarnessSession {
           tool === undefined
             ? { text: `no tool named ${call.name}`, isError: true }
             : await tool.call(call.args)
-        const { text, notes } = await turn.deliverApart()
+        // A note from the person among them counts as waiting until the
+        // model is sent them: it detaches the round's later calls as a
+        // queued one would.
+        const { text, notes } = await turn.deliver()
         if (notes.length > 0) {
-          // still waiting until the model is sent them: a note from the
-          // person among them detaches the round's later calls as a
-          // queued one would
-          this.#toolset.unread(notes)
           held.push(text)
           events.push({ kind: 'Delivered', notes: notes.map(deliveredNote) })
         }

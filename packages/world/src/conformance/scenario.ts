@@ -23,19 +23,27 @@ export interface ModelStep {
   readonly input_tokens: number
 }
 
-/** Something that happens between model calls. */
+/** Something that happens between model calls, or, as an act of its
+ *  own, between turns (where `cancel` has no run to stop). `call_ends`
+ *  opens the gate named `text` and waits until the call running it has
+ *  ended on the session's call table; `stop_call` kills that call there,
+ *  as `ws-ps kill` does, and waits the same way. */
 export interface EventStep {
   readonly kind: 'event'
-  readonly what: 'cancel' | 'queue_note' | 'delegate_answers'
+  readonly what: 'cancel' | 'queue_note' | 'delegate_answers' | 'call_ends' | 'stop_call'
   readonly text: string
 }
 
 export type Step = ModelStep | EventStep
 
+/** A turn: a prompt and the model's script. With `resume` it continues
+ *  the last turn's interrupted run in place; with `woken` it is a woken
+ *  turn, which opens with what is waiting to be delivered. */
 export interface TurnAct {
   readonly kind: 'turn'
   readonly prompt: string
   readonly resume: boolean
+  readonly woken: boolean
   readonly steps: readonly Step[]
 }
 
@@ -51,7 +59,7 @@ export interface ForkAct {
   readonly inherit: 'full' | 'fresh'
 }
 
-export type Act = TurnAct | CheckoutAct | ForkAct
+export type Act = TurnAct | CheckoutAct | ForkAct | EventStep
 
 /** A delegate's script: its model's replies across the task's turn and
  *  every woken turn after it, and how many woken turns it may take
@@ -96,6 +104,18 @@ export interface DelegateExp {
   readonly unread: readonly string[]
 }
 
+/** One gated call, by its gate's name: what became of its row on the
+ *  session's call table, whether it came back to the agent as a stand-in
+ *  while it ran, and whether the agent was told how it ended in a note.
+ *  A told note must open as every harness writes it ({@link END_NOTE}),
+ *  and a held call's must say where its change is kept
+ *  ({@link HELD_LINE}). */
+export interface CallExp {
+  readonly state: 'done' | 'held' | 'killed' | 'failed'
+  readonly detached: boolean
+  readonly told: boolean
+}
+
 /** One fold recorded in `__compaction__/`: how many turns it covers,
  *  and whether it's over a range in the middle (`first` set). */
 export interface FoldExp {
@@ -112,6 +132,8 @@ export interface Expect {
   readonly inbox: { readonly pending: number; readonly delivered: number } | null
   readonly folds: readonly FoldExp[] | null
   readonly delegates: Readonly<Record<string, DelegateExp>> | null
+  /** The gated calls the session ran, by their gates' names. */
+  readonly calls: Readonly<Record<string, CallExp>> | null
 }
 
 export interface Scenario {
@@ -136,4 +158,17 @@ export const CAPABILITIES: Readonly<Record<string, string>> = {
     'past a token budget, folds earlier turns into a summary in what the model is sent, recording each fold in __compaction__/',
   delegation:
     "exposes the sessions tool over a helper the runner builds, delivers a delegate's answer on the next tool result, and runs a woken turn that opens with what is waiting",
+  detach:
+    'runs a terminal call on a fork that comes back as a stand-in once a note from the person has waited while it runs, delivers that note with the stand-in, tells how the call ended in a note in the inbox, and runs a woken turn that opens with what is waiting',
 }
+
+/** How every harness opens the note telling a detached call's end: the
+ *  call's id, its tool, its command (cut short as a row's summary is),
+ *  how it ended, and how long it took. A host parses it to show the
+ *  end. */
+export const END_NOTE =
+  /^Call (\S+) \(([^:]+): (.*)\) (finished|ended with an error|was stopped|failed) after (\d+(?:\.\d+)? s)(?:\. Its result:\n| and returned no result: )/
+
+/** The line a held call's note carries: where its change is kept. */
+export const HELD_LINE =
+  /^\[this call's changes were NOT applied to the workspace: .* They are held on session (\S+)\.\]$/m

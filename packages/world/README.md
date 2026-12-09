@@ -945,13 +945,24 @@ scenario expects (including a turn that leaves script steps unused:
 a harness that stops early). A harness declares its capabilities, and the
 scenarios it covers apply, and `knownGaps` names the checks a harness is
 known to fail, so a gap that closes is noticed. The package's own
-reference harness passes every scenario, tiers 0 to 5; with
+reference harness passes every scenario, tiers 0 to 6; with
 `delegation`, a harness hands the runner a `CorpusDelegates`, which runs
 each delegate as a session of that harness through `untilSettled`. A
 turn that ends cancelled stops the delegates it asked through the call
 table the helper attached to the workspace. A checkout act unsays the
 turns it cuts, as a host's edit does: a quiet cancel of their runs on
 that table.
+
+Tier 6 needs `detach`: calls in the background. The runner gives each
+scenario's workspace a `gate NAME` command, which holds a `terminal`
+call open until the script ends it (`call_ends`) or stops it on the call
+table (`stop_call`), so a call spoken over is still running when the
+note arrives, whatever the machine's speed. Each such call's row is
+checked once it has ended: its state, whether it came back as a
+stand-in, and whether its end was told in a note that opens as
+`END_NOTE` says (with `HELD_LINE` when its change was held). Events
+can be acts between turns, and a woken turn runs through the
+session's `wake`.
 
 The same script syncs nontainer's ws-git scripts and trace cases into
 `tests/`, which the ws-git verb and the trace renderer replay.

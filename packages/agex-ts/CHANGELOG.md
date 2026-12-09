@@ -1,5 +1,22 @@
 # agex-ts
 
+## 0.13.0
+
+### Minor Changes
+
+- 6fa7a0e: **`toolOptions: { calls: 'fork' }` detaches by default:** a forked call comes back as a stand-in once a note from the person has waited 1.5 s, unless `detach: false`. The session marks what it sends through the turn (`turn.sending()`), following world.
+
+### Patch Changes
+
+- fb425db: **`agexHarness` detaches:** the conformance harness runs `terminal` calls on forks with `detach`, so the corpus's tier 6 runs on agex-ts's loop.
+- Updated dependencies [fb425db]
+- Updated dependencies [8107e6f]
+- Updated dependencies [6fa7a0e]
+- Updated dependencies [312b899]
+- Updated dependencies [6d3ec27]
+- Updated dependencies [aebdc57]
+  - @agex-ts/world@0.8.0
+
 ## 0.12.0
 
 ### Minor Changes

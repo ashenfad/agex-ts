@@ -1,5 +1,32 @@
 # @agex-ts/world
 
+## 0.8.0
+
+### Minor Changes
+
+- fb425db: **The harness corpus covers calls in the background (tier 6):** a harness with the `detach` capability is checked on a call spoken over, a held change, a stopped call, a call that ends after its turn, and a checkout that cuts one. The runner holds such a call open with a `gate` command until the script ends it (`call_ends`, `stop_call`), events can be acts between turns, a turn can be `woken`, and `Expect.calls` checks each call's row and end note (`END_NOTE`, `HELD_LINE`).
+- 6fa7a0e: **Breaking: `turn.deliver()` is the apart delivery:** `deliverApart` is renamed, and the `deliver(result)` that appended notes to a tool result is gone (`turn.collect()` and `inbox.render(notes)` place notes yourself).
+
+  **Breaking: the turn counts what the model has not been sent:** `turn.collect()`, and so `deliver` and `opening`, counts the person's notes as `turn.unsent` until `turn.sending()`, which the loop calls before each model request; `Toolset.unread` and `Toolset.read` are gone.
+
+  **Breaking: `calls: 'fork'` detaches by default:** after `DETACH_GRACE`, unless `detach: false`. A toolset listens to the helper's inbox, else the attached table's, else, where it needs one, `ws.inbox()`, and attaches an in-memory call table for its forked or detached calls when none is attached.
+
+- 312b899: **`jobs(table)` lists a session's jobs from its call table alone:** as `Sessions.list()` does, for a host reading `store.calls(session)` with no workspace open; `{ unsaid: true }` keeps the children an edit unsaid too.
+
+  **A job's `touched` counts from its latest run's end too:** the later of the child's last ask, pin or un-pin and that end, as the retention sweep measures idle time.
+
+- 6d3ec27: **Breaking: the inbox's and call table's internal steps are private:** `Inbox.claim`, `requeue`, `recover`, `withdrawAll`, `renew`, `state` and `attempt`, `CallTable.lease` and `bindRun`, `LiveCall.bind`, `release`, `decide`, `moved`, `kill`, `wait` and `interruptAgain`, and the inbox's `frame` as a property; `Inbox.shared(kv, name)` is `new Inbox({ store: new KvInboxStore(kv, name) })`, and `CallTable.child(name)` is `(await table.children()).get(name)`.
+
+  **Breaking: names nothing used are gone:** `LiveCall.done` and `table`, `CallTable.orphanAfter`, and the `DONE_TTL`, `MAX_HOLD`, `MAX_ID_LENGTH`, `KEEP`, `POLL_EVERY`, `MAX_SUMMARY`, `Verdict` and `Lease` exports.
+
+  **Breaking: `ws.turn(runId, { sources })` and `Inbox.deliverNow` are gone:** notes reach a turn through its inbox.
+
+- aebdc57: **Breaking: `CallTable.unsay(runs)` replaces `cancel({ runs, quiet: true })`:** `cancel` keeps `scopes` and `stop` for stopping a turn's calls, and an edit that cuts turns unsays their runs.
+
+### Patch Changes
+
+- 8107e6f: **`calls: 'fork'` detaches by default only where the attached table tells the toolset's inbox:** an unsay takes a detached call's end note back from the table's inbox, so a toolset over a table telling another inbox, or none, keeps its calls to their end unless `detach` is given.
+
 ## 0.7.0
 
 ### Minor Changes

@@ -283,7 +283,7 @@ describe('a detachable call', () => {
     }
   })
 
-  it('is not told of once a quiet cancel unsaid it', async () => {
+  it('is not told of once an unsay took it back', async () => {
     const { ws, table, inbox } = await open()
     const probe = new Probe({ stubborn: true })
     const set = toolset(ws, inbox, probe)
@@ -294,7 +294,7 @@ describe('a detachable call', () => {
     expect((await out).text).toMatch(/still running/)
     await turn.end('completed')
     await inbox.withdraw(said.id)
-    await table.cancel({ runs: ['r1'], quiet: true })
+    await table.unsay(['r1'])
     probe.finish()
     await set.settle()
     expect(await callNotes(inbox)).toEqual([])

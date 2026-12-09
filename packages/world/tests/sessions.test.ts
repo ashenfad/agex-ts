@@ -1371,14 +1371,14 @@ describe('stops', () => {
     await sessions.close()
   })
 
-  it('a quiet cancel unsays a running delegate, and tells nothing', async () => {
+  it('unsay takes back a running delegate, and tells nothing', async () => {
     const runner = new Held()
     const sessions = attached(runner)
     const turn = await parent.turn('r1')
     await sessions.ask('go', { name: 'scout' })
     await until(() => runner.started.length === 1)
     await turn.end('completed')
-    await sessions.calls.cancel({ runs: ['r1'], quiet: true })
+    await sessions.calls.unsay(['r1'])
     await idle(sessions)
     expect(await sessions.list()).toEqual([])
     expect((await sessions.calls.children()).get('analyst.scout')?.unsaid).toBe(true)
@@ -1386,14 +1386,14 @@ describe('stops', () => {
     await sessions.close()
   })
 
-  it('a quiet cancel takes back a finished delegate’s note', async () => {
+  it('unsay takes back a finished delegate’s note', async () => {
     const sessions = attached(new Scripted({}))
     const turn = await parent.turn('r1')
     await sessions.ask('go', { name: 'scout' })
     await turn.end('completed')
     await idle(sessions)
     expect(await answerNotes(sessions)).toHaveLength(1)
-    await sessions.calls.cancel({ runs: ['r1'], quiet: true })
+    await sessions.calls.unsay(['r1'])
     expect(await answerNotes(sessions)).toEqual([])
     expect(await sessions.list()).toEqual([])
     await sessions.close()
@@ -1404,7 +1404,7 @@ describe('stops', () => {
     const one = await parent.turn('r1')
     await sessions.ask('one', { name: 'scout', wait: true })
     await one.end('completed')
-    await sessions.calls.cancel({ runs: ['r1'], quiet: true })
+    await sessions.calls.unsay(['r1'])
     const two = await parent.turn('r2')
     await sessions.ask('two', { resume: 'scout', wait: true })
     await two.end('completed')

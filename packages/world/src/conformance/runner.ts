@@ -523,8 +523,8 @@ function endNoteProblem(seen: CallView): string | null {
 }
 
 /** Unsay the turns after the `afterTurn`-th, as a host's edit that cuts
- *  them does: a quiet cancel of their runs on the session's call table,
- *  the `sessions` helper's when there is one. A run a kept turn also ran
+ *  them does: `unsay` of their runs on the session's call table, the
+ *  `sessions` helper's when there is one. A run a kept turn also ran
  *  under (a resume continues one in place) is not cut. */
 async function unsay(
   ws: Workspace,
@@ -536,7 +536,7 @@ async function unsay(
   const cut = new Set<string>()
   for (const run of runIds.slice(afterTurn)) if (run !== null && !kept.has(run)) cut.add(run)
   const table = helper?.calls ?? ws.calls
-  if (cut.size > 0 && table !== null) await table.cancel({ runs: [...cut].sort(), quiet: true })
+  if (cut.size > 0 && table !== null) await table.unsay([...cut].sort())
 }
 
 /** A summary of one of `ws`'s folds that its stored conversation holds,

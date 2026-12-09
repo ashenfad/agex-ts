@@ -36,13 +36,14 @@
  *
  * **Turn scopes.** A call a turn starts is recorded under the turn
  * attempt's scope (`turn.scope`) and the turn's run. {@link
- * CallTable.cancel} stops the calls of the scopes or runs it names and
- * closes those scopes, so a call on its way when the stop came is
- * refused (`ScopeClosedError`) and runs nothing. A turn that ends
- * cancelled or interrupted closes its own scope this way; calls of
- * earlier turns are in other scopes and go on. A quiet cancel unsays
- * them besides, for an edit that cuts their turns from the
- * conversation: the agent is never told of them.
+ * CallTable.cancel} stops the calls of the scopes it names and closes
+ * those scopes, so a call on its way when the stop came is refused
+ * (`ScopeClosedError`) and runs nothing. A turn that ends cancelled or
+ * interrupted closes its own scope this way; calls of earlier turns are
+ * in other scopes and go on. {@link CallTable.unsay} takes back what
+ * runs started, for an edit that cuts their turns from the
+ * conversation: it stops their calls and closes their scopes, and the
+ * agent is never told of them.
  *
  * **Delegates.** Each run of a delegate (`sessions.ts`) is a row too,
  * tool `sessions`, naming the child session it drives, what it was
@@ -172,20 +173,20 @@ export interface Call {
    *  a detached call's end, or a lost call's loss. */
   readonly noted: boolean
   /** Whether that note has left the inbox's queue for good (read in a
-   *  turn that ended, or taken back). Until then the row is kept, so a
-   *  quiet cancel of its turn can still find the note and take it back. */
+   *  turn that ended, or taken back). Until then the row is kept, so
+   *  unsaying its turn ({@link CallTable.unsay}) can still find the note
+   *  and take it back. */
   readonly heard: boolean
   /** The turn attempt it started in (`turn.scope`), which
    *  {@link CallTable.cancel} selects by; null for a call started
    *  outside any turn. */
   readonly scope: string | null
-  /** The run of the turn it started in, which {@link CallTable.cancel}
-   *  also selects by; null outside a turn, or until the turn names its
-   *  run. */
+  /** The run of the turn it started in, which {@link CallTable.unsay}
+   *  selects by; null outside a turn, or until the turn names its run. */
   readonly run: string | null
-  /** Whether the agent is never to be told of it: a quiet cancel, which
-   *  unsaid its turn, withdrew any note about it, and none is put
-   *  afterwards. */
+  /** Whether the agent is never to be told of it: unsaying its turn
+   *  ({@link CallTable.unsay}) withdrew any note about it, and none is
+   *  put afterwards. */
   readonly quiet: boolean
   /** For a delegate's run (tool `sessions`): the child session it
    *  drives, whose record is in {@link CallRows.children}; null for
@@ -249,8 +250,8 @@ export interface Child {
    *  later resume is told so. */
   readonly expired: boolean
   /** The turn's run that asked for the child ({@link Call.run}), or that
-   *  resumed it once it was unsaid; null for one asked outside a turn. A
-   *  quiet {@link CallTable.cancel} of that run unsays it. */
+   *  resumed it once it was unsaid; null for one asked outside a turn.
+   *  {@link CallTable.unsay} of that run unsays it. */
   readonly run: string | null
   /** The turn attempt that asked for the child ({@link Call.scope}), so
    *  a run the turn names only later is recorded as {@link run} then, as
@@ -264,8 +265,8 @@ export interface Child {
 
 /** What a {@link CallStore} holds besides outputs: every call by id,
  *  oldest first, the number the next call takes, the scopes
- *  {@link CallTable.cancel} closed, with when, and every delegate's
- *  child by name, kept as long as the table. */
+ *  {@link CallTable.cancel} and {@link CallTable.unsay} closed, with
+ *  when, and every delegate's child by name, kept as long as the table. */
 export interface CallRows {
   next: number
   readonly calls: Map<string, Call>
@@ -763,10 +764,6 @@ export interface StartOptions {
 export interface CancelOptions {
   /** Turn attempts whose calls stop, and which are closed. */
   readonly scopes?: Iterable<string>
-  /** Runs whose calls stop, in every attempt of each. */
-  readonly runs?: Iterable<string>
-  /** Unsay them besides: the agent is never told of them. */
-  readonly quiet?: boolean
   /** Which of their running calls stop: all of them (the default), or
    *  only those running on a scratch session. The scopes close either
    *  way, so nothing starts in them after. */
@@ -925,8 +922,8 @@ export class CallTable {
    * the live handle the code running it watches and finishes, and (for
    * a forked call) asks whether its change lands.
    *
-   * @throws ScopeClosedError when {@link cancel} closed `scope`: the
-   *   turn was stopped, and the call runs nothing.
+   * @throws ScopeClosedError when {@link cancel} or {@link unsay}
+   *   closed `scope`: the turn was stopped, and the call runs nothing.
    */
   async start(tool: string, command: string, opts: StartOptions = {}): Promise<LiveCall> {
     const fork = opts.fork ?? null
@@ -996,10 +993,10 @@ export class CallTable {
     return live
   }
 
-  /** Whether {@link cancel} closed turn attempt `scope`, so a call
-   *  starting in it is refused. A read, for a runner that checks before
-   *  it prepares anything; {@link admit} checks again in the change that
-   *  adds the row. */
+  /** Whether {@link cancel} or {@link unsay} closed turn attempt
+   *  `scope`, so a call starting in it is refused. A read, for a runner
+   *  that checks before it prepares anything; {@link admit} checks again
+   *  in the change that adds the row. */
   async closed(scope: string | null): Promise<boolean> {
     return scope !== null && (await this.#records.rows()).closed.has(scope)
   }
@@ -1009,8 +1006,8 @@ export class CallTable {
    * run `run`, inside a change of {@link records}: the run it records
    * (`run`, or the one the turn named after the attempt began).
    *
-   * @throws ScopeClosedError when {@link cancel} closed `scope`, naming
-   *   `what` as what did not start.
+   * @throws ScopeClosedError when {@link cancel} or {@link unsay}
+   *   closed `scope`, naming `what` as what did not start.
    */
   admit(rows: CallRows, scope: string | null, run: string | null, what: string): string | null {
     if (scope !== null && rows.closed.has(scope)) {
@@ -1125,7 +1122,7 @@ export class CallTable {
    * delegate's latest run, as long as its child's record. With an inbox,
    * so does a call the agent is still owed a note about, until a
    * reconcile has told it (the note is made from the row), and one whose
-   * note is still queued, until a reconcile finds it gone (a quiet cancel
+   * note is still queued, until a reconcile finds it gone (an unsay
    * finds the note by the row).
    */
   trim(rows: CallRows): Set<string> {
@@ -1246,32 +1243,56 @@ export class CallTable {
   }
 
   /**
-   * Stop the calls started in turn attempts `scopes` (`turn.scope`) and
-   * in runs `runs`; the ids of the running ones it stopped, or asked
-   * another table to stop.
+   * Stop the calls started in turn attempts `scopes` (`turn.scope`); the
+   * ids of the running ones it stopped, or asked another table to stop.
    *
    * Each running call selected is killed as {@link kill} kills it. The
-   * scopes named, and those of the calls selected, are closed: a
-   * {@link start} in one throws `ScopeClosedError`, so a tool call
-   * already on its way when the stop came runs nothing, whichever of
-   * the two comes first. A closed scope is forgotten after
+   * scopes are closed: a {@link start} in one throws `ScopeClosedError`,
+   * so a tool call already on its way when the stop came runs nothing,
+   * whichever of the two comes first. A closed scope is forgotten after
    * `orphanAfter`. A turn that ends cancelled or interrupted closes its
    * own scope this way, so a host stops a turn by stopping its loop;
    * calls of earlier turns, left running in the background, are in
    * other scopes and go on.
-   *
-   * `quiet` is for unsaying turns, as an edit that cuts them from the
-   * conversation does: the agent is never told of a call selected. A
-   * running one is killed and puts no note when it ends, and a finished
-   * one's note, if still pending in the table's inbox, is withdrawn. A
-   * delegate's child asked in one of `runs` ({@link Child.run}) is
-   * unsaid ({@link Child.unsaid}).
    */
   async cancel(opts: CancelOptions): Promise<string[]> {
-    const scopes = new Set(opts.scopes ?? [])
-    const runs = new Set(opts.runs ?? [])
-    const quiet = opts.quiet ?? false
-    const forkedOnly = opts.stop === 'forked'
+    return this.#stop(new Set(opts.scopes ?? []), new Set(), {
+      quiet: false,
+      forkedOnly: opts.stop === 'forked',
+    })
+  }
+
+  /**
+   * Take back what runs `runs` started, as an edit that cuts them from
+   * the conversation does; the ids of the running calls it stopped, or
+   * asked another table to stop.
+   *
+   * The agent is never told of a call started in one of `runs`, in any
+   * attempt: a running one is killed as {@link kill} kills it and puts
+   * no note when it ends, and a finished one's note, if still pending in
+   * the table's inbox, is withdrawn. The calls' scopes are closed, so
+   * nothing more starts in them. A delegate's child asked in one of
+   * `runs` ({@link Child.run}) is unsaid ({@link Child.unsaid}).
+   *
+   * @throws TypeError for a single run id given as a string, which would
+   *   otherwise be read as one run per character.
+   */
+  async unsay(runs: Iterable<string>): Promise<string[]> {
+    if (typeof runs === 'string') {
+      throw new TypeError('unsay takes a collection of run ids, not one id')
+    }
+    return this.#stop(new Set(), new Set(runs), { quiet: true, forkedOnly: false })
+  }
+
+  /** Close `scopes` and those of the calls in them or in `runs`, and stop
+   *  the running ones (with `forkedOnly`, only those on a scratch
+   *  session); `quiet` unsays them. */
+  async #stop(
+    scopes: ReadonlySet<string>,
+    runs: ReadonlySet<string>,
+    opts: { readonly quiet: boolean; readonly forkedOnly: boolean },
+  ): Promise<string[]> {
+    const { quiet, forkedOnly } = opts
     const now = this.#now()
     const [picked, stopping] = await this.#records.change((rows) => {
       const picked = [...rows.calls.values()].filter(
@@ -1738,8 +1759,8 @@ export class CallTable {
         }
         return { result: unsaid }
       })
-      // A quiet cancel while the note went in may have looked for it
-      // before it was there: take it back here.
+      // An unsay that reached a call while its note went in may have
+      // looked for the note before it was there: take it back here.
       await this.#withdraw(unsaid)
     }
     return told.length
@@ -1850,8 +1871,8 @@ function owed(call: Call): boolean {
   return call.detached && call.state !== 'running'
 }
 
-/** Whether `call`'s note went in and may still be queued: a quiet
- *  cancel of its turn would take it back. */
+/** Whether `call`'s note went in and may still be queued, so a
+ *  {@link CallTable.unsay} of its turn would take it back. */
 function unheard(call: Call): boolean {
   return call.noted && !call.heard && !call.quiet
 }

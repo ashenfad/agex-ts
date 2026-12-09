@@ -111,6 +111,13 @@ export class ScopeClosedError extends WorldError {
   override readonly name: string = 'ScopeClosedError'
 }
 
+/** A call's row was found lost before the call claimed its landing:
+ *  its table's lease on it lapsed (`orphanAfter`), and the session's
+ *  agent was told it was lost. `landCall` lands nothing for it. */
+export class CallLostError extends WorldError {
+  override readonly name: string = 'CallLostError'
+}
+
 /** A delegation refused: no such job, or an ask the helper won't take. */
 export class SessionsError extends WorldError {
   override readonly name: string = 'SessionsError'

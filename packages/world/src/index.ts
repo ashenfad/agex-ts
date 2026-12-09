@@ -18,13 +18,23 @@ export {
   virtualParents,
 } from './agentgit'
 export { WorkspaceCache } from './cache'
-export { type Landing, landed, namesWsGit, runForked, scratchName, unforkable } from './calls'
+export {
+  type LandCallOptions,
+  type Landing,
+  landCall,
+  landed,
+  namesWsGit,
+  runForked,
+  scratchName,
+  unforkable,
+} from './calls'
 export { wsGit } from './wsgit/command'
 export { WSPS_LIMIT, wsPs } from './wsps'
 export { AttachFS, SubtreeFS } from './attach'
 export { Patterns, isIgnored, whyIgnored } from './ignore'
 export { ViewFS, type ViewRecord, normalizeView } from './views'
 export {
+  CallLostError,
   CommitConflictError,
   HeadMovedError,
   InvalidNameError,

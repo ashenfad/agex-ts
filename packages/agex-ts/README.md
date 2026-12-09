@@ -119,9 +119,10 @@ chat.cancel('stopped by the user') // the turn ends cancelled, its work kept
   `calls: 'fork'`, `terminal` and `run_ts` calls run on scratch
   sessions and detach the same way (`detach: false` keeps every call
   to its end); a stop kills the turn's forked calls, detached ones
-  included, and drops their changes. A note delivered with one call's
-  result detaches the round's later calls too. A `sessions` ask with
-  `wait=true` gives the turn back early the same way, or after
+  included, drops their changes, and waits for them to end before the
+  turn ends (one already landing lands first). A note delivered with
+  one call's result detaches the round's later calls too. A `sessions`
+  ask with `wait=true` gives the turn back early the same way, or after
   `waitLimit`. With
   `wakes: true`, for a host that starts a turn when a note lands, the
   model is told to end its turn rather than wait for that work.

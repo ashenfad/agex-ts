@@ -19,6 +19,7 @@
  */
 
 import {
+  type Call,
   CallTable,
   type Fold,
   HarnessMismatchError,
@@ -35,6 +36,7 @@ import {
   type ToolOutput,
   Toolset,
   type TurnEvent,
+  UnknownCallError,
   type Workspace,
   deliveredNote,
   noteImages,
@@ -935,9 +937,8 @@ export class Session {
           if (held.length > 0) messages.push(notesMessage(held))
         }
         if (status === 'cancelled' || status === 'failed') messages.push(closingNote(note))
-        if (cutting !== null && this.#calling !== null) {
-          await this.#stopCall(this.#calling, turn.scope)
-        }
+        const cut = cutting !== null ? this.#calling : null
+        if (status === 'cancelled' || cut !== null) await this.#stopCalls(cut, turn.scope)
         const run: Run = {
           format: 1,
           runId,
@@ -988,29 +989,56 @@ export class Session {
   }
 
   /**
-   * Stop the call a stop cut off, and wait until it ends. The turn's
-   * scope (`scope`) closes in the call table at once, so a call still
-   * starting is refused, and its calls running on scratch sessions (a
-   * toolset's `calls: 'fork'`) are killed there, which is what reaches
-   * them and drops their change: the workspace's interrupt doesn't. The
-   * rest of the turn's calls, its delegates among them, are stopped as
-   * the turn ends. The workspace is interrupted until the call ends: one
+   * Stop a stopped turn's calls, and wait until they end: the call the
+   * stop cut off (`running`, if it cut one off), then every call of the
+   * turn's scope (`scope`) still running on a scratch session (a
+   * toolset's `calls: 'fork'`), those that came back early as stand-ins
+   * and ran on among them. The scope closes in the call table at once,
+   * so a call still starting is refused, and its calls on scratch
+   * sessions are killed there, which is what reaches them and drops
+   * their change: the workspace's interrupt doesn't. A call whose change
+   * had begun to land when the stop came is past stopping; waiting for
+   * it lands that change ahead of the turn's end commit, not after it.
+   * The turn's delegates are not waited for: they work on branches of
+   * their own, and are stopped as the turn ends, with the rest of its
+   * calls. The workspace is interrupted until the cut-off call ends: one
    * that hadn't reached its kernel when the stop came would otherwise
    * run on to its timeout, holding up the turn's end.
    */
-  async #stopCall(running: Promise<unknown>, scope: string): Promise<void> {
-    let settled = false
-    running.then(() => {
+  async #stopCalls(running: Promise<unknown> | null, scope: string): Promise<void> {
+    let settled = running === null
+    running?.then(() => {
       settled = true
     })
+    const table = this.ws.calls
     try {
-      await this.ws.calls?.cancel({ scopes: [scope], stop: 'forked' })
+      await table?.cancel({ scopes: [scope], stop: 'forked' })
     } catch (e) {
       console.warn(`agex: stopping the turn's forked calls failed: ${describe(e)}`)
     }
-    while (!settled) {
+    while (running !== null && !settled) {
       this.ws.interrupt()
       await Promise.race([running, new Promise((resolve) => setTimeout(resolve, 100))])
+    }
+    if (table === null) return
+    let rows: Call[]
+    try {
+      rows = await table.calls()
+    } catch (e) {
+      console.warn(`agex: reading the turn's calls failed: ${describe(e)}`)
+      return
+    }
+    for (const row of rows) {
+      if (row.scope !== scope || row.state !== 'running' || row.fork === null) continue
+      try {
+        // the table interrupts a killed call again until it ends
+        await table.wait(row.id)
+      } catch (e) {
+        // a call the table no longer keeps has ended
+        if (!(e instanceof UnknownCallError)) {
+          console.warn(`agex: waiting for call ${row.id} to end failed: ${describe(e)}`)
+        }
+      }
     }
   }
 }

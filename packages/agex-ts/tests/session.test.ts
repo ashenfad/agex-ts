@@ -7,7 +7,18 @@
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Memory } from '@agex-ts/kvgit/backends/memory'
-import { CallTable, Inbox, Store, type Tool, type TurnEvent, type Workspace } from '@agex-ts/world'
+import {
+  type CallChange,
+  type CallRows,
+  type CallStore,
+  CallTable,
+  Inbox,
+  MemoryCallStore,
+  Store,
+  type Tool,
+  type TurnEvent,
+  type Workspace,
+} from '@agex-ts/world'
 import type { ModelStep } from '@agex-ts/world/conformance'
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -96,6 +107,53 @@ class Slow implements Provider {
 
   transient(): boolean {
     return false
+  }
+}
+
+/** A shared call store that holds the change claiming call `id`'s
+ *  landing until `release`: from `claimed` on, the call is landing and
+ *  has not landed, so a kill comes too late and its change is still to
+ *  come. */
+class HeldLanding implements CallStore {
+  readonly shared = true
+  readonly claimed: Promise<void>
+  release: () => void = () => {}
+  readonly #rows = new MemoryCallStore()
+  readonly #id: string
+  readonly #gate: Promise<void>
+  #claim: () => void = () => {}
+
+  constructor(id: string) {
+    this.#id = id
+    this.claimed = new Promise((resolve) => {
+      this.#claim = resolve
+    })
+    this.#gate = new Promise((resolve) => {
+      this.release = resolve
+    })
+  }
+
+  rows(): Promise<CallRows> {
+    return this.#rows.rows()
+  }
+
+  outputs(ids: Iterable<string>): Promise<Map<string, string>> {
+    return this.#rows.outputs(ids)
+  }
+
+  async change<R>(decide: CallChange<R>): Promise<R> {
+    let claims = false
+    const result = await this.#rows.change(async (rows, read) => {
+      const before = rows.calls.get(this.#id)?.landing === true
+      const decision = await decide(rows, read)
+      claims = !before && rows.calls.get(this.#id)?.landing === true
+      return decision
+    })
+    if (claims) {
+      this.#claim()
+      await this.#gate
+    }
+    return result
   }
 }
 
@@ -586,16 +644,96 @@ describe('cancel, with code running', () => {
     expect(outcome.status).toBe('cancelled')
     const standIn = ended(outcome.events).find((e) => e.name === 'run_ts')
     expect(standIn?.result).toMatch(/^\[call t1 \(run_ts: .*\) is still running after /)
-    const table = forked.calls as CallTable
-    while ((await table.get('t1')).state === 'running') {
-      await new Promise((r) => setTimeout(r, 5))
-    }
-    const call = await table.get('t1')
+    // ended by the time the turn's outcome is in
+    const call = await (forked.calls as CallTable).get('t1')
     expect([call.tool, call.state, call.detached]).toEqual(['run_ts', 'killed', true])
     expect(await forked.files.exists('half.txt')).toBe(false)
     await session.close()
     expect((await store.sessions()).filter((name) => name.includes('.call-'))).toEqual([])
   })
+
+  it.each([
+    ['while it runs a call', true],
+    ['between calls', false],
+  ])(
+    'stopped %s, waits for a detached call already landing, which lands before the turn ends',
+    async (_when, cutOffInCall) => {
+      const forked = await coder()
+      const records = new HeldLanding('t1')
+      const table = new CallTable({
+        records,
+        inbox: forked.inbox(),
+        store,
+        liveness: null,
+      })
+      forked.attachCalls(table)
+      let session: Session | null = null
+      const nudge: Tool = {
+        name: 'nudge',
+        description: 'quick',
+        parameters: { type: 'object', properties: {} },
+        // the person speaks while this round runs: run_ts detaches for it
+        call: async () => {
+          await session?.inbox.put('also check the footer')
+          return { text: 'nudged', images: [], isError: false }
+        },
+      }
+      const hold: Tool = {
+        name: 'hold',
+        description: 'waits until the detached call claims its landing',
+        parameters: { type: 'object', properties: {} },
+        call: async (_args, opts) => {
+          await records.claimed
+          if (cutOffInCall) {
+            session?.cancel('stopped by the user')
+            // the turn is cut off here, and waits for this call to end
+            await new Promise((resolve) => {
+              if (opts?.signal?.aborted === true) resolve(null)
+              opts?.signal?.addEventListener('abort', resolve, { once: true })
+            })
+          }
+          return { text: 'held', images: [], isError: false }
+        },
+      }
+      session = agent([
+        step({
+          tool_calls: [
+            { name: 'nudge', args: {} },
+            {
+              name: 'run_ts',
+              args: {
+                code: "await fs.write('landed.txt', 'x')\nconst t = Date.now()\nwhile (Date.now() - t < 500) {}",
+              },
+            },
+          ],
+        }),
+        calls('hold'),
+        says('never said'),
+      ]).session(forked, { tools: [nudge, hold], toolOptions: { calls: 'fork', detach: 50 } })
+      const outcome = await session.say('go', {
+        onEvent: (e) => {
+          if (e.kind === 'ToolEnded' && e.name === 'hold' && !cutOffInCall) {
+            session?.cancel('stopped by the user')
+          }
+          // the landing is held well past the stop: a turn that didn't
+          // wait for it would end first
+          if (e.kind === 'ToolEnded' && e.name === 'hold') setTimeout(records.release, 300)
+        },
+      })
+      expect(outcome.status).toBe('cancelled')
+      const standIn = ended(outcome.events).find((e) => e.name === 'run_ts')
+      expect(standIn?.result).toMatch(/^\[call t1 \(run_ts: .*\) is still running after /)
+      // ended, and landed, by the time the turn's outcome is in
+      const call = await table.get('t1')
+      expect([call.state, call.detached, call.commit !== null]).toEqual(['done', true, true])
+      expect(await forked.files.exists('landed.txt')).toBe(true)
+      await session.close()
+      // the landing came before the turn's end commit, not after it
+      expect(forked.head).toBe(outcome.head)
+      forked.attachCalls(null)
+      table.close()
+    },
+  )
 
   it('stops a call that had not reached its kernel when the stop came', async () => {
     const session = agent([loop]).session(await coder())

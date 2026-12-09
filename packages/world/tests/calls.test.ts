@@ -385,6 +385,44 @@ describe('stopping and failing', () => {
     await ws.close()
   })
 
+  it('another tab’s kill reaches the request the call waits on, and nothing lands', async () => {
+    const { store, ws } = await open()
+    const owner = store.calls(ws.session, { pollEvery: 5 })
+    const other = store.calls(ws.session, { pollEvery: 5 })
+    const live = await owner.start('worker', "apply the worker's files")
+    let staged = false
+    const started = Date.now()
+    const pending = runForked(
+      ws,
+      'worker',
+      async (scratch) => {
+        await scratch.files.write('w.txt', 'staged')
+        staged = true
+        // a stand-in for a request to the worker, made with live.signal
+        await new Promise((_, reject) => {
+          const timer = setTimeout(() => reject(new Error('the worker ran out its time')), 10_000)
+          live.signal.addEventListener('abort', () => {
+            clearTimeout(timer)
+            reject(live.signal.reason)
+          })
+        })
+      },
+      { live },
+    )
+    await until('the files are staged', () => staged)
+    expect(await other.kill(live.id)).toBe(true)
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(Date.now() - started).toBeLessThan(5000)
+    expect(live.killed).toBe(true)
+    await live.finish('killed', { error: true })
+    expect((await other.wait(live.id, 2000)).state).toBe('killed')
+    expect(await ws.files.exists('w.txt')).toBe(false)
+    expect(await scratches(store)).toEqual([])
+    owner.close()
+    other.close()
+    await ws.close()
+  })
+
   it('a killed call says nothing it changed was applied', async () => {
     const { store, ws } = await open()
     const table = new CallTable()

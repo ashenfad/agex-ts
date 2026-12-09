@@ -103,6 +103,37 @@ async function shared(opts: Omit<CallTableOptions, 'records' | 'inbox'> = {}) {
   return { kv, clock, inbox, make }
 }
 
+/** A delegate's row, as a runner of its own writes it: its id. */
+async function adoptedRow(table: CallTable): Promise<string> {
+  const lease = await table._lease()
+  return table.records.change((rows) => {
+    const id = `t${rows.next}`
+    rows.next += 1
+    rows.calls.set(id, {
+      id,
+      tool: 'sessions',
+      summary: 'a delegate',
+      state: 'running',
+      started: lease.beat,
+      finished: null,
+      error: false,
+      commit: null,
+      fork: null,
+      ...NOT_A_RUN,
+      ...lease,
+      killRequested: false,
+      landing: false,
+      detached: false,
+      noted: false,
+      heard: false,
+      scope: null,
+      run: null,
+      quiet: false,
+    })
+    return { result: id }
+  })
+}
+
 describe('recording calls', () => {
   it('records a call from its start to its end, with its output', async () => {
     const table = new CallTable()
@@ -262,33 +293,7 @@ describe('stopping calls', () => {
 
   it('hands the kill of an adopted call to its runner, once', async () => {
     const table = new CallTable()
-    const lease = await table._lease()
-    const id = await table.records.change((rows) => {
-      const id = `t${rows.next}`
-      rows.next += 1
-      rows.calls.set(id, {
-        id,
-        tool: 'sessions',
-        summary: 'a delegate',
-        state: 'running',
-        started: lease.beat,
-        finished: null,
-        error: false,
-        commit: null,
-        fork: null,
-        ...NOT_A_RUN,
-        ...lease,
-        killRequested: false,
-        landing: false,
-        detached: false,
-        noted: false,
-        heard: false,
-        scope: null,
-        run: null,
-        quiet: false,
-      })
-      return { result: id }
-    })
+    const id = await adoptedRow(table)
     const onKill = vi.fn()
     const live = table.adopt(id, onKill)
     expect(await table.kill(id)).toBe(true)
@@ -297,6 +302,20 @@ describe('stopping calls', () => {
     const waiting = table.wait(id)
     live.forget()
     expect((await waiting).id).toBe(id)
+  })
+
+  it('reports an adopted call’s onKill that throws, and the kill stands', async () => {
+    const table = new CallTable()
+    const id = await adoptedRow(table)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const live = table.adopt(id, () => {
+      throw new Error('the runner is gone')
+    })
+    expect(await table.kill(id)).toBe(true)
+    expect(live.killed).toBe(true)
+    expect(warn).toHaveBeenCalledOnce()
+    expect(String(warn.mock.calls[0]?.[0])).toContain(`stopping call ${id}'s work failed`)
+    live.forget()
   })
 })
 
@@ -321,6 +340,20 @@ describe('a shared table', () => {
     await live.finish('done', { output: 'passed' })
     expect(await b.output(live.id)).toBe('passed')
     expect(a.owner).not.toBe(b.owner)
+    a.close()
+    b.close()
+  })
+
+  it('is too late for another table once the landing is claimed, and aborts nothing', async () => {
+    const { make } = await shared()
+    const [a, b] = [make(), make()]
+    const live = await a.start('worker', 'apply', { fork: 's.call-claimed' })
+    expect(await live._decide()).toBe('land')
+    expect(await b.kill(live.id)).toBe(false)
+    expect(live.signal.aborted).toBe(false)
+    expect(await a.get(live.id)).toMatchObject({ landing: true, killRequested: false })
+    await live.finish('done', { commit: 'abc' })
+    expect(await b.wait(live.id, 2000)).toMatchObject({ state: 'done', commit: 'abc' })
     a.close()
     b.close()
   })

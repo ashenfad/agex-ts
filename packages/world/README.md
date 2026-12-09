@@ -611,7 +611,8 @@ await calls.wait('t3') // the call once it has ended
   too late.
 - **A runner of its own** (a delegate's runs) writes rows through
   `calls.records`, naming `calls.owner` as their owner, then
-  `calls.adopt(id, onKill)` for the live handle. It checks `calls.admit(rows, scope, run, what)`
+  `calls.adopt(id, onKill)` for the live handle. The first kill calls
+  `onKill`; one that throws is reported, and the kill stands. It checks `calls.admit(rows, scope, run, what)`
   in the change that adds the row, as `start` does.
 - **Turn scopes:** `start(tool, command, {scope, run})` records the
   turn attempt and run a call started in. `calls.cancel({scopes})`
@@ -639,6 +640,52 @@ await calls.wait('t3') // the call once it has ended
   with the branch. Nothing sweeps on its own: an embedder schedules it,
   as it does `store.clean()`, on a table built with `store` (as
   `store.calls()` and a `Sessions` helper's are).
+
+**A call your own loop runs.** A harness's own tool, or a coordinator
+applying what an external worker returned, records its call with
+`calls.start` and runs it with `runForked(ws, tool, call, { live })`,
+so a kill and the land agree on which came first. The change is staged
+on the call's scratch session, and reaches the workspace only through
+the land, which follows the claim: the one change to the rows that
+checks for a kill request and marks the call landing.
+
+```ts
+const live = await calls.start('worker', "apply the worker's files", { scope, run })
+let landing: Landing
+try {
+  ;[, landing] = await runForked(ws, 'worker', async (scratch) => {
+    live.signal.throwIfAborted() // a kill that came first
+    const res = await fetch(workerUrl, { method: 'POST', body, signal: live.signal })
+    const files = validate(await res.json()) // throw, and nothing lands
+    for (const [path, text] of Object.entries(files)) {
+      await scratch.files.write(path, text) // staged: the workspace doesn't see it yet
+    }
+  }, { live })
+} catch (e) {
+  // a kill that stopped the worker throws here too
+  await live.finish(live.killed ? 'killed' : 'failed', { output: String(e), error: true })
+  throw e
+}
+const state = live.killed ? 'killed' : landing.held !== null ? 'held' : 'done'
+await live.finish(state, { output: '…', commit: landing.commit, held: landing.held })
+```
+
+- A kill before the claim wins: the change is dropped with the scratch
+  session (`landing.killed`), and `kill()` resolves `true`. Once the
+  claim is made, `kill()` resolves `false`, too late, and
+  `calls.wait(id)` resolves the row as `finish` records it: `done`, with
+  the commit the change landed as. On a shared table both are changes
+  to the store, so this holds between tabs.
+- A kill interrupts the scratch session, which doesn't reach a request
+  the call waits on. `live.signal` does: the first kill aborts it,
+  whether it came from this table, a `cancel`, or another tab's request
+  carried out on the table's watch. A listener added after the abort
+  is never called, so check `signal.aborted` (or `throwIfAborted()`)
+  before handing work on. This is nontainer's `live.on_kill(hook)`,
+  which calls a hook registered late at once.
+- A tab that closes after the claim leaves the row to be found lost,
+  still marked landing: the agent is told the change may have landed,
+  and the commit tagged `{ tool: 'worker' }` says whether it did.
 
 ## Compaction's record
 

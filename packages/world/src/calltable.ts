@@ -664,7 +664,14 @@ export class LiveCall {
     if (first) this.#abort.abort(new DOMException('the call was killed', 'AbortError'))
     this.#interrupt?.()
     if (this.#onKill !== null) {
-      if (first) this.#onKill()
+      if (first) {
+        try {
+          this.#onKill()
+        } catch (e) {
+          // the kill stands all the same
+          warn(`stopping call ${this.id}'s work failed`, e)
+        }
+      }
       return true
     }
     // a call not yet where its interrupt reaches it is not stopped by

@@ -308,22 +308,26 @@ describe('a detachable call', () => {
     const first = new Probe()
     const second = new Probe({ name: 'probe2' })
     const set = toolset(ws, inbox, first, { extra: [first.tool, second.tool] })
-    set.unread([
-      { id: 'n1', kind: 'principal' },
-      { id: 'n2', kind: 'mechanism' },
-    ])
+    const turn = await ws.turn('r1', { inbox })
+    await inbox.put('use b instead')
+    await inbox.put('a delegate answered', { kind: 'mechanism' })
+    expect((await turn.deliver()).notes).toHaveLength(2)
+    expect(turn.unsent.size).toBe(1)
     const out = probeOf(set).call({ target: 'a' })
     expect((await out).text).toMatch(/still running/)
     first.finish()
     await set.settle()
 
-    set.read()
-    set.unread([{ id: 'n3', kind: 'mechanism' }])
+    turn.sending()
+    await inbox.put('another answered', { kind: 'mechanism' })
+    await turn.deliver()
+    expect(turn.unsent.size).toBe(0)
     const own = probeOf(set, 'probe2').call({ target: 'b' })
     await second.started.promise
     await sleep(GRACE * 3)
     second.finish({ text: 'mine' })
     expect((await own).text).toBe('mine')
+    await turn.end('completed')
     await ws.close()
   })
 
@@ -405,13 +409,37 @@ describe('a detachable call', () => {
 describe('the detach options', () => {
   it('are checked', async () => {
     const { ws, inbox } = await open()
-    expect(() => new Toolset(ws, { detach: true })).toThrow('detach needs an inbox')
-    expect(() => new Toolset(ws, { wakes: true })).toThrow('wakes needs an inbox')
+    await ws.terminal('echo one > a.txt')
+    await ws.index.commit('one')
+    await ws.tags.add('v1')
+    const frozen = await ws.tags.at('v1')
+    expect(() => new Toolset(frozen, { detach: true })).toThrow('detach needs an inbox')
+    expect(() => new Toolset(frozen, { wakes: true })).toThrow('wakes needs an inbox')
+    expect(new Toolset(frozen, { calls: 'fork' }).detach).toBe(null)
     expect(() => new Toolset(ws, { inbox, detach: -1 })).toThrow('detach must be')
     expect(() => new Toolset(ws, { inbox, waitLimit: 0 })).toThrow('waitLimit must be')
     expect(new Toolset(ws, { inbox, detach: true }).detach).toBe(DETACH_GRACE)
     expect(new Toolset(ws, { inbox }).detach).toBe(null)
     expect(new Toolset(ws, { inbox, waitLimit: null }).waitLimit).toBe(null)
+    await ws.close()
+  })
+
+  it('detach a forked call by default, over the inbox of the table attached', async () => {
+    const { ws, table } = await open()
+    const set = new Toolset(ws, { calls: 'fork' })
+    expect([set.detach, set.inbox]).toEqual([DETACH_GRACE, table.inbox])
+    expect(new Toolset(ws, { calls: 'fork', detach: false }).detach).toBe(null)
+    await ws.close()
+  })
+
+  it("fall back to the session's inbox, attaching a table for the forked calls", async () => {
+    const store = await Store.open(await newKV())
+    const ws = await store.open('s')
+    const set = new Toolset(ws, { calls: 'fork', wakes: true })
+    expect(set.inbox).toBe(ws.inbox())
+    expect(ws.calls?.inbox).toBe(ws.inbox())
+    expect(new Toolset(ws, { calls: 'fork' }).detach).toBe(DETACH_GRACE)
+    ws.calls?.close()
     await ws.close()
   })
 })

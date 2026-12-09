@@ -172,40 +172,24 @@ describe('the queue', () => {
 })
 
 describe('delivery on a turn', () => {
-  it('appends what is queued to a tool result, and the end settles it', async () => {
-    const ws = await open()
-    const seen: string[][] = []
-    const inbox = new Inbox({ onDelivered: (notes) => seen.push(notes.map((n) => n.text)) })
-    const turn = await ws.turn('r', { inbox })
-    expect(await turn.deliver('ok')).toEqual({ text: 'ok', notes: [] })
-    await inbox.put('and b')
-    const { text, notes } = await turn.deliver('ok')
-    expect(splitNotes(text)).toEqual(['ok', inbox.render(notes)])
-    expect(seen).toEqual([['and b']])
-    expect(await inbox.delivered()).toHaveLength(1)
-    await turn.end('completed')
-    expect(await inbox.delivered()).toEqual([])
-    await ws.close()
-  })
-
   it('hands back what is queued for a message of its own, and the end settles it', async () => {
     const ws = await open()
     const seen: string[][] = []
     const inbox = new Inbox({ onDelivered: (notes) => seen.push(notes.map((n) => n.text)) })
     const turn = await ws.turn('r', { inbox })
-    expect(await turn.deliverApart()).toEqual({ text: '', notes: [] })
+    expect(await turn.deliver()).toEqual({ text: '', notes: [] })
     await inbox.put('and b')
-    const { text, notes } = await turn.deliverApart()
+    const { text, notes } = await turn.deliver()
     expect(text).toBe(inbox.render(notes, { marked: false }))
     expect(text.startsWith(MARK)).toBe(false)
     expect(seen).toEqual([['and b']])
-    expect(await turn.deliverApart()).toEqual({ text: '', notes: [] })
+    expect(await turn.deliver()).toEqual({ text: '', notes: [] })
     await turn.end('completed')
     expect([await inbox.pending(), await inbox.delivered()]).toEqual([[], []])
     await ws.close()
   })
 
-  it('puts the notes back when they cannot be rendered apart', async () => {
+  it('puts the notes back when they cannot be rendered', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const ws = await open()
     const inbox = new Inbox({
@@ -215,7 +199,7 @@ describe('delivery on a turn', () => {
     })
     const turn = await ws.turn('r', { inbox })
     await inbox.put('a')
-    expect(await turn.deliverApart()).toEqual({ text: '', notes: [] })
+    expect(await turn.deliver()).toEqual({ text: '', notes: [] })
     expect((await inbox.pending()).map((n) => n.text)).toEqual(['a'])
     await turn.end('completed')
     await ws.close()
@@ -226,7 +210,7 @@ describe('delivery on a turn', () => {
     const inbox = new Inbox()
     const turn = await ws.turn('r', { inbox })
     await inbox.put('stop soon')
-    await turn.deliver('ok')
+    await turn.deliver()
     await turn.end('cancelled', { message: 'stopped' })
     expect([await inbox.pending(), await inbox.delivered()]).toEqual([[], []])
     await ws.close()
@@ -246,7 +230,7 @@ describe('delivery on a turn', () => {
       },
     ]
     const turn = await ws.turn('r', { inbox, sources })
-    const { notes } = await turn.deliver('ok')
+    const { notes } = await turn.deliver()
     expect(notes.map((n) => n.text)).toEqual(['scout answered'])
     expect((await inbox.pending()).map((n) => n.text)).toEqual(['half made'])
     expect(console.warn).toHaveBeenCalledOnce()
@@ -263,7 +247,7 @@ describe('delivery on a turn', () => {
       throw new Error(text)
     }
     const turn = await ws.turn('r', { inbox, sources: [failing('first'), failing('second')] })
-    expect((await turn.deliver('ok')).notes).toEqual([])
+    expect((await turn.deliver()).notes).toEqual([])
     expect((await inbox.pending()).map((n) => n.text)).toEqual(['first', 'second'])
     await turn.end('completed')
     await ws.close()
@@ -274,7 +258,7 @@ describe('delivery on a turn', () => {
     const inbox = new Inbox()
     const turn = await ws.turn(null, { inbox })
     await inbox.put('a correction')
-    await turn.deliver('ok')
+    await turn.deliver()
     await expect(turn.end('completed', { body: { messages: [] } })).rejects.toThrow(
       'storing a run needs its id',
     )
@@ -282,25 +266,9 @@ describe('delivery on a turn', () => {
     expect(await inbox.delivered()).toEqual([])
     expect((await inbox.pending()).map((n) => n.text)).toEqual(['a correction'])
     const next = await ws.turn('r2', { inbox, harness: 'h' })
-    expect((await next.deliver('ok')).notes.map((n) => n.text)).toEqual(['a correction'])
+    expect((await next.deliver()).notes.map((n) => n.text)).toEqual(['a correction'])
     await next.end('completed', { body: { messages: [] } })
     expect([await inbox.pending(), await inbox.delivered()]).toEqual([[], []])
-    await ws.close()
-  })
-
-  it('leaves the result as it was when the notes cannot be rendered', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const ws = await open()
-    const inbox = new Inbox({
-      frame: () => {
-        throw new Error('bad frame')
-      },
-    })
-    const turn = await ws.turn('r', { inbox })
-    await inbox.put('a')
-    expect(await turn.deliver('ok')).toEqual({ text: 'ok', notes: [] })
-    expect((await inbox.pending()).map((n) => n.text)).toEqual(['a'])
-    await turn.end('completed')
     await ws.close()
   })
 
@@ -317,7 +285,7 @@ describe('delivery on a turn', () => {
     })
     const turn = await ws.turn('r', { inbox })
     await inbox.put('a')
-    const { notes } = await turn.deliver('ok')
+    const { notes } = await turn.deliver()
     order.push('delivered')
     expect(order).toEqual(['heard', 'delivered'])
     expect(notes).toHaveLength(1)
@@ -345,7 +313,7 @@ describe('delivery on a turn', () => {
     const ws = await open()
     const turn = await ws.turn('r')
     expect(await turn.collect()).toEqual([])
-    expect(await turn.deliver('ok')).toEqual({ text: 'ok', notes: [] })
+    expect(await turn.deliver()).toEqual({ text: '', notes: [] })
     expect(await turn.opening()).toBeNull()
     await turn.end('completed')
     await ws.close()
@@ -363,10 +331,10 @@ describe('listening', () => {
     })
     const turn = await ws.turn('r', { inbox })
     await inbox.put('a')
-    await turn.deliver('ok')
+    await turn.deliver()
     stop()
     await inbox.put('b')
-    await turn.deliver('ok')
+    await turn.deliver()
     expect(heard).toEqual(['own a', 'listener a', 'own b'])
     await turn.end('completed')
     await ws.close()

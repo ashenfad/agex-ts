@@ -327,7 +327,8 @@ calls.
 with the embedder's own tools after the world's (`extra`; one named like
 a world tool replaces it). Its long calls are rows in the call table
 attached to the workspace (`ws.attachCalls`, read as each call starts;
-with none attached, nothing is recorded): every `terminal` and `run_ts`
+a toolset that forks or detaches calls attaches one in memory when none
+is, and otherwise, with none attached, nothing is recorded): every `terminal` and `run_ts`
 call, and each call of an extra tool that says how to name one
 (`summary(args)`, for a call that can run long, a browser test say).
 Each row carries the turn the call belongs to. A kill (`calls.kill(id)`,
@@ -391,9 +392,10 @@ change kept apart). `unforkable(ws)` says why a workspace's calls run in
 place.
 
 **Detaching.** An extra tool whose calls hold no workspace says so
-(`detachable: true`, beside its `summary`). With `detach` and an
-`inbox` (`new Toolset(ws, { inbox, detach: true, extra })`), such a
-call listens to the inbox while it runs: once a note from the person
+(`detachable: true`, beside its `summary`). With `detach`
+(`new Toolset(ws, { detach: true, extra })`), such a call listens to the
+inbox while it runs (the one given, else the helper's, else the attached
+table's, else the session's, `ws.inbox()`): once a note from the person
 (a `principal` note) has waited `DETACH_GRACE` (1.5 s; a number of
 milliseconds sets another), the call returns a stand-in, `[call t3
 (probe: …) is still running after 1.6 s. …]`, so the agent can answer
@@ -402,17 +404,17 @@ inbox saying how it ended, with its result (cut at `END_INLINE`
 characters, `ws-ps out` printing the rest) and the images it
 returned. The tool's description says a call can come back still
 running. With nobody speaking, every call returns its own result.
-With `calls: 'fork'`, `terminal` and `run_ts` calls on a scratch
-session detach the same way, since they hold the workspace only to
-start and to land: when one ends, its change lands, or stays held on
+With `calls: 'fork'`, detaching is on unless `detach: false`, and
+`terminal` and `run_ts` calls on a scratch session detach the same way,
+since they hold the workspace only to start and to land: when one ends, its change lands, or stays held on
 its scratch session, and its note says which.
 `toolset.settle()` waits for the calls still running to end and be
 told of.
 
-A loop tells the toolset which notes it delivered with a result
-(`toolset.unread(notes)`) and when the model is sent them
-(`toolset.read()`, as each request goes out): a person's note delivered
-with one call's result detaches the round's later calls too.
+A person's note the open turn delivered with one call's result
+(`turn.deliver()`) counts as waiting until the model is sent it
+(`turn.sending()`, as each request goes out), so it detaches the
+round's later calls too.
 
 A `sessions` ask with `wait=true` gives the turn back before the answer
 once a note from the person has waited the grace window, once its turn
@@ -474,13 +476,15 @@ results, the slot a model reads as someone speaking:
 const inbox = ws.inbox() // the session's, shared by every tab on the store
 const turn = await ws.turn(runId, { harness: 'my-loop', inbox })
 // … as each tool result lands:
-const { text, notes } = await turn.deliverApart({ vision: true })
+const { text, notes } = await turn.deliver({ vision: true })
 // … send `text` in a user message after the round's results, with
-// noteImages(notes) beside it, and the end settles what was delivered
+// noteImages(notes) beside it, and the end settles what was delivered;
+// as each model request goes out:
+turn.sending()
 ```
 
-`turn.deliver(result)` appends the notes to the result instead, behind
-a visible mark, for a loop that can't add a message.
+To place the notes some other way, `turn.collect()` hands them back
+and `inbox.render(notes)` renders them, behind a visible mark.
 
 - **Delivery is at a tool result, never sooner:** nothing interrupts a
   run, and a run that ends without another tool call leaves its notes

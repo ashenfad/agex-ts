@@ -44,9 +44,9 @@
 
 import { FsError, describeFsError } from '@agex-ts/termish'
 import { type Landing, namesWsGit, runForked, scratchName, unforkable } from '../calls'
-import { type CallTable, type LiveCall, noteId, summarize } from '../calltable'
+import { CallTable, type LiveCall, noteId, summarize } from '../calltable'
 import { EditError } from '../editing'
-import { ScopeClosedError, UnknownCallError } from '../errors'
+import { ReadOnlyError, ScopeClosedError, UnknownCallError } from '../errors'
 import { CALLS_LABEL, type Inbox, type Note, type NoteImage, WAKE_HINT, warn } from '../inbox'
 import { normalize, resolve } from '../path'
 import { type SessionRunner, type Sessions, sessionsTool } from '../sessions'
@@ -153,16 +153,24 @@ export interface ToolOptions {
   readonly extra?: readonly Tool[]
   /** Where the person's notes wait: a detachable call listens to it, a
    *  `sessions` wait ends for one, and a detached call's end is told in
-   *  it. Needed for `detach` and `wakes`. */
+   *  it. The helper's (`sessions.inbox`) unless given, else the attached
+   *  call table's, else, where the toolset needs one (to detach, or for
+   *  `wakes`), the session's shared inbox (`ws.inbox()`). The loop
+   *  delivers from the same inbox (`ws.turn(id, { inbox })`). */
   readonly inbox?: Inbox
   /**
    * Let a call of a {@link Tool.detachable} tool, and a `terminal` or
    * `run_ts` call on a scratch session (`calls: 'fork'`), come back
    * before it ends, when a `principal` note waits in `inbox`: `true`
    * once the note has waited {@link DETACH_GRACE}, a number of
-   * milliseconds for another grace window. The call returns a stand-in,
-   * runs on, and puts a note in `inbox` saying how it ended. Also the
-   * grace window a `sessions` wait gives a note before it ends.
+   * milliseconds for another grace window. With `calls: 'fork'` it is on
+   * unless `false` (or with no inbox to default to). The call returns a
+   * stand-in, runs on, and puts a note in `inbox` saying how it ended;
+   * its row is in the call table attached to the workspace, or one the
+   * toolset attaches (as it does for forked calls). A note the loop has delivered still counts as
+   * waiting until the model is sent it (`turn.deliver`,
+   * `turn.sending`). Also the grace window a `sessions` wait gives a
+   * note before it ends.
    */
   readonly detach?: boolean | number
   /** The longest a `sessions` ask with `wait=true` waits, in
@@ -192,7 +200,8 @@ export type Calls = 'in-place' | 'fork'
 
 /** How long, in milliseconds, a note from the person the agent works
  *  for waits while a detachable call runs before the call comes back as
- *  a stand-in, with `detach: true`. Long enough that a note arriving
+ *  a stand-in: with `calls: 'fork'` or `detach: true`, unless `detach`
+ *  says otherwise. Long enough that a note arriving
  *  during a quick call waits for its result instead of costing the
  *  agent a round for the call's end later. */
 export const DETACH_GRACE = 1500
@@ -339,7 +348,7 @@ type Ran =
  */
 export class Toolset {
   readonly ws: Workspace
-  /** Where the person's notes wait, if the toolset was given one. */
+  /** Where the person's notes wait, or null. */
   readonly inbox: Inbox | null
   /** How long a `principal` note waits before a detachable call comes
    *  back as a stand-in, in milliseconds; null when calls never detach. */
@@ -353,32 +362,40 @@ export class Toolset {
   /** Where `terminal` and `run_ts` calls run. */
   readonly calls: Calls
   readonly #tools: Map<string, Tool>
-  /** The `principal` notes delivered with a result and not yet sent. */
-  readonly #unread = new Set<string>()
   /** The ends of detachable calls still running, told or not. */
   readonly #background = new Set<Promise<unknown>>()
 
   constructor(ws: Workspace, opts: ToolOptions = {}) {
-    const grace = graceOf(opts.detach)
     const limit = opts.waitLimit === undefined ? WAIT_LIMIT : opts.waitLimit
     if (limit !== null && !(limit > 0)) {
       throw new RangeError(`waitLimit must be a number of milliseconds > 0, or null: ${limit}`)
-    }
-    if (grace !== null && opts.inbox === undefined) {
-      throw new TypeError(
-        'detach needs an inbox: a call detaches when a note from the person the agent works for waits there',
-      )
-    }
-    if (opts.wakes === true && opts.inbox === undefined) {
-      throw new TypeError('wakes needs an inbox: a note landing there is what wakes the agent')
     }
     const calls = opts.calls ?? 'in-place'
     if (calls !== 'in-place' && calls !== 'fork') {
       throw new TypeError(`calls must be 'in-place' or 'fork': ${String(calls)}`)
     }
+    let grace =
+      opts.detach === undefined ? (calls === 'fork' ? DETACH_GRACE : null) : graceOf(opts.detach)
+    let inbox = opts.inbox ?? opts.sessions?.inbox ?? ws.calls?.inbox ?? null
+    if (inbox === null && (grace !== null || opts.wakes === true)) inbox = sessionInbox(ws)
+    // Nothing to listen to: the default doesn't detach.
+    if (inbox === null && opts.detach === undefined) grace = null
+    if (grace !== null && inbox === null) {
+      throw new TypeError(
+        'detach needs an inbox: a call detaches when a note from the person the agent works for waits there',
+      )
+    }
+    if (opts.wakes === true && inbox === null) {
+      throw new TypeError('wakes needs an inbox: a note landing there is what wakes the agent')
+    }
+    // A forked or detached call is a row of the table attached to the
+    // workspace, which `ws-ps` reads and stops.
+    if ((calls === 'fork' || grace !== null) && ws.calls === null) {
+      ws.attachCalls(new CallTable({ inbox, store: ws.store, liveness: null }))
+    }
     this.calls = calls
     this.ws = ws
-    this.inbox = opts.inbox ?? null
+    this.inbox = inbox
     this.detach = grace
     this.waitLimit = limit
     this.wakes = opts.wakes === true
@@ -404,24 +421,6 @@ export class Toolset {
     })
   }
 
-  /**
-   * Count `notes`, just delivered with a tool result, as still waiting
-   * until {@link read}: the model is sent them only once the round's
-   * other calls end, and a `principal` note among them should detach
-   * those calls, and end a delegate wait, as one still queued does. A
-   * loop calls this as it delivers notes, and `read` as each model
-   * request goes out.
-   */
-  unread(notes: Iterable<Pick<Note, 'id' | 'kind'>>): void {
-    for (const note of notes) if (note.kind === 'principal') this.#unread.add(note.id)
-  }
-
-  /** The model is being sent every note delivered so far: none counts
-   *  as waiting any more (see {@link unread}). */
-  read(): void {
-    this.#unread.clear()
-  }
-
   /** Wait until every call that came back still running has ended, and
    *  the note telling of its end has gone in. */
   async settle(): Promise<void> {
@@ -429,10 +428,10 @@ export class Toolset {
   }
 
   /** Whether a note from the person the agent works for waits: one
-   *  queued in the inbox, or one delivered that the model has not been
-   *  sent yet. */
+   *  queued in the inbox, or one the open turn delivered that the model
+   *  has not been sent yet (`turn.sending`). */
   async #principalHeard(): Promise<boolean> {
-    if (this.#unread.size > 0) return true
+    if ((this.ws.currentTurn?.unsent.size ?? 0) > 0) return true
     if (this.inbox === null) return false
     return (await this.inbox.pending()).some((note) => note.kind === 'principal')
   }
@@ -1060,10 +1059,21 @@ function withLanding(out: ToolOutput, landing: Landing): ToolOutput {
   return line === '' ? out : { ...out, text: `${out.text}\n${line}`, isError: true }
 }
 
-/** `detach` as the grace window in milliseconds, or null for calls
- *  that never detach. */
-function graceOf(detach: boolean | number | undefined): number | null {
-  if (detach === undefined || detach === false) return null
+/** The session's shared inbox, or null for a workspace that has none
+ *  (a frozen view). */
+function sessionInbox(ws: Workspace): Inbox | null {
+  try {
+    return ws.inbox()
+  } catch (e) {
+    if (e instanceof ReadOnlyError) return null
+    throw e
+  }
+}
+
+/** `detach`, given, as the grace window in milliseconds, or null for
+ *  calls that never detach. */
+function graceOf(detach: boolean | number): number | null {
+  if (detach === false) return null
   if (detach === true) return DETACH_GRACE
   if (typeof detach === 'number' && Number.isFinite(detach) && detach >= 0) return detach
   throw new RangeError(`detach must be a boolean or a number of milliseconds >= 0: ${detach}`)

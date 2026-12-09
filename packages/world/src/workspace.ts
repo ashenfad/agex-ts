@@ -1422,6 +1422,7 @@ export class Workspace {
     base: string,
     theirs: string,
     opts: LandOptions,
+    claim: (() => Promise<boolean>) | null = null,
   ): Promise<string | null> {
     const given = { ...(opts.info ?? {}) }
     if (Object.hasOwn(given, 'landed')) {
@@ -1435,6 +1436,7 @@ export class Workspace {
     const expected = opts.expectHead === undefined ? null : await this.#expand(opts.expectHead)
     const info: CommitInfo = { tool: 'land', ...given, landed: [from.label, to.label] }
     const repo = this.store.repo
+    let unclaimed = claim
     for (let attempt = 1; ; attempt++) {
       // Judged against the branch, not this handle's last look at it: a
       // handle another writer moved past may already hold the change.
@@ -1446,6 +1448,13 @@ export class Workspace {
       const head = wt.head
       if (expected !== null && head !== expected) {
         throw new HeadMovedError(this.session, expected, head)
+      }
+      if (unclaimed !== null) {
+        // every check that writes nothing has passed, the head against
+        // the branch's tip: the call's table decides now, once
+        const lands = await unclaimed()
+        unclaimed = null
+        if (!lands) return null
       }
       const plan = await planLand(repo, from.commit, to.commit, wt, this.session)
       if (plan.size === 0) return null
@@ -1733,6 +1742,19 @@ export class Workspace {
       await this.#commitPending({ tool: 'land', call: tool })
       return this.#land(wt, base, theirs, { info: { tool } })
     })
+  }
+
+  /** @internal `land` for a call (`landCall`), as one queued call:
+   *  `claim` is asked once, after every check that writes nothing has
+   *  passed and before anything is written, and resolves false to land
+   *  nothing. */
+  async _landClaimed(
+    base: string,
+    theirs: string,
+    opts: LandOptions,
+    claim: () => Promise<boolean>,
+  ): Promise<string | null> {
+    return this.#run('land', (wt) => this.#land(wt, base, theirs, opts, claim))
   }
 
   // ---------- internals ----------

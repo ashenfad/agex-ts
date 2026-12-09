@@ -11,7 +11,9 @@ import type { CommandContext } from '@agex-ts/termish'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
   CALLS_LABEL,
+  CallLostError,
   CallTable,
+  HeadMovedError,
   Inbox,
   type Note,
   type Profile,
@@ -20,7 +22,9 @@ import {
   Toolset,
   WS_GIT_REFUSAL,
   type Workspace,
+  WorldError,
   detachNote,
+  landCall,
   namesWsGit,
   runForked,
   scratchName,
@@ -598,6 +602,163 @@ describe('a forked call that detaches', () => {
     expect(run.description.endsWith(note)).toBe(true)
     const inPlace = new Toolset(ws, { detach: GRACE, inbox: new Inbox() })
     for (const tool of inPlace.tools) expect(tool.description).not.toContain(note)
+    await ws.close()
+  })
+})
+
+describe('a result made elsewhere, published as a call’s', () => {
+  /** A worker's result: a session forked at `ws`'s head, its files
+   *  committed. */
+  async function workerResult(ws: Workspace, name = 'worker'): Promise<[string, string]> {
+    const parent = ws.ref
+    const worker = await ws.fork(name)
+    await worker.files.write('r.txt', 'result')
+    await worker.commit({ tool: 'worker' })
+    const result = worker.ref
+    await worker.close()
+    return [parent, result]
+  }
+
+  /** An edit to session `s` through a handle of its own. */
+  async function editElsewhere(store: Store): Promise<void> {
+    const other = await store.open('s')
+    await other.files.write('other.txt', 'x')
+    await other.commit({ tool: 'elsewhere' })
+    await other.close()
+  }
+
+  const at = (ref: string) => ref.split('@')[1] as string
+
+  it('lands with its info on the commit, and a kill after is too late', async () => {
+    const { ws } = await open()
+    const table = new CallTable()
+    const live = await table.start('worker', 'publish')
+    const [parent, result] = await workerResult(ws)
+    const landing = await landCall(ws, 'worker', parent, result, {
+      live,
+      info: { op: 'op-1', result: 'r-1' },
+      expectHead: at(parent),
+    })
+    expect(landing).toMatchObject({ killed: false, held: null })
+    expect(landing.commit).toBe(ws.head)
+    const [entry] = await ws.log({ limit: 1 })
+    expect(entry?.info).toMatchObject({ tool: 'worker', op: 'op-1', result: 'r-1' })
+    expect(entry?.info?.landed).toHaveLength(2)
+    expect(await ws.files.exists('r.txt')).toBe(true)
+    expect(await table.kill(live.id)).toBe(false)
+    await live.finish('done', { commit: landing.commit })
+    await ws.close()
+  })
+
+  it('writes nothing after a stop that won', async () => {
+    const { store, ws } = await open()
+    const owner = store.calls(ws.session, { pollEvery: 5 })
+    const other = store.calls(ws.session, { pollEvery: 5 })
+    const live = await owner.start('worker', 'publish')
+    const [parent, result] = await workerResult(ws)
+    expect(await other.kill(live.id)).toBe(true)
+    const landing = await landCall(ws, 'worker', parent, result, {
+      live,
+      expectHead: at(parent),
+    })
+    expect(landing).toMatchObject({ killed: true, commit: null })
+    expect(ws.head).toBe(at(parent))
+    expect(await ws.files.exists('r.txt')).toBe(false)
+    await live.finish('killed')
+    expect((await other.wait(live.id, 2000)).state).toBe('killed')
+    owner.close()
+    other.close()
+    await ws.close()
+  })
+
+  it('refuses a moved head before the claim', async () => {
+    const { store, ws } = await open()
+    const table = store.calls(ws.session) // shared: the claim is in the row
+    const live = await table.start('worker', 'publish')
+    const [parent, result] = await workerResult(ws)
+    await editElsewhere(store)
+    await expect(
+      landCall(ws, 'worker', parent, result, { live, expectHead: at(parent) }),
+    ).rejects.toThrow(HeadMovedError)
+    expect((await table.get(live.id)).landing).toBe(false)
+    expect(await ws.files.exists('r.txt')).toBe(false)
+    expect(await table.kill(live.id)).toBe(true) // still stoppable
+    await live.finish('killed')
+    table.close()
+    await ws.close()
+  })
+
+  it('refuses a head moved after the claim, having claimed', async () => {
+    const { store, ws } = await open()
+    const table = store.calls(ws.session)
+    const live = await table.start('worker', 'publish')
+    const [parent, result] = await workerResult(ws)
+    const claim = live._decide.bind(live)
+    live._decide = async () => {
+      const verdict = await claim()
+      await editElsewhere(store)
+      return verdict
+    }
+    await expect(
+      landCall(ws, 'worker', parent, result, { live, expectHead: at(parent) }),
+    ).rejects.toThrow(HeadMovedError)
+    expect((await table.get(live.id)).landing).toBe(true)
+    expect(await table.kill(live.id)).toBe(false)
+    expect(await ws.files.exists('r.txt')).toBe(false)
+    await live.finish('failed', { output: 'HeadMovedError', error: true })
+    expect((await table.get(live.id)).state).toBe('failed')
+    table.close()
+    await ws.close()
+  })
+
+  it('throws CallLostError for a call found lost, and writes nothing', async () => {
+    const { store, ws } = await open()
+    const clock = { now: 1_000_000 }
+    const settings = { now: () => clock.now, liveness: null, beatEvery: 1000, orphanAfter: 10_000 }
+    const owner = store.calls(ws.session, settings)
+    const other = store.calls(ws.session, settings)
+    const live = await owner.start('worker', 'publish')
+    const [parent, result] = await workerResult(ws)
+    owner.close() // its beats stop, as a stalled process's would
+    clock.now += 10_001
+    expect(await other.reconcile()).toBe(true)
+    expect((await other.get(live.id)).state).toBe('lost')
+    await expect(
+      landCall(ws, 'worker', parent, result, { live, expectHead: at(parent) }),
+    ).rejects.toThrow(CallLostError)
+    expect(ws.head).toBe(at(parent))
+    expect(await ws.files.exists('r.txt')).toBe(false)
+    await live.finish('failed', { error: true }) // recorded over nothing: lost stands
+    expect((await other.get(live.id)).state).toBe('lost')
+    other.close()
+    await ws.close()
+  })
+
+  it.each(['tool', 'landed'])('refuses info naming %s before the claim', async (key) => {
+    const { store, ws } = await open()
+    const table = store.calls(ws.session)
+    const live = await table.start('worker', 'publish')
+    const [parent, result] = await workerResult(ws)
+    await expect(
+      landCall(ws, 'worker', parent, result, { live, info: { [key]: 'x' } }),
+    ).rejects.toThrow(key)
+    expect((await table.get(live.id)).landing).toBe(false)
+    await live.finish('failed', { error: true })
+    table.close()
+    await ws.close()
+  })
+
+  it('refuses pending changes before the claim', async () => {
+    const { store, ws } = await open({ autocommit: false })
+    const table = store.calls(ws.session)
+    const live = await table.start('worker', 'publish')
+    const [parent, result] = await workerResult(ws)
+    await ws.files.write('pending.txt', 'p')
+    expect(ws.uncommitted).toBe(true)
+    await expect(landCall(ws, 'worker', parent, result, { live })).rejects.toThrow(WorldError)
+    expect((await table.get(live.id)).landing).toBe(false)
+    await live.finish('failed', { error: true })
+    table.close()
     await ws.close()
   })
 })

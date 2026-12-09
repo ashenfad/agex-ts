@@ -391,6 +391,49 @@ own call: `call(scratch)` runs on the scratch session, and it returns
 change kept apart). `unforkable(ws)` says why a workspace's calls run in
 place.
 
+`landCall(ws, tool, base, theirs, { live, info, expectHead })` publishes
+a change made elsewhere as a call's result, such as a worker's result
+already validated against the parent it was dispatched from, without
+copying it through a scratch session. It makes the same claim
+`runForked` does, inside a strict `ws.land`:
+
+```ts
+const live = await calls.start('worker', "publish the worker's result", { scope, run })
+let landing: Landing
+try {
+  landing = await landCall(ws, 'worker', parent, resultRef, {
+    live,
+    info: { op: opId, result: resultId },
+    expectHead: parentCommit,
+  })
+} catch (e) {
+  // HeadMovedError, LandConflictError, CallLostError, …
+  await live.finish('failed', { output: String(e), error: true })
+  throw e
+}
+await live.finish(landing.killed ? 'killed' : 'done', { commit: landing.commit })
+```
+
+- What can be checked without writing is checked before the claim, so
+  a claim isn't spent on a land bound to fail: `info` names neither
+  `tool` nor `landed`, nothing is pending, both states resolve, and the
+  branch's head is `expectHead`.
+- A kill before the claim wins: nothing is written, and the landing
+  says `killed`. After the claim `kill()` resolves `false`.
+- With `expectHead`, a head another writer moves after the check throws
+  `HeadMovedError` after the claim, with nothing written, even when the
+  change would apply cleanly. A kill in that window got `false` though
+  nothing was published: the claim and the land are two changes to two
+  keys.
+- The commit carries `{ tool, ...info }`. A retry after a crash looks
+  for its operation id in `ws.log()` to tell whether the result landed.
+- A call whose row was found lost before the claim throws
+  `CallLostError`, with nothing written. It isn't reported as held: a
+  held call's session is the sweep's to delete, and here that would be
+  the worker's.
+
+This is nontainer's `land_call`.
+
 **Detaching.** An extra tool whose calls hold no workspace says so
 (`detachable: true`, beside its `summary`). With `detach`
 (`new Toolset(ws, { detach: true, extra })`), such a call listens to the

@@ -36,9 +36,9 @@
  *   forked call refuses, and says to run it as a command of its own.
  */
 
-import type { LiveCall } from './calltable'
-import { LandConflictError, WorldError } from './errors'
-import type { Workspace } from './workspace'
+import type { LiveCall, Verdict } from './calltable'
+import { CallLostError, LandConflictError, WorldError } from './errors'
+import type { LandOptions, Workspace } from './workspace'
 
 /**
  * Where a forked call's change went.
@@ -141,6 +141,85 @@ export async function runForked<T>(
     }
     await ws._settleScratch(scratch, { keep: landing.held !== null })
     return [result, landing]
+  } finally {
+    release()
+  }
+}
+
+/** What {@link landCall} lands, and for which call. */
+export interface LandCallOptions {
+  /** The call's row (`CallTable.start`): its table decides whether the
+   *  change lands. */
+  readonly live: LiveCall
+  /** Recorded on the commit with `tool`, readable through `ws.log`:
+   *  what a retry after a crash finds the result by. */
+  readonly info?: NonNullable<LandOptions['info']>
+  /** Land only onto this commit, even when the change would apply to
+   *  the head as it is. */
+  readonly expectHead?: string
+}
+
+/**
+ * Publish a change made elsewhere as call `live`'s result: land the
+ * change from `base` to `theirs` on `ws` under `{tool, ...info}`, once
+ * the call's table says it may.
+ *
+ * For work that already sits at a ref, such as a worker's validated
+ * result, which {@link runForked} would copy through a scratch session.
+ * The claim is the one `runForked` makes: a kill before it wins, and
+ * nothing is written (`landing.killed`); a kill after it is too late.
+ * Then `ws.land` writes the change as one commit with `info` on it, so
+ * a retry after a crash finds the result in `ws.log` by what `info`
+ * names it.
+ *
+ * What can be checked without writing is checked before the claim, so
+ * a claim isn't spent on a land bound to fail: `info` names neither
+ * `tool` nor `landed`, nothing is pending, both states resolve, and the
+ * branch's head is `expectHead`. Another writer can still move the head
+ * between that check and the commit, which then throws `HeadMovedError`
+ * (or, without `expectHead`, may find a `LandConflictError`) after the
+ * claim, with nothing written: the caller finishes the call `failed`.
+ *
+ * @throws CallLostError for a call whose row was found lost before the
+ *   claim (its lease lapsed), with nothing written.
+ * @throws HeadMovedError, LandConflictError, WorldError, as `ws.land`.
+ */
+export async function landCall(
+  ws: Workspace,
+  tool: string,
+  base: string,
+  theirs: string,
+  opts: LandCallOptions,
+): Promise<Landing> {
+  const given = { ...(opts.info ?? {}) }
+  for (const key of ['tool', 'landed']) {
+    if (Object.hasOwn(given, key)) {
+      throw new WorldError(`info key '${key}' is landCall's own: name yours something else`)
+    }
+  }
+  const { live } = opts
+  const seen: { verdict: Verdict | null } = { verdict: null }
+  const release = ws._holdClose()
+  try {
+    const commit = await ws._landClaimed(
+      base,
+      theirs,
+      {
+        info: { tool, ...given },
+        ...(opts.expectHead !== undefined && { expectHead: opts.expectHead }),
+      },
+      async () => {
+        seen.verdict = await live._decide()
+        if (seen.verdict === 'hold') {
+          throw new CallLostError(
+            `call ${live.id} was found lost before it claimed its landing (its lease lapsed): nothing was landed`,
+          )
+        }
+        return seen.verdict === 'land'
+      },
+    )
+    if (seen.verdict === 'drop') return { ...NOTHING, killed: true }
+    return { ...NOTHING, commit }
   } finally {
     release()
   }

@@ -391,17 +391,26 @@ describe('a detachable call', () => {
     await ws.close()
   })
 
-  it('runs as before without a table attached', async () => {
+  it('detaches on a table of its own when none is attached', async () => {
     const store = await Store.open(await newKV())
     const ws = await store.open('s')
     const inbox = new Inbox()
     const probe = new Probe()
-    const out = probeOf(toolset(ws, inbox, probe)).call({ target: 'a' })
+    const set = toolset(ws, inbox, probe)
+    const table = ws.calls
+    expect(table?.inbox).toBe(inbox)
+    const out = probeOf(set).call({ target: 'a' })
     await probe.started.promise
     await inbox.put('hello')
-    await sleep(GRACE * 3)
+    expect((await out).text).toMatch(/^\[call t1 \(probe: probe a\) is still running after /)
+
     probe.finish({ text: 'mine' })
-    expect((await out).text).toBe('mine')
+    await set.settle()
+    const [note] = await callNotes(inbox)
+    expect(note?.text).toMatch(
+      /^Call t1 \(probe: probe a\) finished after \d+\.\d s\. Its result:\nmine$/,
+    )
+    expect((await table?.get('t1'))?.state).toBe('done')
     await ws.close()
   })
 })

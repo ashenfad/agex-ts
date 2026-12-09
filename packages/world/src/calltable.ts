@@ -593,12 +593,11 @@ interface Seat {
  * is recorded.
  *
  * The code running the call watches {@link signal}, which the first kill
- * aborts, or hands over what interrupts it ({@link bind}). It records
- * how the call ended ({@link finish}). A forked call asks
- * {@link decide} whether its change lands before landing it.
+ * aborts, and records how the call ended ({@link finish}). A forked
+ * call run with `runForked` asks its table whether its change lands
+ * before landing it.
  */
 export class LiveCall {
-  readonly table: CallTable
   readonly id: string
   /** The scratch session it runs on, for a forked call. */
   fork: string | null
@@ -615,14 +614,7 @@ export class LiveCall {
 
   /** @internal The table's: {@link CallTable.start} and
    *  {@link CallTable.adopt} make these. */
-  constructor(
-    table: CallTable,
-    seat: Seat,
-    id: string,
-    fork: string | null,
-    onKill: (() => void) | null = null,
-  ) {
-    this.table = table
+  constructor(seat: Seat, id: string, fork: string | null, onKill: (() => void) | null = null) {
     this.#seat = seat
     this.id = id
     this.fork = fork
@@ -643,32 +635,28 @@ export class LiveCall {
     return this.#killed
   }
 
-  /** Whether its end was recorded. */
-  get done(): boolean {
-    return this.#done
-  }
-
-  /** What interrupts the call where it runs (a kernel's interrupt): a
-   *  kill calls it, and again on the table's watch until the call ends.
-   *  A kill that came first calls it at once. */
-  bind(interrupt: () => void): void {
+  /** @internal What interrupts the call where it runs (a kernel's
+   *  interrupt): a kill calls it, and again on the table's watch until
+   *  the call ends. A kill that came first calls it at once. */
+  _bind(interrupt: () => void): void {
     this.#interrupt = interrupt
     if (this.#killed) interrupt()
   }
 
-  /** The call's work has returned on a runtime other calls run on (a
-   *  call run in place): nothing interrupts that runtime for this call
-   *  from now on, since the next call may already be running there, and
-   *  a kill comes too late. Called before the next call can start. */
-  release(): void {
+  /** @internal The call's work has returned on a runtime other calls
+   *  run on (a call run in place): nothing interrupts that runtime for
+   *  this call from now on, since the next call may already be running
+   *  there, and a kill comes too late. Called before the next call can
+   *  start. */
+  _release(): void {
     this.#released = true
     this.#interrupt = null
   }
 
-  /** Stop the call: abort its signal, interrupt it, and see that a
-   *  forked one lands nothing. False once it has ended, begun to land,
-   *  or let go of a runtime it shared. */
-  kill(): boolean {
+  /** @internal Stop the call: abort its signal, interrupt it, and see
+   *  that a forked one lands nothing. False once it has ended, begun to
+   *  land, or let go of a runtime it shared. */
+  _kill(): boolean {
     if (this.#landing || this.#released || this.#done) return false
     const first = !this.#killed
     this.#killed = true
@@ -685,13 +673,13 @@ export class LiveCall {
   }
 
   /** @internal Interrupt a killed call that is still running. */
-  interruptAgain(): void {
+  _interruptAgain(): void {
     if (this.#killed && !this.#done) this.#interrupt?.()
   }
 
-  /** At the end of a forked call: whether its change lands. Once this
-   *  has said `'land'`, a kill comes too late. */
-  async decide(): Promise<Verdict> {
+  /** @internal At the end of a forked call: whether its change lands.
+   *  Once this has said `'land'`, a kill comes too late. */
+  async _decide(): Promise<Verdict> {
     if (this.#killed) return 'drop'
     this.#landing = true
     const verdict = await this.#seat.verdict(this.id)
@@ -699,9 +687,9 @@ export class LiveCall {
     return verdict
   }
 
-  /** The call runs on scratch session `fork`, not the one it was
-   *  started with: the name was taken when the session was made. */
-  async moved(fork: string): Promise<void> {
+  /** @internal The call runs on scratch session `fork`, not the one it
+   *  was started with: the name was taken when the session was made. */
+  async _moved(fork: string): Promise<void> {
     this.fork = fork
     await this.#seat.setFork(this.id, fork)
   }
@@ -723,9 +711,9 @@ export class LiveCall {
     }
   }
 
-  /** Wait for the call's end to be recorded; whether it was within
-   *  `timeout` milliseconds (none: for as long as it takes). */
-  async wait(timeout?: number): Promise<boolean> {
+  /** @internal Wait for the call's end to be recorded; whether it was
+   *  within `timeout` milliseconds (none: for as long as it takes). */
+  async _wait(timeout?: number): Promise<boolean> {
     if (this.#done) return true
     if (timeout === undefined) {
       await this.#finished
@@ -841,7 +829,7 @@ export class CallTable {
    *  unique across tabs. */
   readonly #owner = mint()
   readonly #live = new Map<string, LiveCall>()
-  /** The runs turns named late ({@link bindRun}), by scope, for a call
+  /** The runs turns named late ({@link _bindRun}), by scope, for a call
    *  whose row goes in after the naming. Only the newest few. */
   readonly #bound = new Map<string, string>()
   readonly #seat: Seat
@@ -906,20 +894,14 @@ export class CallTable {
     return this.#inbox
   }
 
-  /** How long a running call's lease lasts without a beat, in
-   *  milliseconds. */
-  get orphanAfter(): number {
-    return this.#orphanAfter
-  }
-
   // ---------- recording calls ----------
 
-  /** What a row this table adds says of its lease: for a runner that
-   *  adds rows of its own through {@link records}, then {@link adopt}s
-   *  them. On a shared table, liveness holds the owner first; a lock
-   *  that comes only after the table closed is let go at once, and
-   *  vouches for nothing. */
-  async lease(): Promise<Lease> {
+  /** @internal What a row this table adds says of its lease: for a
+   *  runner that adds rows of its own through {@link records}, then
+   *  {@link adopt}s them. On a shared table, liveness holds the owner
+   *  first; a lock that comes only after the table closed is let go at
+   *  once, and vouches for nothing. */
+  async _lease(): Promise<Lease> {
     let locked = false
     if (this.shared && this.#liveness !== null && !this.#closed) {
       const liveness = this.#liveness
@@ -949,7 +931,7 @@ export class CallTable {
   async start(tool: string, command: string, opts: StartOptions = {}): Promise<LiveCall> {
     const fork = opts.fork ?? null
     const scope = opts.scope ?? null
-    const lease = await this.lease()
+    const lease = await this._lease()
     const lost = await this.#lostOwners(await this.#records.rows())
     const now = this.#now()
     const [id, owed, left] = await this.#records.change((rows) => {
@@ -983,17 +965,17 @@ export class CallTable {
       return { result: [id, owed, left] as const, removed: this.trim(rows) }
     })
     await this.#retireAsks(left)
-    const live = new LiveCall(this, this.#seat, id, fork)
+    const live = new LiveCall(this.#seat, id, fork)
     this.#live.set(id, live)
     const bound = scope === null ? undefined : this.#bound.get(scope)
     const row = (await this.#records.rows()).calls.get(id)
     // a kill or cancel between the row and the handle found no handle
     // to stop, and left its request in the row
-    if (row?.killRequested === true) live.kill()
+    if (row?.killRequested === true) live._kill()
     // A run named while the row went in: the naming missed the row, or
     // the row missed the naming; whichever came second names it.
     if (row !== undefined && row.run === null && scope !== null && bound !== undefined) {
-      await this.bindRun(scope, bound)
+      await this._bindRun(scope, bound)
     }
     if (this.shared) this.#watch()
     if (owed) await this.tell()
@@ -1002,13 +984,13 @@ export class CallTable {
 
   /**
    * The live handle for row `id`, which its runner added itself through
-   * {@link records} with this table's {@link lease}: the table renews
+   * {@link records} under this table's lease: the table renews
    * its lease while it runs and hands a kill to `onKill`. The runner
    * records the end in its own row change, then calls
    * {@link LiveCall.forget}.
    */
   adopt(id: string, onKill: () => void): LiveCall {
-    const live = new LiveCall(this, this.#seat, id, null, onKill)
+    const live = new LiveCall(this.#seat, id, null, onKill)
     this.#live.set(id, live)
     if (this.shared) this.#watch()
     return live
@@ -1040,10 +1022,10 @@ export class CallTable {
     return this.#bound.get(scope) ?? null
   }
 
-  /** Name run `run` on the calls of turn attempt `scope` that started
-   *  before the turn named it, and on those that start after: what
-   *  `turn.bind` does on the table attached to its workspace. */
-  bindRun(scope: string, run: string): Promise<void> {
+  /** @internal Name run `run` on the calls of turn attempt `scope` that
+   *  started before the turn named it, and on those that start after:
+   *  what `turn.bind` does on the table attached to its workspace. */
+  _bindRun(scope: string, run: string): Promise<void> {
     this.#bound.delete(scope)
     this.#bound.set(scope, run)
     while (this.#bound.size > BOUND_RUNS) {
@@ -1197,14 +1179,6 @@ export class CallTable {
     return new Map((await this.#records.rows()).children)
   }
 
-  /** Child `name`'s record. A read.
-   *  @throws SessionsError for a child the table has no record of. */
-  async child(name: string): Promise<Child> {
-    const child = (await this.#records.rows()).children.get(name)
-    if (child === undefined) throw new SessionsError(noChild(name))
-    return child
-  }
-
   /**
    * Spare child `name`'s branch from the sweep until it is un-pinned
    * (`pinned: false`); returns its record. Either way the child is
@@ -1250,7 +1224,7 @@ export class CallTable {
   async kill(id: string): Promise<boolean> {
     const live = this.#live.get(id)
     if (live !== undefined) {
-      if (!live.kill()) return false
+      if (!live._kill()) return false
       if (this.shared) await this.#requestKill(id)
       return true
     }
@@ -1327,7 +1301,7 @@ export class CallTable {
     for (const id of stopping) {
       const live = this.#live.get(id)
       // another table's call: the request in the row is its stop
-      if (live === undefined || live.kill()) stopped.push(id)
+      if (live === undefined || live._kill()) stopped.push(id)
     }
     if (quiet) await this.#withdraw(picked)
     return stopped
@@ -1353,7 +1327,7 @@ export class CallTable {
   async wait(id: string, timeout?: number): Promise<Call> {
     const live = this.#live.get(id)
     if (live !== undefined && !this.shared) {
-      await live.wait(timeout)
+      await live._wait(timeout)
       return this.get(id)
     }
     if (live !== undefined) {
@@ -1362,7 +1336,7 @@ export class CallTable {
       let left = timeout ?? null
       for (;;) {
         const slice = left === null ? this.#pollEvery : Math.min(left, this.#pollEvery)
-        if (await live.wait(slice)) return this.get(id)
+        if (await live._wait(slice)) return this.get(id)
         const call = await this.get(id)
         if (call.state !== 'running') return call
         if (left !== null) {
@@ -1532,7 +1506,7 @@ export class CallTable {
     try {
       for (const name of names) {
         const ids = childRuns(rows, name).map((r) => noteId(r.id, r.owner))
-        if (this.#inbox === null || (await this.#inbox.withdrawAll(ids))) doomed.push(name)
+        if (this.#inbox === null || (await this.#inbox._withdrawAll(ids))) doomed.push(name)
         else reading.push(name)
       }
     } catch (e) {
@@ -1821,7 +1795,7 @@ export class CallTable {
       if (this.shared) {
         const rows = (await this.#records.rows()).calls
         for (const call of live) {
-          if (rows.get(call.id)?.killRequested === true && !call.killed) call.kill()
+          if (rows.get(call.id)?.killRequested === true && !call.killed) call._kill()
         }
         const now = this.#now()
         if (now - this.#beaten >= this.#beatEvery) {
@@ -1832,7 +1806,7 @@ export class CallTable {
           await this.reconcile()
         }
       }
-      for (const call of live) call.interruptAgain()
+      for (const call of live) call._interruptAgain()
     } finally {
       this.#ticking = false
     }

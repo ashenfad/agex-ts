@@ -9,7 +9,7 @@ import {
 import { CallTable, type CallTableOptions, KvCallStore, dropCalls } from './calltable'
 import { SessionExistsError, UnknownSessionError, WorldError } from './errors'
 import { Patterns } from './ignore'
-import { Inbox, type InboxOptions, dropInboxes } from './inbox'
+import { Inbox, type InboxOptions, KvInboxStore, dropInboxes } from './inbox'
 import { WORLD_MERGE_FNS, WORLD_MERGE_PREFIXES, isFileRecord, metaKey } from './layout'
 import { MediaStore } from './media'
 import {
@@ -174,7 +174,7 @@ export class Store {
    */
   inbox(session: string, opts: Omit<InboxOptions, 'store'> = {}): Inbox {
     checkSessionName(session)
-    return Inbox.shared(this.#kv, session, opts)
+    return new Inbox({ ...opts, store: new KvInboxStore(this.#kv, session) })
   }
 
   /**

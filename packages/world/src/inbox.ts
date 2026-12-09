@@ -30,13 +30,14 @@
  *
  * A note moves through **pending** (queued), **delivered** (handed to
  * the model with a tool result, in an attempt that may yet be thrown
- * away), and **settled** (the turn that carried it ended).
- * {@link Inbox.settle} and {@link Inbox.requeue} are the two ways out of
- * the middle. A pending note taken back ({@link Inbox.withdraw},
+ * away), and **settled** (the turn that carried it ended). Settling
+ * ({@link Inbox.settle}) and putting back ({@link Inbox.begin}, for a
+ * retry that threw the attempt away) are the two ways out of the
+ * middle. A pending note taken back ({@link Inbox.withdraw},
  * {@link Inbox.retire}) ends **withdrawn**, so whoever put it can tell
  * "nobody read it" from "read". A settled or withdrawn note is
- * remembered for `doneTtl` milliseconds: {@link Inbox.state} reads it,
- * and a `put` that retries its id doesn't bring it back.
+ * remembered for `doneTtl` milliseconds, so a `put` that retries its id
+ * doesn't bring it back.
  *
  * **Where notes are kept** is an {@link InboxStore}: in memory by
  * default, or in the store's key-value store ({@link KvInboxStore}),
@@ -132,7 +133,7 @@ export interface Note {
   readonly images: readonly NoteImage[]
 }
 
-/** What `put` and `deliverNow` take beside the text. */
+/** A note's fields beside its text, as `put` takes them. */
 export interface NoteOptions {
   /** Name the note, for a producer that may put it again: a `put` of
    *  an id already here returns that note, in whatever state it is in,
@@ -523,35 +524,35 @@ function checkId(id: string): string {
  * A queue of notes, drained as the next tool result lands.
  *
  * A delivery belongs to an **attempt**: one try at a turn. Each inbox
- * object has a current one ({@link attempt}), which {@link drain},
- * {@link deliverNow}, {@link settle} and {@link requeue} act on unless
- * told another, so a caller that never names one sees a single queue.
- * {@link begin} puts back what the current attempt delivered and starts
- * another, for a retry that threw the attempt away; every object sharing
- * an inbox has attempts of its own, so one's requeue never takes back
- * another's delivery. {@link claim} takes what is pending into a fresh
- * attempt without touching the current one: a host's half of a race
- * with a tool result, where each note goes to exactly one of them.
+ * object has a current one, which {@link drain}, {@link settle} and
+ * {@link delivered} act on unless told another, so a caller that never
+ * names one sees a single queue. {@link begin} puts back what the
+ * current attempt delivered and starts another, for a retry that threw
+ * the attempt away; every object sharing an inbox has attempts of its
+ * own, so one's retry never takes back another's delivery. `Wake.take`
+ * takes what is pending into a fresh attempt without touching the
+ * current one: a host's half of a race with a tool result, where each
+ * note goes to exactly one of them.
  *
  * **Leases.** A turn can end with notes delivered under its attempt and
- * nothing left to settle or requeue them: its tab closed. So an inbox
- * object holds the attempts it delivers under, and on a shared store
- * renews them every `beatEvery` milliseconds while it lives. A delivery
- * whose attempt nobody renewed for `orphanAfter`, or whose owner the
- * liveness says is gone, is abandoned, and {@link recover} puts it back
- * where it stood in the queue; on a shared store {@link drain},
- * {@link claim} and {@link pending} do that themselves. The note is then
- * delivered again rather than lost. Renewal stops for an attempt with no
- * progress for `maxHold` (a drain, even an empty one, or a note
- * delivered under it), so a turn stuck that long lapses like a dead one.
+ * nothing left to settle them or put them back: its tab closed. So an
+ * inbox object holds the attempts it delivers under, and on a shared
+ * store renews them every `beatEvery` milliseconds while it lives. A
+ * delivery whose attempt nobody renewed for `orphanAfter`, or whose
+ * owner the liveness says is gone, is abandoned, and on a shared store
+ * the next {@link drain}, {@link pending} or `Wake.take` puts it back
+ * where it stood in the queue first. The note is then delivered again
+ * rather than lost. Renewal stops for an attempt with no progress for
+ * `maxHold` (a drain, even an empty one, or a note delivered under it),
+ * so a turn stuck that long lapses like a dead one.
  */
 export class Inbox {
-  /** Replaces {@link defaultFrame}; this object's, not the notes'. */
-  frame: ((note: Note) => string) | undefined
   /** Told of notes as they reach the model; this object's, not the
    *  notes'. */
   onDelivered: ((notes: readonly Note[]) => unknown) | undefined
   readonly store: InboxStore
+  /** Replaces {@link defaultFrame}; this object's, not the notes'. */
+  readonly #frame: ((note: Note) => string) | undefined
   readonly #doneTtl: number
   readonly #now: () => number
   readonly #beatEvery: number
@@ -560,8 +561,8 @@ export class Inbox {
   readonly #liveness: Liveness | null
   readonly #owner = mint('o')
   #attempt = mint('a')
-  /** The attempts this object delivers under and hasn't settled or
-   *  requeued, each with when it last made progress: the ones it renews
+  /** The attempts this object delivers under and hasn't settled or put
+   *  back, each with when it last made progress: the ones it renews
    *  while within `maxHold`, and never recovers. */
   readonly #held = new Map<string, number>()
   readonly #listeners = new Set<(notes: readonly Note[]) => unknown>()
@@ -583,7 +584,7 @@ export class Inbox {
     if (maxHold !== null && !(maxHold > 0)) {
       throw new RangeError(`maxHold must be positive, or null: ${maxHold}`)
     }
-    this.frame = opts.frame
+    this.#frame = opts.frame
     this.onDelivered = opts.onDelivered
     this.store = opts.store ?? new MemoryInboxStore()
     this.#doneTtl = opts.doneTtl ?? DONE_TTL
@@ -594,22 +595,14 @@ export class Inbox {
     this.#liveness = opts.liveness === undefined ? webLocks() : opts.liveness
   }
 
-  /** The inbox `name` in `kv`, shared by every tab and worker opening
-   *  the same name there: `new Inbox({...opts, store: new
-   *  KvInboxStore(kv, name)})`. `store.inbox(session)` and `ws.inbox()`
-   *  open a session's own. */
-  static shared(kv: KVStore, name: string, opts: Omit<InboxOptions, 'store'> = {}): Inbox {
-    return new Inbox({ ...opts, store: new KvInboxStore(kv, name) })
-  }
-
   /** The store's name for this inbox, when it has one. */
   get name(): string | null {
     return this.store.name
   }
 
-  /** This object's current attempt: what a delivery belongs to when the
-   *  call names none. */
-  get attempt(): string {
+  /** @internal This object's current attempt: what a delivery belongs
+   *  to when the call names none. */
+  get _attempt(): string {
     return this.#attempt
   }
 
@@ -704,9 +697,9 @@ export class Inbox {
     }
   }
 
-  /** Where note `id` is, or null for one this inbox never held or has
-   *  forgotten. */
-  async state(id: string): Promise<NoteState | null> {
+  /** @internal Where note `id` is, or null for one this inbox never
+   *  held or has forgotten. */
+  async _state(id: string): Promise<NoteState | null> {
     const row = (await this.store.rows()).find((r) => r.id === id)
     if (row === undefined) return null
     if (DONE.includes(row.state) && row.at <= this.#now() - this.#doneTtl) return null
@@ -718,7 +711,7 @@ export class Inbox {
   async pending(): Promise<Note[]> {
     let rows = await this.store.rows()
     if (this.store.shared && (await this.#abandoned(rows)).length > 0) {
-      await this.recover()
+      await this._recover()
       rows = await this.store.rows()
     }
     return this.#notes(rows.filter((row) => row.state === 'pending'))
@@ -770,11 +763,11 @@ export class Inbox {
     })
   }
 
-  /** Take back these notes together, unless one is on its way to the
-   *  model: true when none is, and each pending one ends withdrawn; false
-   *  when one is delivered, and nothing changes. Notes already done, and
-   *  ids the inbox doesn't hold, don't count. */
-  async withdrawAll(ids: Iterable<string>): Promise<boolean> {
+  /** @internal Take back these notes together, unless one is on its way
+   *  to the model: true when none is, and each pending one ends
+   *  withdrawn; false when one is delivered, and nothing changes. Notes
+   *  already done, and ids the inbox doesn't hold, don't count. */
+  async _withdrawAll(ids: Iterable<string>): Promise<boolean> {
     const wanted = new Set(ids)
     if (wanted.size === 0) return true
     return this.#change((rows) => {
@@ -794,8 +787,8 @@ export class Inbox {
    * End these notes whatever state they are in; each one's state before,
    * by id. A pending note ends withdrawn, since nobody read it; a
    * delivered one settled, since someone did; one already done stays as
-   * it is. No recover, requeue or drain brings one back. An id the inbox
-   * doesn't hold is left out.
+   * it is. No drain, retry or lapsed lease brings one back. An id the
+   * inbox doesn't hold is left out.
    */
   async retire(ids: Iterable<string>): Promise<Map<string, NoteState>> {
     const wanted = new Set(ids)
@@ -854,12 +847,13 @@ export class Inbox {
   }
 
   /**
-   * Take every pending note into a fresh attempt; that attempt and the
-   * notes. For a host that starts a turn for what is waiting once a run
-   * has ended: a tool result delivering at the same moment races it,
-   * and each note goes to exactly one of them. The host makes the
-   * attempt current with {@link begin} when its turn starts, or hands
-   * the notes back with `requeue({ attempt })`.
+   * @internal Take every pending note into a fresh attempt; that
+   * attempt and the notes. For a host that starts a turn for what is
+   * waiting once a run has ended: a tool result delivering at the same
+   * moment races it, and each note goes to exactly one of them. The
+   * host makes the attempt current with {@link begin} when its turn
+   * starts, settles it, or hands the notes back with
+   * `_requeue({ attempt })`.
    *
    * `ids` takes only those notes, for a host that already knows which
    * it will deliver (one note a turn, say): the ones still pending, in
@@ -868,7 +862,7 @@ export class Inbox {
    * claimed, drained or withdrew it first, or the inbox never held it.
    * An empty `ids` takes nothing.
    */
-  async claim(ids?: Iterable<string>): Promise<[string, Note[]]> {
+  async _claim(ids?: Iterable<string>): Promise<[string, Note[]]> {
     if (typeof ids === 'string') {
       throw new TypeError('claim takes a collection of note ids, not one id')
     }
@@ -882,11 +876,12 @@ export class Inbox {
    * Start a new attempt; its id. What the current attempt delivered and
    * nothing settled goes back in the queue first: an
    * attempt replaced before its turn ended was thrown away, and so were
-   * the messages carrying its notes. `attempt` adopts one from
-   * {@link claim}, which this object then holds.
+   * the messages carrying its notes. `attempt` adopts one that already
+   * holds deliveries, which this object then holds; otherwise a fresh
+   * one is minted.
    */
   async begin(attempt?: string): Promise<string> {
-    await this.requeue()
+    await this._requeue()
     this.#attempt = attempt ?? mint('a')
     if (attempt !== undefined) {
       // adopted, perhaps from another object's claim: this object's turn
@@ -904,24 +899,6 @@ export class Inbox {
       this.#hold(attempt)
     }
     return this.#attempt
-  }
-
-  /** Make a note that is already being delivered, under `attempt`: one
-   *  found at delivery time rather than queued (a delegate's answer), so
-   *  a thrown-away attempt requeues it with the rest. */
-  async deliverNow(text: string, opts: NoteOptions & AttemptOptions = {}): Promise<Note> {
-    const to = opts.attempt ?? this.#attempt
-    const note = this.#make(text, opts.id === undefined ? mint('n') : checkId(opts.id), opts)
-    const owner = await this.#ownerToWrite()
-    const made = await this.#change((rows) => {
-      if (rows.some((row) => row.id === note.id)) {
-        throw new WorldError(`inbox note ${JSON.stringify(note.id)} is already here`)
-      }
-      rows.push({ id: note.id, state: 'delivered', attempt: to, owner, at: note.created })
-      return { result: note, added: new Map([[note.id, note]]) }
-    })
-    this.#hold(to)
-    return made
   }
 
   /** Delivered and not yet settled, in queue order: every attempt's, or
@@ -968,12 +945,12 @@ export class Inbox {
     })
   }
 
-  /** Put what an attempt delivered and nothing settled (the current
-   *  one's unless named) back in the queue, for an attempt thrown away
-   *  after delivery; how many moved. Each goes back where it stood:
-   *  ahead of what was queued since, because it was said first, and
-   *  behind any note still pending from before it. */
-  async requeue(opts: AttemptOptions = {}): Promise<number> {
+  /** @internal Put what an attempt delivered and nothing settled (the
+   *  current one's unless named) back in the queue, for an attempt
+   *  thrown away after delivery; how many moved. Each goes back where it
+   *  stood: ahead of what was queued since, because it was said first,
+   *  and behind any note still pending from before it. */
+  async _requeue(opts: AttemptOptions = {}): Promise<number> {
     const of = opts.attempt ?? this.#attempt
     try {
       return await this.#change((rows) => {
@@ -987,11 +964,11 @@ export class Inbox {
     }
   }
 
-  /** Put every abandoned delivery back where it stood in the queue, as
-   *  a requeue does; how many notes moved. On a shared store drain, claim and pending do
-   *  this as they go; in memory, where nothing renews a lease, only a
-   *  call to this does. */
-  async recover(): Promise<number> {
+  /** @internal Put every abandoned delivery back where it stood in the
+   *  queue, as a requeue does; how many notes moved. On a shared store a
+   *  drain, a claim and {@link pending} do this as they go; in memory,
+   *  where nothing renews a lease, only a call to this does. */
+  async _recover(): Promise<number> {
     const lost = await this.#lostOwners(await this.store.rows())
     return this.#change((rows) => {
       const ids = this.#abandonedNow(rows, lost)
@@ -1077,19 +1054,19 @@ export class Inbox {
         clearInterval(timer)
         return
       }
-      inbox.renew().catch((e) => warn('a lease renewal failed', e))
+      inbox._renew().catch((e) => warn('a lease renewal failed', e))
     }, this.#beatEvery)
     ;(timer as { unref?: () => void }).unref?.()
     this.#beat = timer
   }
 
-  /** Renew every delivery under an attempt this object holds that has
-   *  made progress within `maxHold`: what the beat does every
+  /** @internal Renew every delivery under an attempt this object holds
+   *  that has made progress within `maxHold`: what the beat does every
    *  `beatEvery`. A delivery another owner has taken up (a claim this
    *  object made, which another adopted) is that owner's to renew: its
    *  owner stays, so it is recovered when that owner is gone, not this
    *  one. */
-  async renew(): Promise<void> {
+  async _renew(): Promise<void> {
     const now = this.#now()
     const cap = this.#maxHold
     const held = new Set(
@@ -1121,7 +1098,7 @@ export class Inbox {
 
   /** {@link render} with this inbox's frame. */
   render(notes: readonly Note[], opts: RenderOptions = {}): string {
-    return render(notes, this.frame, opts)
+    return render(notes, this.#frame, opts)
   }
 
   /**

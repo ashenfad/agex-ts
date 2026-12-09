@@ -528,7 +528,7 @@ export class Toolset {
       if (e instanceof ScopeClosedError) return text(NOT_RUN, true)
       throw e
     }
-    if (holds === 'workspace') live.bind(() => this.ws.interrupt({ call: live.id }))
+    if (holds === 'workspace') live._bind(() => this.ws.interrupt({ call: live.id }))
     if (detaching !== null && holds !== 'workspace' && this.detach !== null) {
       return this.#detached(table, live, tool, command, holds, work, this.detach, detaching.turn)
     }
@@ -559,7 +559,7 @@ export class Toolset {
         out = await work(recorded, this.ws)
       }
     } catch (e) {
-      live.release()
+      live._release()
       if (!live.killed) {
         await finish(live, 'failed', { output: describe(e), error: true })
         throw e
@@ -571,7 +571,7 @@ export class Toolset {
       return out
     }
     // a kill from here on comes too late to stop anything
-    live.release()
+    live._release()
     if (live.killed) out = stopped(out, live.id, landing !== null)
     else if (landing !== null) out = withLanding(out, landing)
     const state = live.killed
@@ -642,7 +642,7 @@ export class Toolset {
         race.closed = true
         const detached = race.detached
         // a kill from here on comes too late to stop anything
-        live.release()
+        live._release()
         const { landing } = settled
         // a call that throws once killed was stopped, not failed
         let out: ToolOutput | null = null

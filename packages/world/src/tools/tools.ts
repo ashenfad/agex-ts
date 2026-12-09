@@ -164,7 +164,9 @@ export interface ToolOptions {
    * before it ends, when a `principal` note waits in `inbox`: `true`
    * once the note has waited {@link DETACH_GRACE}, a number of
    * milliseconds for another grace window. With `calls: 'fork'` it is on
-   * unless `false` (or with no inbox to default to). The call returns a
+   * unless `false`, or with no inbox to default to, or when the call
+   * table attached tells another inbox (a quiet cancel takes a detached
+   * call's end note back from the table's). The call returns a
    * stand-in, runs on, and puts a note in `inbox` saying how it ended;
    * its row is in the call table attached to the workspace, or one the
    * toolset attaches (as it does for forked calls). A note the loop has delivered still counts as
@@ -380,6 +382,10 @@ export class Toolset {
     if (inbox === null && (grace !== null || opts.wakes === true)) inbox = sessionInbox(ws)
     // Nothing to listen to: the default doesn't detach.
     if (inbox === null && opts.detach === undefined) grace = null
+    // A detached call tells its end in the toolset's inbox, and a quiet
+    // cancel takes the note back from the table's: by default, calls
+    // detach only where the two are one.
+    if (opts.detach === undefined && ws.calls !== null && ws.calls.inbox !== inbox) grace = null
     if (grace !== null && inbox === null) {
       throw new TypeError(
         'detach needs an inbox: a call detaches when a note from the person the agent works for waits there',

@@ -432,6 +432,18 @@ describe('the detach options', () => {
     await ws.close()
   })
 
+  it('detach by default only where the attached table tells the same inbox', async () => {
+    const store = await Store.open(await newKV())
+    const ws = await store.open('s')
+    ws.attachCalls(new CallTable()) // tells no inbox
+    expect(new Toolset(ws, { calls: 'fork' }).detach).toBe(null)
+    expect(new Toolset(ws, { calls: 'fork', detach: true }).detach).toBe(DETACH_GRACE)
+    ws.attachCalls(new CallTable({ inbox: new Inbox() }))
+    expect(new Toolset(ws, { calls: 'fork', inbox: ws.inbox() }).detach).toBe(null)
+    expect(new Toolset(ws, { calls: 'fork' }).detach).toBe(DETACH_GRACE)
+    await ws.close()
+  })
+
   it("fall back to the session's inbox, attaching a table for the forked calls", async () => {
     const store = await Store.open(await newKV())
     const ws = await store.open('s')

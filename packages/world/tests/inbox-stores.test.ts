@@ -167,11 +167,11 @@ describe.each(STORES)('the %s store', (_name, open) => {
     await inbox.drain()
     await inbox.settle()
     now = 1099
-    expect(await inbox.state(minted.id)).toBe('settled')
+    expect(await inbox._state(minted.id)).toBe('settled')
     expect(await inbox.put('named', { id: 'n-1' })).toEqual(named)
     expect(await inbox.pending()).toEqual([])
     now = 1100
-    expect(await inbox.state(minted.id)).toBeNull()
+    expect(await inbox._state(minted.id)).toBeNull()
     expect((await inbox.put('again', { id: 'n-1' })).text).toBe('again')
     expect((await inbox.pending()).map((n) => n.text)).toEqual(['again'])
   })
@@ -180,7 +180,7 @@ describe.each(STORES)('the %s store', (_name, open) => {
     const inbox = (await open())()
     const note = await inbox.put('x', { id: 'w-1' })
     expect(await inbox.withdraw(note.id)).toBe(true)
-    expect(await inbox.state('w-1')).toBe('withdrawn')
+    expect(await inbox._state('w-1')).toBe('withdrawn')
     await inbox.put('x', { id: 'w-1' })
     expect(await inbox.pending()).toEqual([])
     expect(await inbox.withdraw('w-1')).toBe(false)
@@ -199,8 +199,8 @@ describe.each(STORES)('the %s store', (_name, open) => {
       [unread.id, 'pending'],
       [done.id, 'withdrawn'],
     ])
-    expect(await inbox.state(read.id)).toBe('settled')
-    expect(await inbox.state(unread.id)).toBe('withdrawn')
+    expect(await inbox._state(read.id)).toBe('settled')
+    expect(await inbox._state(unread.id)).toBe('withdrawn')
     expect([await inbox.pending(), await inbox.delivered()]).toEqual([[], []])
   })
 
@@ -209,8 +209,8 @@ describe.each(STORES)('the %s store', (_name, open) => {
     const note = await inbox.put('x', { id: 'r-1' })
     await inbox.drain()
     await inbox.retire([note.id])
-    expect(await inbox.requeue()).toBe(0)
-    expect(await inbox.recover()).toBe(0)
+    expect(await inbox._requeue()).toBe(0)
+    expect(await inbox._recover()).toBe(0)
     await inbox.put('x', { id: 'r-1' })
     expect(await inbox.drain()).toEqual([])
   })
@@ -229,7 +229,7 @@ describe.each(STORES)('the %s store', (_name, open) => {
     await a.drain()
     await a.put('two')
     await b.drain()
-    expect(await b.requeue()).toBe(1)
+    expect(await b._requeue()).toBe(1)
     await a.settle()
     expect((await a.pending()).map((n) => n.text)).toEqual(['two'])
     expect(await a.delivered()).toEqual([])
@@ -240,7 +240,7 @@ describe.each(STORES)('the %s store', (_name, open) => {
     await inbox.put('first')
     await inbox.drain()
     await inbox.put('later')
-    expect(await inbox.requeue()).toBe(1)
+    expect(await inbox._requeue()).toBe(1)
     expect((await inbox.pending()).map((n) => n.text)).toEqual(['first', 'later'])
   })
 
@@ -260,10 +260,10 @@ describe.each(STORES)('the %s store', (_name, open) => {
     const inbox = (await open())()
     await inbox.put('a')
     await inbox.drain()
-    const before = inbox.attempt
+    const before = inbox._attempt
     const after = await inbox.begin()
     expect(after).not.toBe(before)
-    expect(inbox.attempt).toBe(after)
+    expect(inbox._attempt).toBe(after)
     expect((await inbox.pending()).map((n) => n.text)).toEqual(['a'])
   })
 
@@ -271,14 +271,14 @@ describe.each(STORES)('the %s store', (_name, open) => {
     const make = await open()
     const [a, b] = [make(), make()]
     await a.put('waiting')
-    const [attempt, claimed] = await b.claim()
+    const [attempt, claimed] = await b._claim()
     expect(claimed.map((n) => n.text)).toEqual(['waiting'])
-    expect(attempt).not.toBe(b.attempt)
+    expect(attempt).not.toBe(b._attempt)
     // the current attempt's settle leaves the claim alone
     await b.settle()
     expect(await b.delivered({ attempt })).toHaveLength(1)
     await a.begin(attempt)
-    expect(a.attempt).toBe(attempt)
+    expect(a._attempt).toBe(attempt)
     await a.settle()
     expect(await a.delivered()).toEqual([])
   })
@@ -286,8 +286,8 @@ describe.each(STORES)('the %s store', (_name, open) => {
   it('hands back a claim not taken up', async () => {
     const inbox = (await open())()
     await inbox.put('waiting')
-    const [attempt] = await inbox.claim()
-    expect(await inbox.requeue({ attempt })).toBe(1)
+    const [attempt] = await inbox._claim()
+    expect(await inbox._requeue({ attempt })).toBe(1)
     expect((await inbox.pending()).map((n) => n.text)).toEqual(['waiting'])
   })
 
@@ -296,10 +296,10 @@ describe.each(STORES)('the %s store', (_name, open) => {
     await inbox.put('said first')
     await inbox.drain()
     await inbox.put('said second')
-    const [attempt] = await inbox.claim()
+    const [attempt] = await inbox._claim()
     await inbox.put('said third')
-    expect(await inbox.requeue()).toBe(1)
-    expect(await inbox.requeue({ attempt })).toBe(1)
+    expect(await inbox._requeue()).toBe(1)
+    expect(await inbox._requeue({ attempt })).toBe(1)
     expect((await inbox.pending()).map((n) => n.text)).toEqual([
       'said first',
       'said second',
@@ -311,7 +311,7 @@ describe.each(STORES)('the %s store', (_name, open) => {
     const inbox = (await open())()
     const a = await inbox.put('a')
     await inbox.put('b')
-    const [attempt, claimed] = await inbox.claim([a.id])
+    const [attempt, claimed] = await inbox._claim([a.id])
     expect(claimed.map((n) => n.id)).toEqual([a.id])
     expect((await inbox.pending()).map((n) => n.text)).toEqual(['b'])
     expect((await inbox.delivered({ attempt })).map((n) => n.text)).toEqual(['a'])
@@ -324,7 +324,7 @@ describe.each(STORES)('the %s store', (_name, open) => {
   it('claims the named notes still pending, in queue order', async () => {
     const inbox = (await open())()
     const [a, b, c] = [await inbox.put('a'), await inbox.put('b'), await inbox.put('c')]
-    const [, claimed] = await inbox.claim([c.id, a.id, 'never-here'])
+    const [, claimed] = await inbox._claim([c.id, a.id, 'never-here'])
     expect(claimed.map((n) => n.id)).toEqual([a.id, c.id])
     expect((await inbox.pending()).map((n) => n.id)).toEqual([b.id])
   })
@@ -335,22 +335,22 @@ describe.each(STORES)('the %s store', (_name, open) => {
     const a = await host.put('a')
     await other.drain()
     const b = await host.put('b')
-    const [attempt, claimed] = await host.claim([a.id])
+    const [attempt, claimed] = await host._claim([a.id])
     expect(claimed).toEqual([])
     expect((await host.pending()).map((n) => n.id)).toEqual([b.id])
     expect(await host.delivered({ attempt })).toEqual([])
     const withdrawn = await host.put('c')
     expect(await host.withdraw(withdrawn.id)).toBe(true)
-    expect((await host.claim([withdrawn.id]))[1]).toEqual([])
+    expect((await host._claim([withdrawn.id]))[1]).toEqual([])
   })
 
   it('requeues a note claimed out of order behind the earlier one', async () => {
     const inbox = (await open())()
     await inbox.put('said first')
     const second = await inbox.put('said second')
-    const [attempt] = await inbox.claim([second.id])
+    const [attempt] = await inbox._claim([second.id])
     await inbox.put('said third')
-    expect(await inbox.requeue({ attempt })).toBe(1)
+    expect(await inbox._requeue({ attempt })).toBe(1)
     expect((await inbox.pending()).map((n) => n.text)).toEqual([
       'said first',
       'said second',
@@ -361,19 +361,11 @@ describe.each(STORES)('the %s store', (_name, open) => {
   it('claims nothing for no ids, and wants a collection of ids', async () => {
     const inbox = (await open())()
     const note = await inbox.put('a')
-    const [attempt, claimed] = await inbox.claim([])
+    const [attempt, claimed] = await inbox._claim([])
     expect(claimed).toEqual([])
     expect(await inbox.delivered({ attempt })).toEqual([])
-    await expect(inbox.claim(note.id)).rejects.toThrow(/collection of note ids/)
+    await expect(inbox._claim(note.id)).rejects.toThrow(/collection of note ids/)
     expect((await inbox.pending()).map((n) => n.id)).toEqual([note.id])
-  })
-
-  it('makes deliverNow part of the attempt', async () => {
-    const inbox = (await open())()
-    await inbox.deliverNow('found', { kind: 'mechanism', call: 't3.tab' })
-    expect((await inbox.delivered()).map((n) => n.text)).toEqual(['found'])
-    expect(await inbox.requeue()).toBe(1)
-    expect((await inbox.pending())[0]?.call).toBe('t3.tab')
   })
 
   it('keeps a note’s fields and its answer', async () => {
@@ -452,7 +444,7 @@ describe.each(STORES)('the %s store', (_name, open) => {
     const [a, b] = [make(), make()]
     for (let round = 0; round < 5; round++) {
       await a.put(`n${round}`)
-      const [drained, [, claimed]] = await Promise.all([a.drain(), b.claim()])
+      const [drained, [, claimed]] = await Promise.all([a.drain(), b._claim()])
       expect(drained.length + claimed.length).toBe(1)
     }
   })
@@ -463,7 +455,7 @@ describe.each(STORES)('the %s store', (_name, open) => {
     for (let round = 0; round < 5; round++) {
       const wanted = await a.put(`wanted ${round}`)
       const behind = await a.put(`behind ${round}`)
-      const [drained, [, claimed]] = await Promise.all([a.drain(), b.claim([wanted.id])])
+      const [drained, [, claimed]] = await Promise.all([a.drain(), b._claim([wanted.id])])
       expect(claimed.map((n) => n.id)).not.toContain(behind.id)
       const left = (await a.pending()).map((n) => n.id)
       expect(
@@ -514,8 +506,8 @@ describe('waiting', () => {
   it('sees what another object puts on a shared store, by polling', async () => {
     const kv = await newKV()
     const [a, b] = [
-      Inbox.shared(kv, 's', { liveness: null }),
-      Inbox.shared(kv, 's', { liveness: null }),
+      new Inbox({ store: new KvInboxStore(kv, 's'), liveness: null }),
+      new Inbox({ store: new KvInboxStore(kv, 's'), liveness: null }),
     ]
     const waiting = a.wait(2000, { poll: 5 })
     await b.put('from the other tab')
@@ -589,7 +581,7 @@ describe('a session’s shared inbox', () => {
 
   it('keeps images out of the rows and the note bodies', async () => {
     const kv = await newKV()
-    const inbox = Inbox.shared(kv, 's', { liveness: null })
+    const inbox = new Inbox({ store: new KvInboxStore(kv, 's'), liveness: null })
     const note = await inbox.put('see', { images: [{ png: png(1), label: 'a' }, { png: png(2) }] })
     const prefix = `${INBOX_PREFIX}s/`
     expect(await keysUnder(kv, prefix)).toEqual([
@@ -605,7 +597,7 @@ describe('a session’s shared inbox', () => {
 
   it('keeps the images of notes whose ids nest apart', async () => {
     const kv = await newKV()
-    const inbox = Inbox.shared(kv, 's', { liveness: null })
+    const inbox = new Inbox({ store: new KvInboxStore(kv, 's'), liveness: null })
     await inbox.put('outer', { id: 'x', images: [{ png: png(1) }] })
     await inbox.put('inner', { id: 'x/0', images: [{ png: png(2) }] })
     const notes = await inbox.pending()
@@ -619,7 +611,12 @@ describe('a session’s shared inbox', () => {
   it('drops the old images of a note put again under a forgotten id', async () => {
     const kv = await newKV()
     let now = 0
-    const inbox = Inbox.shared(kv, 's', { liveness: null, doneTtl: 10, now: () => now })
+    const inbox = new Inbox({
+      store: new KvInboxStore(kv, 's'),
+      liveness: null,
+      doneTtl: 10,
+      now: () => now,
+    })
     await inbox.put('old', { id: 'x', images: [{ png: png(1) }, { png: png(2) }] })
     await inbox.withdraw('x')
     now = 10
@@ -638,7 +635,8 @@ describe('leases', () => {
     const kv = await newKV()
     const clock = { now: 1_000_000 }
     const make = (more: Omit<InboxOptions, 'store'> = {}) =>
-      Inbox.shared(kv, 's', {
+      new Inbox({
+        store: new KvInboxStore(kv, 's'),
         now: () => clock.now,
         beatEvery: 1000,
         orphanAfter: 10_000,
@@ -656,9 +654,9 @@ describe('leases', () => {
     await a.drain()
     await a.put('later')
     clock.now += 9_999
-    expect(await b.recover()).toBe(0)
+    expect(await b._recover()).toBe(0)
     clock.now += 1
-    expect(await b.recover()).toBe(1)
+    expect(await b._recover()).toBe(1)
     expect((await b.pending()).map((n) => n.text)).toEqual(['held', 'later'])
     a.close()
   })
@@ -669,7 +667,7 @@ describe('leases', () => {
     await a.put('held')
     await a.drain()
     clock.now += 60_000
-    expect(await a.recover()).toBe(0)
+    expect(await a._recover()).toBe(0)
     expect(await a.delivered()).toHaveLength(1)
     a.close()
   })
@@ -681,7 +679,7 @@ describe('leases', () => {
     await a.drain()
     await a.settle()
     clock.now += 60_000
-    expect(await b.recover()).toBe(0)
+    expect(await b._recover()).toBe(0)
   })
 
   it('keeps a delivery renewed before it lapses', async () => {
@@ -690,11 +688,11 @@ describe('leases', () => {
     await a.put('held')
     await a.drain()
     clock.now += 9_000
-    await a.renew()
+    await a._renew()
     clock.now += 9_000
-    expect(await b.recover()).toBe(0)
+    expect(await b._recover()).toBe(0)
     clock.now += 1_000
-    expect(await b.recover()).toBe(1)
+    expect(await b._recover()).toBe(1)
     a.close()
   })
 
@@ -709,7 +707,7 @@ describe('leases', () => {
     clock.now += 10_000
     expect((await c.drain()).map((n) => n.text)).toEqual(['one'])
     clock.now += 10_000
-    const [, claimed] = await d.claim()
+    const [, claimed] = await d._claim()
     expect(claimed.map((n) => n.text)).toEqual(['one'])
     for (const tab of [a, b, c, d]) tab.close()
   })
@@ -721,15 +719,15 @@ describe('leases', () => {
     await a.drain()
     for (let i = 0; i < 3; i++) {
       clock.now += 9_000
-      await a.renew()
+      await a._renew()
     }
-    expect(await b.recover()).toBe(0)
+    expect(await b._recover()).toBe(0)
     clock.now += 9_000
-    await a.renew()
+    await a._renew()
     clock.now += 9_000
-    await a.renew()
+    await a._renew()
     // the last renewal that counted was at 27 s; 45 s in, it has lapsed
-    expect(await b.recover()).toBe(1)
+    expect(await b._recover()).toBe(1)
     a.close()
   })
 
@@ -741,9 +739,9 @@ describe('leases', () => {
     for (let i = 0; i < 6; i++) {
       clock.now += 9_000
       expect(await a.drain()).toEqual([])
-      await a.renew()
+      await a._renew()
     }
-    expect(await b.recover()).toBe(0)
+    expect(await b._recover()).toBe(0)
     a.close()
   })
 
@@ -751,13 +749,13 @@ describe('leases', () => {
     const { clock, make } = await tabs()
     const [host, turn, other] = [make(), make(), make()]
     await host.put('waiting')
-    const [attempt] = await host.claim()
+    const [attempt] = await host._claim()
     await turn.begin(attempt)
     host.close()
     clock.now += 9_000
-    await turn.renew()
+    await turn._renew()
     clock.now += 9_000
-    expect(await other.recover()).toBe(0)
+    expect(await other._recover()).toBe(0)
     turn.close()
   })
 
@@ -766,11 +764,11 @@ describe('leases', () => {
     const { make } = await tabs({ liveness })
     const [host, turn, other] = [make(), make(), make()]
     await host.put('waiting')
-    const [attempt] = await host.claim()
+    const [attempt] = await host._claim()
     await turn.begin(attempt)
-    await host.renew()
+    await host._renew()
     host.close()
-    expect(await other.recover()).toBe(0)
+    expect(await other._recover()).toBe(0)
     turn.close()
     expect((await other.pending()).map((n) => n.text)).toEqual(['waiting'])
   })
@@ -793,7 +791,7 @@ describe('leases', () => {
     now += 10 * 60_000
     expect(await b.pending()).toEqual([])
     expect(await b.drain()).toEqual([])
-    expect(await b.recover()).toBe(1)
+    expect(await b._recover()).toBe(1)
     expect(await b.drain()).toHaveLength(1)
   })
 
@@ -815,10 +813,10 @@ describe('leases', () => {
     await a.put('held')
     await a.drain()
     clock.now += 9_999
-    expect(await b.recover()).toBe(0)
+    expect(await b._recover()).toBe(0)
     // beats still decide past orphanAfter: a tab alive and stuck lapses
     clock.now += 1
-    expect(await b.recover()).toBe(1)
+    expect(await b._recover()).toBe(1)
     a.close()
   })
 
@@ -845,7 +843,7 @@ describe('leases', () => {
     await a.put('held')
     await a.drain()
     const [row] = await a.store.rows()
-    expect(row).toMatchObject({ state: 'delivered', attempt: a.attempt, owner: null })
+    expect(row).toMatchObject({ state: 'delivered', attempt: a._attempt, owner: null })
     a.close()
   })
 
@@ -862,15 +860,21 @@ describe('leases', () => {
 
   it('renews on its beat while it lives, and lapses once closed', async () => {
     const kv = await newKV()
-    const make = () => Inbox.shared(kv, 's', { beatEvery: 10, orphanAfter: 120, liveness: null })
+    const make = () =>
+      new Inbox({
+        store: new KvInboxStore(kv, 's'),
+        beatEvery: 10,
+        orphanAfter: 120,
+        liveness: null,
+      })
     const [a, b] = [make(), make()]
     await a.put('held')
     await a.drain()
     await new Promise((r) => setTimeout(r, 250))
-    expect(await b.recover()).toBe(0)
+    expect(await b._recover()).toBe(0)
     a.close()
     await new Promise((r) => setTimeout(r, 250))
-    expect(await b.recover()).toBe(1)
+    expect(await b._recover()).toBe(1)
   })
 
   it.skipIf(webLocks() === null)(

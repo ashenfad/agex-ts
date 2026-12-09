@@ -706,7 +706,7 @@ describe('answers come back as notes', () => {
     await idle(sessions)
     const [note] = await sessions.inbox.drain()
     await sessions.collect('scout')
-    expect(await sessions.inbox.state(note?.id as string)).toBe('delivered')
+    expect(await sessions.inbox._state(note?.id as string)).toBe('delivered')
     expect(note?.call).toBe(job.call)
     await sessions.inbox.settle()
     await sessions.close()
@@ -733,7 +733,7 @@ describe('answers come back as notes', () => {
     await idle(sessions)
     expect(await sessions.inbox.pending()).toEqual([])
     const row = await sessions.calls.get(job.call as string)
-    expect(await sessions.inbox.state(noteId(row.id, row.owner))).toBe('withdrawn')
+    expect(await sessions.inbox._state(noteId(row.id, row.owner))).toBe('withdrawn')
     await sessions.close()
   })
 
@@ -1162,7 +1162,7 @@ describe('asking a delegate still working', () => {
     const job = (await sessions.list())[0] as Job
     expect(job.asks[0]?.state).toBe('unanswered')
     const inbox = store.inbox('analyst.editor')
-    expect(await inbox.state(id)).toBe('withdrawn')
+    expect(await inbox._state(id)).toBe('withdrawn')
     inbox.close()
     expect((await tool.call({ action: 'list' })).text).toContain('(answer discarded)')
     await idle(sessions)
@@ -1281,7 +1281,7 @@ describe('stops', () => {
     await turn.end('completed')
     const [row] = await sessions.calls.calls()
     expect([row?.child, row?.scope, row?.run]).toEqual([answer.branch, turn.scope, 'r1'])
-    expect((await sessions.calls.child('analyst.scout')).run).toBe('r1')
+    expect((await sessions.calls.children()).get('analyst.scout')?.run).toBe('r1')
     await sessions.close()
   })
 
@@ -1381,7 +1381,7 @@ describe('stops', () => {
     await sessions.calls.cancel({ runs: ['r1'], quiet: true })
     await idle(sessions)
     expect(await sessions.list()).toEqual([])
-    expect((await sessions.calls.child('analyst.scout')).unsaid).toBe(true)
+    expect((await sessions.calls.children()).get('analyst.scout')?.unsaid).toBe(true)
     expect(await sessions.inbox.pending()).toEqual([])
     await sessions.close()
   })
@@ -1409,7 +1409,10 @@ describe('stops', () => {
     await sessions.ask('two', { resume: 'scout', wait: true })
     await two.end('completed')
     expect((await sessions.list()).map((j) => j.task)).toEqual(['two'])
-    expect(await sessions.calls.child('analyst.scout')).toMatchObject({ unsaid: false, run: 'r2' })
+    expect((await sessions.calls.children()).get('analyst.scout')).toMatchObject({
+      unsaid: false,
+      run: 'r2',
+    })
     await sessions.close()
   })
 
@@ -1967,8 +1970,8 @@ describe('the retention sweep', () => {
     await idle(sessions)
     await age(sessions, job.name, LONG_AGO)
     const inbox = sessions.inbox
-    const withdrawAll = inbox.withdrawAll.bind(inbox)
-    vi.spyOn(inbox, 'withdrawAll').mockImplementationOnce(async (ids) => {
+    const withdrawAll = inbox._withdrawAll.bind(inbox)
+    vi.spyOn(inbox, '_withdrawAll').mockImplementationOnce(async (ids) => {
       await inbox.drain() // a turn starts reading after the sweep looked
       return withdrawAll(ids)
     })

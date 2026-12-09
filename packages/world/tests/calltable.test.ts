@@ -5,6 +5,7 @@
 
 import type { KVStore } from '@agex-ts/kvgit'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MAX_SUMMARY } from '../src/calltable'
 import {
   CALLS_PREFIX,
   type CallStore,
@@ -12,8 +13,8 @@ import {
   type CallTableOptions,
   Inbox,
   KvCallStore,
+  KvInboxStore,
   type Liveness,
-  MAX_SUMMARY,
   MemoryCallStore,
   NOT_A_RUN,
   ScopeClosedError,
@@ -82,7 +83,11 @@ class SlowLiveness extends FakeLiveness {
 async function shared(opts: Omit<CallTableOptions, 'records' | 'inbox'> = {}) {
   const kv = await newKV()
   const clock = { now: 1_000_000 }
-  const inbox = Inbox.shared(kv, 's', { liveness: null, now: () => clock.now })
+  const inbox = new Inbox({
+    store: new KvInboxStore(kv, 's'),
+    liveness: null,
+    now: () => clock.now,
+  })
   const make = (more: Omit<CallTableOptions, 'records' | 'inbox'> = {}) =>
     new CallTable({
       records: new KvCallStore(kv, 's'),
@@ -116,7 +121,7 @@ describe('recording calls', () => {
     expect(await table.get(live.id)).toMatchObject({ state: 'done', error: false })
     expect((await table.get(live.id)).finished).not.toBeNull()
     expect(await table.output(live.id)).toBe('a.txt\nb.txt')
-    expect(live.done).toBe(true)
+    expect(await live._wait(0)).toBe(true)
   })
 
   it('numbers calls in the order they start, and lists them oldest first', async () => {
@@ -200,7 +205,7 @@ describe('stopping calls', () => {
     const table = new CallTable()
     const live = await table.start('terminal', 'sleep 100')
     const interrupt = vi.fn()
-    live.bind(interrupt)
+    live._bind(interrupt)
     expect(await table.kill(live.id)).toBe(true)
     expect(live.signal.aborted).toBe(true)
     expect(live.killed).toBe(true)
@@ -213,9 +218,9 @@ describe('stopping calls', () => {
   it('interrupts a call killed before it was bound as soon as it is', async () => {
     const table = new CallTable()
     const live = await table.start('run_ts', 'while (true) {}')
-    live.kill()
+    live._kill()
     const interrupt = vi.fn()
-    live.bind(interrupt)
+    live._bind(interrupt)
     expect(interrupt).toHaveBeenCalledOnce()
     await live.finish('killed')
   })
@@ -224,8 +229,8 @@ describe('stopping calls', () => {
     const table = new CallTable({ pollEvery: 5 })
     const live = await table.start('run_ts', 'stubborn')
     const interrupt = vi.fn()
-    live.bind(interrupt)
-    live.kill()
+    live._bind(interrupt)
+    live._kill()
     await nap(40)
     expect(interrupt.mock.calls.length).toBeGreaterThan(2)
     await live.finish('killed')
@@ -237,27 +242,27 @@ describe('stopping calls', () => {
   it('is too late for a call that let go of a shared runtime', async () => {
     const table = new CallTable()
     const live = await table.start('terminal', 'ls')
-    live.release()
-    expect(live.kill()).toBe(false)
+    live._release()
+    expect(live._kill()).toBe(false)
     await live.finish('done')
   })
 
   it('drops a killed forked call’s change, and is too late once it lands', async () => {
     const table = new CallTable()
     const killed = await table.start('terminal', 'make', { fork: 's.call-1' })
-    killed.kill()
-    expect(await killed.decide()).toBe('drop')
+    killed._kill()
+    expect(await killed._decide()).toBe('drop')
     await killed.finish('killed')
     const landing = await table.start('terminal', 'make', { fork: 's.call-2' })
-    expect(await landing.decide()).toBe('land')
-    expect(landing.kill()).toBe(false)
+    expect(await landing._decide()).toBe('land')
+    expect(landing._kill()).toBe(false)
     await landing.finish('done', { commit: 'abc' })
     expect((await table.get(landing.id)).commit).toBe('abc')
   })
 
   it('hands the kill of an adopted call to its runner, once', async () => {
     const table = new CallTable()
-    const lease = await table.lease()
+    const lease = await table._lease()
     const id = await table.records.change((rows) => {
       const id = `t${rows.next}`
       rows.next += 1
@@ -287,7 +292,7 @@ describe('stopping calls', () => {
     const onKill = vi.fn()
     const live = table.adopt(id, onKill)
     expect(await table.kill(id)).toBe(true)
-    live.kill()
+    live._kill()
     expect(onKill).toHaveBeenCalledOnce()
     const waiting = table.wait(id)
     live.forget()
@@ -303,7 +308,7 @@ describe('waiting', () => {
     const waiting = table.wait(live.id)
     await live.finish('done', { output: 'ok' })
     expect((await waiting).state).toBe('done')
-    expect(await live.wait(0)).toBe(true)
+    expect(await live._wait(0)).toBe(true)
   })
 })
 
@@ -426,11 +431,11 @@ describe('a shared table', () => {
     const [a, b] = [make(), make()]
     const lost = await a.start('terminal', 'make', { fork: 's.call-1' })
     const landing = await a.start('terminal', 'make', { fork: 's.call-2' })
-    expect(await landing.decide()).toBe('land')
+    expect(await landing._decide()).toBe('land')
     expect(await b.kill(landing.id)).toBe(false)
     clock.now += 10_000
     await b.reconcile()
-    expect(await lost.decide()).toBe('hold')
+    expect(await lost._decide()).toBe('hold')
     expect(await b.get(landing.id)).toMatchObject({ state: 'lost', landing: true })
     const notes = await b.inbox?.pending()
     expect(notes?.find((n) => n.call === landing.id)?.text).toContain(
@@ -478,7 +483,7 @@ describe('a shared table', () => {
   it('keeps a call the agent is owed a note about until it is told', async () => {
     const kv = await newKV()
     let now = 0
-    const inbox = Inbox.shared(kv, 's', { liveness: null })
+    const inbox = new Inbox({ store: new KvInboxStore(kv, 's'), liveness: null })
     const store = new KvCallStore(kv, 's')
     const opts = { records: store, now: () => now, liveness: null, beatEvery: 10, orphanAfter: 100 }
     const a = new CallTable({ ...opts })
@@ -519,10 +524,10 @@ describe('a shared table', () => {
 
   it('writes a lease liveness vouches for only on a shared table', async () => {
     const liveness = new FakeLiveness()
-    expect((await new CallTable({ liveness }).lease()).locked).toBe(false)
+    expect((await new CallTable({ liveness })._lease()).locked).toBe(false)
     const { make } = await shared({ liveness })
     const table = make()
-    expect(await table.lease()).toMatchObject({ owner: table.owner, locked: true })
+    expect(await table._lease()).toMatchObject({ owner: table.owner, locked: true })
     table.close()
     expect(liveness.held.size).toBe(0)
   })
@@ -531,7 +536,7 @@ describe('a shared table', () => {
     const liveness = new SlowLiveness()
     const { make } = await shared({ liveness })
     const table = make()
-    const leasing = table.lease()
+    const leasing = table._lease()
     await liveness.asking
     table.close()
     liveness.open()
@@ -664,7 +669,7 @@ describe('turn scopes', () => {
     const table = new CallTable()
     const live = await table.start('terminal', 'sleep 9', { scope: 'turn-a' })
     expect((await table.get(live.id)).run).toBeNull()
-    void table.bindRun('turn-a', 'r1')
+    void table._bindRun('turn-a', 'r1')
     expect((await table.get(live.id)).run).toBe('r1')
     expect(await table.cancel({ runs: ['r1'] })).toEqual([live.id])
     await live.finish('killed')
@@ -672,7 +677,7 @@ describe('turn scopes', () => {
 
   it('names a run named late on a call that starts after', async () => {
     const table = new CallTable()
-    await table.bindRun('turn-a', 'r1')
+    await table._bindRun('turn-a', 'r1')
     const live = await table.start('terminal', 'echo', { scope: 'turn-a' })
     expect((await table.get(live.id)).run).toBe('r1')
     await live.finish('done')
@@ -684,7 +689,7 @@ describe('turn scopes', () => {
     records.change = (decide) =>
       change(async (rows, read) => {
         const out = await decide(rows, read)
-        named ??= midway.bindRun('turn-b', 'r2')
+        named ??= midway._bindRun('turn-b', 'r2')
         return out
       })
     const late = await midway.start('terminal', 'echo', { scope: 'turn-b' })
@@ -706,7 +711,7 @@ describe('turn scopes', () => {
       const live = await table.start('terminal', 'sleep 9', { scope: 'turn-a', run: 'r1' })
       expect(stopped).toEqual([live.id])
       expect(live.killed).toBe(true)
-      expect(await live.decide()).toBe('drop')
+      expect(await live._decide()).toBe('drop')
       await live.finish('killed')
     }
   })

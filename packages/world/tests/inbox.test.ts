@@ -130,14 +130,14 @@ describe('the queue', () => {
     const b = await inbox.put('b')
     await inbox.drain()
     const c = await inbox.put('c')
-    expect(await inbox.withdrawAll([b.id, c.id])).toBe(false)
-    expect(await inbox.state(c.id)).toBe('pending')
+    expect(await inbox._withdrawAll([b.id, c.id])).toBe(false)
+    expect(await inbox._state(c.id)).toBe('pending')
     await inbox.settle()
     const d = await inbox.put('d')
-    expect(await inbox.withdrawAll([a.id, c.id, d.id, 'n-nothing'])).toBe(true)
-    expect(await inbox.state(a.id)).toBe('settled')
-    expect([await inbox.state(c.id), await inbox.state(d.id)]).toEqual(['withdrawn', 'withdrawn'])
-    expect(await inbox.withdrawAll([])).toBe(true)
+    expect(await inbox._withdrawAll([a.id, c.id, d.id, 'n-nothing'])).toBe(true)
+    expect(await inbox._state(a.id)).toBe('settled')
+    expect([await inbox._state(c.id), await inbox._state(d.id)]).toEqual(['withdrawn', 'withdrawn'])
+    expect(await inbox._withdrawAll([])).toBe(true)
   })
 
   it('stamps a note with when it was put', async () => {
@@ -149,14 +149,13 @@ describe('the queue', () => {
 
   it('requeues a thrown-away attempt ahead of what came since', async () => {
     const inbox = new Inbox()
-    await inbox.put('first')
+    await inbox.put('first', { kind: 'mechanism', call: 't3.tab' })
     await inbox.drain()
-    await inbox.deliverNow('found', { kind: 'mechanism', call: 't3.tab' })
     await inbox.put('later')
-    expect(await inbox.requeue()).toBe(2)
+    expect(await inbox._requeue()).toBe(1)
     const pending = await inbox.pending()
-    expect(pending.map((n) => n.text)).toEqual(['first', 'found', 'later'])
-    expect(pending[1]?.call).toBe('t3.tab')
+    expect(pending.map((n) => n.text)).toEqual(['first', 'later'])
+    expect(pending[0]?.call).toBe('t3.tab')
   })
 
   it('takes puts made while it drains, each exactly once', async () => {
@@ -213,43 +212,6 @@ describe('delivery on a turn', () => {
     await turn.deliver()
     await turn.end('cancelled', { message: 'stopped' })
     expect([await inbox.pending(), await inbox.delivered()]).toEqual([[], []])
-    await ws.close()
-  })
-
-  it("adds what each source makes, and puts back a throwing source's notes", async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const ws = await open()
-    const inbox = new Inbox()
-    const sources = [
-      async (box: Inbox) => [
-        await box.deliverNow('scout answered', { kind: 'mechanism', call: 't3.tab' }),
-      ],
-      async (box: Inbox) => {
-        await box.deliverNow('half made')
-        throw new Error('boom')
-      },
-    ]
-    const turn = await ws.turn('r', { inbox, sources })
-    const { notes } = await turn.deliver()
-    expect(notes.map((n) => n.text)).toEqual(['scout answered'])
-    expect((await inbox.pending()).map((n) => n.text)).toEqual(['half made'])
-    expect(console.warn).toHaveBeenCalledOnce()
-    await turn.end('completed')
-    await ws.close()
-  })
-
-  it('puts back the notes of several failing sources in source order', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const ws = await open()
-    const inbox = new Inbox()
-    const failing = (text: string) => async (box: Inbox) => {
-      await box.deliverNow(text)
-      throw new Error(text)
-    }
-    const turn = await ws.turn('r', { inbox, sources: [failing('first'), failing('second')] })
-    expect((await turn.deliver()).notes).toEqual([])
-    expect((await inbox.pending()).map((n) => n.text)).toEqual(['first', 'second'])
-    await turn.end('completed')
     await ws.close()
   })
 
@@ -374,14 +336,14 @@ describe('named notes and their states', () => {
     const inbox = new Inbox()
     const a = await inbox.put('a')
     const b = await inbox.put('b')
-    expect(await inbox.state(a.id)).toBe('pending')
+    expect(await inbox._state(a.id)).toBe('pending')
     expect(await inbox.withdraw(b.id)).toBe(true)
-    expect(await inbox.state(b.id)).toBe('withdrawn')
+    expect(await inbox._state(b.id)).toBe('withdrawn')
     await inbox.drain()
-    expect(await inbox.state(a.id)).toBe('delivered')
+    expect(await inbox._state(a.id)).toBe('delivered')
     await inbox.settle()
-    expect(await inbox.state(a.id)).toBe('settled')
-    expect(await inbox.state('never')).toBeNull()
+    expect(await inbox._state(a.id)).toBe('settled')
+    expect(await inbox._state('never')).toBeNull()
   })
 
   it('a done note is forgotten after doneTtl, and its id can be put again', async () => {
@@ -390,9 +352,9 @@ describe('named notes and their states', () => {
     const note = await inbox.put('once', { id: 'x' })
     await inbox.withdraw(note.id)
     now = 99
-    expect(await inbox.state('x')).toBe('withdrawn')
+    expect(await inbox._state('x')).toBe('withdrawn')
     now = 100
-    expect(await inbox.state('x')).toBeNull()
+    expect(await inbox._state('x')).toBeNull()
     expect((await inbox.put('twice', { id: 'x' })).text).toBe('twice')
   })
 
@@ -408,12 +370,6 @@ describe('named notes and their states', () => {
     await inbox.settle()
     // forgotten as the new one ended, with no lookup in between
     now = 0
-    expect(await inbox.state(old.id)).toBeNull()
-  })
-
-  it('deliverNow refuses an id already here', async () => {
-    const inbox = new Inbox()
-    await inbox.put('a', { id: 'x' })
-    await expect(inbox.deliverNow('b', { id: 'x' })).rejects.toThrow(/already here/)
+    expect(await inbox._state(old.id)).toBeNull()
   })
 })

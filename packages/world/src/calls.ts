@@ -130,8 +130,8 @@ export async function runForked<T>(
     let landing: Landing
     try {
       if (live !== null) {
-        if (scratch.session !== live.fork) await live.moved(scratch.session)
-        live.bind(() => scratch.interrupt())
+        if (scratch.session !== live.fork) await live._moved(scratch.session)
+        live._bind(() => scratch.interrupt())
       }
       result = await call(scratch)
       landing = await conclude(ws, scratch, base, tool, live)
@@ -155,7 +155,7 @@ async function conclude(
   tool: string,
   live: LiveCall | null,
 ): Promise<Landing> {
-  const verdict = live === null ? 'land' : await live.decide()
+  const verdict = live === null ? 'land' : await live._decide()
   if (verdict === 'drop') return { ...NOTHING, killed: true }
   // writes the call left pending are part of its change
   if (scratch.uncommitted) await scratch.commit({ tool })

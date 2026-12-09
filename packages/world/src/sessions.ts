@@ -779,7 +779,7 @@ export class Sessions {
     const turnRun = turn?.runId ?? null
     let installed: { job: Job; base: string | null; rowId: string }
     try {
-      const lease = await this.#table.lease()
+      const lease = await this.#table._lease()
       const now = this.#now()
       installed = await this.#table.records.change((rows) => {
         const askedIn = this.#table.admit(rows, scope, turnRun, 'sessions ask')
@@ -1435,7 +1435,7 @@ export class Sessions {
     // reserved now, so no other run takes it while the change is made
     const next = ++this.#token
     const nextRun = this.#runId(next)
-    const lease = await this.#table.lease()
+    const lease = await this.#table._lease()
     const now = this.#now()
     const prompt = (asks: readonly Ask[]) => carriedPrompt(this.#ws.session, asks)
     const { outcome, recorded, rowId, carried, following } =

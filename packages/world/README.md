@@ -497,17 +497,14 @@ and `inbox.render(notes)` renders them, behind a visible mark.
   works for; a `mechanism` note is the machinery around the agent (a
   delegate's answer), framed as evidence rather than instruction.
 - **States:** pending, then delivered (in an attempt that may yet be
-  thrown away: `inbox.requeue()` puts its notes back), then settled
-  when the turn ends. A pending note taken back (`withdraw`, or
+  thrown away: a retry's `inbox.begin()` puts its notes back), then
+  settled when the turn ends. A pending note taken back (`withdraw`, or
   `retire(ids)`, which ends notes in any state and returns where each
-  was) ends withdrawn, so its producer can tell unread from read;
-  `withdrawAll(ids)` takes several back together, or none while one is
-  delivered.
-  `inbox.state(id)` reads a note's state; a settled or withdrawn one is
-  remembered for a day (`doneTtl`). A turn's `sources` add notes of
-  their own at each delivery; `onDelivered` hears of every delivery,
-  and so does each `inbox.listen(fn)` until the function it returns is
-  called (for an inbox someone else made).
+  was) ends withdrawn, so its producer can tell unread from read. A
+  settled or withdrawn note is remembered for a day (`doneTtl`), so a
+  retried `put` of its id doesn't bring it back. `onDelivered` hears of
+  every delivery, and so does each `inbox.listen(fn)` until the function
+  it returns is called (for an inbox someone else made).
 - **Named notes:** `put(text, {id})` returns the note already held
   under `id`, in whatever state, rather than queueing it twice; the same
   id with different text, kind, label, call or images is refused, unless
@@ -527,15 +524,16 @@ and `inbox.render(notes)` renders them, behind a visible mark.
   nothing, a fork starts with an empty one, and deleting the session
   deletes it. Each call is a new object on the same notes;
   `ws.inbox()` keeps one per workspace and closes it with the workspace
-  (a frozen workspace has none). `new Inbox()` is one in memory, and
-  `{store}` takes an `InboxStore` of your own.
+  (a frozen workspace has none). `new Inbox()` is one in memory,
+  `new Inbox({ store: new KvInboxStore(kv, name) })` one by name in any
+  `KVStore`, and `{store}` takes an `InboxStore` of your own.
 - **Attempts and leases:** what a turn delivers belongs to its attempt;
   `inbox.begin()` starts another, putting back what the last one
-  delivered, and `inbox.claim()` takes what is pending into an attempt
-  of its own, for a host racing a tool result. `inbox.claim(ids)` takes
-  just those notes, for a host that delivers one a turn; an id missing
-  from what it returns was taken first. A requeued note goes back where
-  it stood, behind any note still pending from before it. A shared inbox renews
+  delivered, each note where it stood: behind any note still pending
+  from before it. `wake.take` takes what is pending into an attempt of
+  its own and settles it once rendered, so a tool result delivering at
+  the same moment races it and each note goes to exactly one of them.
+  A shared inbox renews
   the deliveries it holds every 30 s; one nobody renewed for five
   minutes, or whose tab Web Locks say is gone (`webLocks()`), is
   pending again, so a note a closed tab held is delivered rather than
@@ -584,8 +582,7 @@ started and ended, what became of it, and the output the agent read.
 ```ts
 const calls = store.calls(ws.session) // shared; new CallTable() is in memory
 const live = await calls.start('terminal', command)
-live.bind(() => ws.interrupt()) // or watch live.signal
-// … run it, then:
+// … run it, stopping when live.signal aborts (a kill), then:
 await live.finish('done', { output, error })
 // from anywhere on the store:
 await calls.calls() // every call kept, oldest first
@@ -604,12 +601,13 @@ await calls.wait('t3') // the call once it has ended
   reporting on its own tool calls). Reads never change the table; a
   table reconciles as it starts, kills or waits for calls, and on its
   beat while it runs them.
-- **Fencing:** a forked call asks `live.decide()` before landing its
-  change; a call found lost or killed first holds or drops it, and once
-  it has claimed the landing a kill is too late.
+- **Fencing:** a forked call (`runForked(ws, tool, call, { live })`)
+  asks its table before landing its change; a call found lost or killed
+  first holds or drops it, and once it has claimed the landing a kill is
+  too late.
 - **A runner of its own** (a delegate's runs) writes rows through
-  `calls.records` with `calls.lease()`, then `calls.adopt(id, onKill)`
-  for the live handle. It checks `calls.admit(rows, scope, run, what)`
+  `calls.records`, naming `calls.owner` as their owner, then
+  `calls.adopt(id, onKill)` for the live handle. It checks `calls.admit(rows, scope, run, what)`
   in the change that adds the row, as `start` does.
 - **Turn scopes:** `start(tool, command, {scope, run})` records the
   turn attempt and run a call started in. `calls.cancel({scopes,

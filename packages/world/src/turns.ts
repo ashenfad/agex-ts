@@ -22,8 +22,7 @@
  * One turn at a time per workspace; a fork has its own.
  *
  * **The inbox.** A turn opened with an `inbox` delivers its notes as
- * tool results land: `turn.deliver()` hands back what is queued (and
- * what each of its `sources` adds, a delegate's answer, say), for a
+ * tool results land: `turn.deliver()` hands back what is queued, for a
  * user message after the round's tool results, and the loop calls
  * `turn.sending()` as each model request goes out: until then the
  * person's notes count as `turn.unsent`, so a forked call detaches for
@@ -55,10 +54,6 @@ export class TurnInProgressError extends WorldError {
   override readonly name: string = 'TurnInProgressError'
 }
 
-/** Adds notes at each delivery: given the inbox, returns notes it made
- *  delivered there (`inbox.deliverNow`). */
-export type Source = (inbox: Inbox) => Note[] | Promise<Note[]>
-
 /** How a delivery renders its notes. */
 export interface DeliverOptions {
   /** Whether the model takes images (the default): the text names the
@@ -77,8 +72,6 @@ export interface TurnOptions {
   /** The session's inbox, whose notes `deliver` hands the model and
    *  the end settles. */
   readonly inbox?: Inbox
-  /** Add notes of their own at each delivery. */
-  readonly sources?: readonly Source[]
 }
 
 export interface EndOptions {
@@ -108,7 +101,6 @@ export class Turn {
   readonly resume: boolean
   readonly harness: string | null
   readonly inbox: Inbox | null
-  readonly sources: readonly Source[]
   /** How the run ended; null while the turn is open. */
   status: RunStatus | null = null
   /** The commit the end made; null when it made none. */
@@ -133,7 +125,6 @@ export class Turn {
     this.resume = opts.resume ?? false
     this.harness = opts.harness ?? null
     this.inbox = opts.inbox ?? null
-    this.sources = [...(opts.sources ?? [])]
   }
 
   /** The person's notes delivered and not yet sent. */
@@ -159,7 +150,7 @@ export class Turn {
     this.#naming =
       this.#host
         .calls()
-        ?.bindRun(this.scope, runId)
+        ?._bindRun(this.scope, runId)
         .catch((e) => warn(`naming run ${runId} on its calls failed`, e)) ?? null
   }
 
@@ -167,9 +158,7 @@ export class Turn {
 
   /**
    * The notes to deliver on the tool result landing now: the inbox's
-   * queue, then what each source adds. They are delivered, not
-   * settled. Empty without an inbox. A source that throws is reported
-   * and skipped, and the notes it had made go back to the queue.
+   * queue. They are delivered, not settled. Empty without an inbox.
    *
    * To place the notes some other way, call this, render them yourself
    * (`inbox.render(notes)`), and `inbox.restore(notes)` if they can't
@@ -180,19 +169,6 @@ export class Turn {
     const inbox = this.inbox
     if (inbox === null) return []
     const notes = await inbox.drain()
-    // Notes from sources that threw go back together, in source order.
-    const stray: Note[] = []
-    for (const source of this.sources) {
-      const before = new Set((await inbox.delivered({ attempt: inbox.attempt })).map((n) => n.id))
-      try {
-        notes.push(...(await source(inbox)))
-      } catch (e) {
-        warn('a delivery source threw; its notes wait for the next tool result', e)
-        const now = await inbox.delivered({ attempt: inbox.attempt })
-        stray.push(...now.filter((n) => !before.has(n.id)))
-      }
-    }
-    if (stray.length > 0) await inbox.restore(stray)
     for (const note of notes) if (note.kind === 'principal') this.#unsent.add(note.id)
     return notes
   }
@@ -205,9 +181,10 @@ export class Turn {
    * round's tool results (several results' text joined): the slot a
    * model reads as someone speaking, where text inside a tool result
    * can read as the tool's output, or as an injection. The notes are
-   * delivered, not settled, and the end settles them; a loop that
-   * throws an attempt away puts them back with `inbox.requeue()`. Notes
-   * that can't be rendered go back to the queue.
+   * delivered, not settled: the end settles them, or puts them back for
+   * the next turn when it can't store the run, and a retry that throws
+   * the attempt away puts them back with `inbox.begin()`. Notes that
+   * can't be rendered go back to the queue.
    *
    * Until {@link sending}, the person's notes count as {@link unsent}:
    * the model is sent them only once the round's other calls end, so
@@ -319,7 +296,7 @@ export class Turn {
             // was given haven't reached the conversation: they wait for
             // the next delivery rather than being lost.
             await this.inbox
-              ?.requeue()
+              ?._requeue()
               .catch((r) => warn('requeueing what the turn delivered failed', r))
             throw e
           }

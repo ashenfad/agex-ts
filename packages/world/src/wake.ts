@@ -196,7 +196,7 @@ export class Wake {
       return ['', []]
     }
     const vision = opts.vision ?? true
-    const [attempt, notes] = await inbox.claim()
+    const [attempt, notes] = await inbox._claim()
     if (notes.length === 0) return ['', []]
     const others = notes.filter((n) => n.kind !== 'principal')
     const principal = notes.filter((n) => n.kind === 'principal')
@@ -204,7 +204,7 @@ export class Wake {
     try {
       rendered = inbox.render(others, { vision })
     } catch (e) {
-      await inbox.requeue({ attempt })
+      await inbox._requeue({ attempt })
       throw e
     }
     await inbox.settle({ attempt })

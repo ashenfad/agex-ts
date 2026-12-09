@@ -811,7 +811,10 @@ export interface SessionSource {
   delete(sessions: string | Iterable<string>): Promise<void>
 }
 
-/** The calls one session's tools run: see the module's comment. */
+/** One session's record of the calls its tools run and of the
+ *  delegates they made: see the module's comment. Both live in one set
+ *  of rows, changed together, and anyone holding the store can read
+ *  them (`store.calls(session)`) without opening the session. */
 export class CallTable {
   readonly #records: CallStore
   readonly #inbox: Inbox | null

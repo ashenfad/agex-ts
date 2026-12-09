@@ -578,6 +578,10 @@ carries it (as the child's), and a fresh fork starts without it.
 A session's calls, as every tab on the store sees them: one row per
 call a loop records, with its tool, the start of its command, when it
 started and ended, what became of it, and the output the agent read.
+It is the session's record of the calls its tools run and of the
+delegates they made, kept in one set of rows changed together, so
+anyone holding the store reads both (`store.calls(session)`) without
+opening the session.
 
 ```ts
 const calls = store.calls(ws.session) // shared; new CallTable() is in memory
@@ -908,7 +912,10 @@ await ws.merge(answer.branch) // or checkout(answer.branch, {paths}), or leave i
   any note. `result` reads the latest run's answer and changes nothing;
   `collect` reads it and takes its note back while still pending, for
   the `sessions result` verb, an ask that waited, and a host that hands
-  the answer on itself. `list()` shows the jobs.
+  the answer on itself. `list()` shows the jobs; `jobs(table)` reads
+  the same from a call table alone, such as `store.calls(session)` for
+  a session no workspace has open (`{unsaid: true}` keeps the children
+  an edit unsaid too).
 - **Asking a delegate still working:** a `resume` while the child's run
   is in flight goes into that run, as a `principal` note in the child's
   own inbox (`store.inbox(child)`, which the delegate's turns read from).

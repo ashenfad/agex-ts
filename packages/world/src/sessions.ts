@@ -36,7 +36,8 @@
  * {@link Sessions.collect} reads it and takes the pending note back, for
  * a caller that hands it on itself. By default the table is in memory
  * and lasts as long as the helper; on `store.calls(session)` every tab
- * on the store sees the same jobs and answers.
+ * on the store sees the same jobs and answers, and {@link jobs} reads
+ * them from that table with no workspace open.
  *
  * A delegate still working can be asked again: the ask goes into the
  * child's own inbox (`store.inbox(child)`, which its runner drives the
@@ -503,15 +504,10 @@ export class Sessions {
   /** Every job this session has asked for, oldest first: each child as
    *  its latest run left it. A child an edit unsaid is left out. A read:
    *  a run whose tab closed shows running until something reconciles
-   *  the table (an ask, a cancel, a wait, or the host). */
+   *  the table (an ask, a cancel, a wait, or the host). {@link jobs}
+   *  reads the same from a call table alone. */
   async list(): Promise<Job[]> {
-    const rows = await this.#rows()
-    const jobs = [...rows.children.values()]
-      .filter((child) => !child.unsaid)
-      .map((child) => jobOf(child, latestRun(rows, child.name)))
-    return jobs.sort(
-      (a, b) => a.started - b.started || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-    )
+    return jobsOf(await this.#rows(), false)
   }
 
   /**
@@ -1948,8 +1944,41 @@ function checkTable(calls: CallTable, inbox: Inbox, session: string): void {
 // Rows: a delegate's runs in the call table
 // ---------------------------------------------------------------------------
 
+/** What {@link jobs} takes. */
+export interface JobsOptions {
+  /** Keep the children an edit unsaid too, each as its latest run left
+   *  it: for a reader that must know what a name is even then. */
+  readonly unsaid?: boolean
+}
+
+/**
+ * Every job recorded in `table`, oldest first: each delegate's child as
+ * its latest run left it, as {@link Sessions.list} gives them. A child
+ * an edit unsaid is left out unless `unsaid` is set.
+ *
+ * For a reader that holds only a session's call table, such as
+ * `store.calls(session)` for a session no workspace has open: the table
+ * is the session's record of its calls and of the delegates they made.
+ * A read: it changes nothing.
+ */
+export async function jobs(table: CallTable, opts: JobsOptions = {}): Promise<Job[]> {
+  return jobsOf(await table.records.rows(), opts.unsaid === true)
+}
+
+/** The jobs `rows` record, oldest first (by when each started, then by
+ *  name), leaving out the children an edit unsaid unless `unsaid`. */
+function jobsOf(rows: CallRows, unsaid: boolean): Job[] {
+  const found = [...rows.children.values()]
+    .filter((child) => unsaid || !child.unsaid)
+    .map((child) => jobOf(child, latestRun(rows, child.name)))
+  return found.sort(
+    (a, b) => a.started - b.started || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+  )
+}
+
 /** Job `child` as the caller sees it: the child's record, and its
- *  latest run's row. */
+ *  latest run's row. A child whose runs the table no longer keeps reads
+ *  as started when it was last dealt with. */
 function jobOf(child: Child, row: Call | null): Job {
   if (row === null) {
     return {
@@ -1985,7 +2014,7 @@ function jobOf(child: Child, row: Call | null): Job {
     ref: row.ref,
     started: row.started,
     finished: row.finished,
-    touched: child.touched,
+    touched: Math.max(child.touched, row.finished ?? 0),
     changed: row.changed,
     pinned: child.pinned,
     uncommitted: row.uncommitted,

@@ -68,19 +68,26 @@ export interface Ask {
  *  verb takes. Times are milliseconds since the epoch. */
 export interface Job {
   readonly name: string
-  /** What the latest run was asked, verbatim. */
+  /** The task its latest run was given, verbatim. What was asked of
+   *  that run since is in {@link asks}. */
   readonly task: string
   readonly status: JobStatus
   /** `session@commit` the latest answer came from; null until there is
    *  one. */
   readonly ref: string | null
-  /** When the latest run started. */
+  /** When the latest run started: the moment the fork was taken, or
+   *  the moment the task was given to a child forked earlier. A job
+   *  whose runs the call table no longer holds reads {@link touched}
+   *  instead. */
   readonly started: number
   /** When the latest run ended, or was found lost; null while it runs.
    *  An expired job keeps it. */
   readonly finished: number | null
-  /** When the child was last asked something, pinned or un-pinned: with
-   *  the end of its last run, where its idle time counts from. */
+  /** When the job was last dealt with: the later of the caller's last
+   *  ask, pin or un-pin (`Child.touched`) and the end of its
+   *  latest run. Retention for a delegate's branch is an idle TTL, and
+   *  this is what the sweep measures it from: a delegate dealt with
+   *  every turn is in use, however long ago its first run finished. */
   readonly touched: number
   /** What the child changed, once it has answered. */
   readonly changed: Changed

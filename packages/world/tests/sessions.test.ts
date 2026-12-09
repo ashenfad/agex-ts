@@ -35,6 +35,7 @@ import {
   type Workspace,
   childRuns,
   coercePaths,
+  jobs,
   latestRun,
   noteId,
   petName,
@@ -1700,6 +1701,93 @@ describe('an expired job', () => {
     await expect(sessions.result('scout')).rejects.toThrow(BranchExpiredError)
     await expect(sessions.pin('scout')).rejects.toThrow(/expired/)
     await expect(sessions.ask('again', { resume: 'scout' })).rejects.toThrow(BranchExpiredError)
+    await sessions.close()
+  })
+})
+
+describe('jobs read from a call table', () => {
+  /** A helper on the session's table in the store, the one every tab
+   *  shares. */
+  function shared(runner: SessionRunner, ws: Workspace = parent): Sessions {
+    return new Sessions(ws, runner, {
+      inbox: ws.inbox(),
+      calls: store.calls(ws.session, { liveness: null }),
+    })
+  }
+
+  it('reads a session’s delegates from the store alone, as list() does', async () => {
+    const first = shared(new Scripted({}, 'found it'))
+    const answer = await first.ask('look', { wait: true })
+    await first.close()
+    first.calls.close()
+    await parent.close()
+
+    const table = store.calls('analyst', { liveness: null })
+    const seen = await jobs(table)
+    table.close()
+    expect(seen.map((job) => [job.name, job.status])).toEqual([[answer.branch, 'answered']])
+    const ws = await store.open('analyst')
+    const second = shared(new Scripted({}), ws)
+    expect(await second.list()).toEqual(seen)
+    await second.close()
+    second.calls.close()
+    await ws.close()
+  })
+
+  it('counts a job’s idle time from its run’s end', async () => {
+    let now = 1_000
+    const runner: SessionRunner = {
+      async run() {
+        now = 5_000
+        return 'done'
+      },
+    }
+    const sessions = helper(runner, { now: () => now })
+    const answer = await sessions.ask('go', { wait: true })
+    const child = (await sessions.calls.children()).get(answer.branch as string)
+    const [job] = await jobs(sessions.calls)
+    expect(child?.touched).toBe(1_000)
+    expect(job).toMatchObject({ started: 1_000, finished: 5_000, touched: 5_000 })
+    expect(await sessions.list()).toEqual([job])
+    await sessions.close()
+  })
+
+  it('reads a job with no run left as started when it was last dealt with', async () => {
+    const table = new CallTable()
+    await table.records.change((rows) => {
+      rows.children.set('s.kid', {
+        name: 's.kid',
+        base: null,
+        source: null,
+        origin: null,
+        pinned: false,
+        touched: 42,
+        expired: true,
+        run: null,
+        scope: null,
+        unsaid: false,
+      })
+      return { result: undefined }
+    })
+    const [job] = await jobs(table)
+    expect(job).toMatchObject({ status: 'expired', started: 42, touched: 42, call: null })
+  })
+
+  it('leaves out a child an edit unsaid unless asked to keep it', async () => {
+    const sessions = helper(new Scripted({}))
+    const one = await parent.turn('r1')
+    const answer = await sessions.ask('go', { name: 'scout', wait: true })
+    await one.end('completed')
+    await sessions.ask('more', { name: 'later', wait: true })
+    await sessions.calls.unsay(['r1'])
+
+    expect((await jobs(sessions.calls)).map((job) => job.name)).toEqual(['analyst.later'])
+    expect(await sessions.list()).toEqual(await jobs(sessions.calls))
+    const kept = await jobs(sessions.calls, { unsaid: true })
+    expect(kept.map((job) => [job.name, job.task, job.status])).toEqual([
+      [answer.branch, 'go', 'answered'],
+      ['analyst.later', 'more', 'answered'],
+    ])
     await sessions.close()
   })
 })

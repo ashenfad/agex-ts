@@ -1,6 +1,6 @@
 /**
  * nontainer's harness corpus, run against agex-ts's session loop: every
- * scenario its capabilities cover passes, every tier, 0 to 5, except the
+ * scenario its capabilities cover passes, every tier, 0 to 6, except the
  * checks `agexHarness.knownGaps` names for a scenario, which must be
  * exactly the ones that fail, so a gap that closes is noticed.
  */
@@ -12,7 +12,7 @@ import { agexHarness } from '../src/conformance/index'
 const covered = SCENARIOS.filter((s) => applies(s, agexHarness))
 
 describe("nontainer's harness corpus on agex-ts", () => {
-  it('covers tiers 0 to 5', () => {
+  it('covers tiers 0 to 6', () => {
     expect(covered.map((s) => s.name)).toEqual([
       'a-failed-command-is-a-failed-call',
       'a-turn-that-writes-a-file',
@@ -38,6 +38,11 @@ describe("nontainer's harness corpus on agex-ts", () => {
       'a-delegate-out-of-wakes-names-who-it-did-not-hear-from',
       'a-delegates-answer-is-delivered-once-on-the-next-tool-result',
       'a-note-left-for-a-delegate-is-read-before-it-answers',
+      'a-background-call-that-ends-after-its-turn-wakes-the-next',
+      'a-background-change-that-no-longer-applies-is-held',
+      'a-call-spoken-over-runs-on-and-tells-how-it-ended',
+      'a-checkout-that-cuts-a-background-call-tells-nothing',
+      'a-stopped-background-call-applies-nothing',
     ])
   })
 

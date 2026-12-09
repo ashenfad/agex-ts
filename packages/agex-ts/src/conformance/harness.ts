@@ -29,6 +29,11 @@ function closesEarly(run: Run): boolean {
   )
 }
 
+/** How long a note from the person waits, in milliseconds, before a
+ *  running call comes back as a stand-in: short, since a scenario's
+ *  gated call runs until its script ends it, and nothing else runs long. */
+const DETACH_GRACE = 50
+
 async function collect(events: AsyncIterable<TurnEvent>): Promise<TurnEvent[]> {
   const out: TurnEvent[] = []
   for await (const event of events) out.push(event)
@@ -46,6 +51,7 @@ export class AgexHarnessSession implements HarnessSession {
     })
     this.session = agent.session(ws, {
       ...(opts.sessions !== undefined && { sessions: opts.sessions }),
+      toolOptions: { calls: 'fork', detach: DETACH_GRACE },
     })
   }
 
@@ -93,7 +99,7 @@ export class AgexHarnessSession implements HarnessSession {
 /** agex-ts as a conformance harness. */
 export const agexHarness: Harness = {
   name: 'agex',
-  capabilities: new Set(['resume', 'keeps-aborted-runs', 'compaction', 'delegation']),
+  capabilities: new Set(['resume', 'keeps-aborted-runs', 'compaction', 'delegation', 'detach']),
   async open(ws, clock, opts) {
     return new AgexHarnessSession(ws, clock, opts)
   },

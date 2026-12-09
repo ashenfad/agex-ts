@@ -6,6 +6,9 @@
 export { SCENARIOS } from './corpus/index'
 export { CorpusDelegates, PATIENCE } from './delegates'
 export {
+  CALL_PATIENCE,
+  type CallView,
+  Gates,
   type DelegateView,
   type Delegation,
   type Harness,
@@ -24,6 +27,9 @@ export {
 export {
   type Act,
   CAPABILITIES,
+  type CallExp,
+  END_NOTE,
+  HELD_LINE,
   type CheckoutAct,
   type Delegate,
   type DelegateExp,

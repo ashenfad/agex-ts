@@ -1,6 +1,6 @@
 /**
  * nontainer's harness corpus, run against the reference harness on the
- * world: every scenario, tiers 0 to 5, passes.
+ * world: every scenario, tiers 0 to 6, passes.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -32,9 +32,9 @@ function byName(name: string): Scenario {
 }
 
 describe("nontainer's harness corpus on the world", () => {
-  it('holds the scenarios, tiers 0 to 5, and covers every one', () => {
-    expect(SCENARIOS).toHaveLength(24)
-    expect(new Set(SCENARIOS.flatMap((s) => s.tiers))).toEqual(new Set([0, 1, 2, 3, 4, 5]))
+  it('holds the scenarios, tiers 0 to 6, and covers every one', () => {
+    expect(SCENARIOS).toHaveLength(29)
+    expect(new Set(SCENARIOS.flatMap((s) => s.tiers))).toEqual(new Set([0, 1, 2, 3, 4, 5, 6]))
     expect(covered).toEqual(SCENARIOS)
   })
 
@@ -90,6 +90,40 @@ describe('the checks', () => {
     if (scenario === undefined) throw new Error('missing scenario')
     const failures = check(scenario, await runScenario(scenario, deaf, onBackend))
     expect([...failures.keys()].sort()).toEqual(['inbox', 'turn1.events', 'turn1.notes_apart'])
+  })
+
+  it('catch a harness that never detaches a call spoken over', async () => {
+    // it runs the gated call to its end however long the person waits:
+    // the gate gives up (sooner here), and the call never came back as a
+    // stand-in or told its end
+    const neverDetaches = {
+      ...referenceHarness,
+      async open(ws: Workspace, clock: Clock, opts?: OpenOptions) {
+        return new ReferenceSession(ws, clock, opts, false)
+      },
+    }
+    const scenario = byName('a-call-spoken-over-runs-on-and-tells-how-it-ended')
+    const failures = check(
+      scenario,
+      await runScenario(scenario, neverDetaches, { ...onBackend, patience: 300 }),
+    )
+    expect([...failures.keys()]).toEqual(
+      expect.arrayContaining(['call.build.detached', 'call.build.told']),
+    )
+  })
+
+  it("catch an end note that isn't in the shape a host parses", async () => {
+    const scenario = byName('a-call-spoken-over-runs-on-and-tells-how-it-ended')
+    const seen = await runScenario(scenario, referenceHarness, onBackend)
+    expect(Object.fromEntries(check(scenario, seen))).toEqual({})
+    const call = seen.calls.build
+    if (call === undefined) throw new Error('the gated call never ran')
+    const noted = (changes: Partial<typeof call>) =>
+      check(scenario, { ...seen, calls: { build: { ...call, ...changes } } }).get('call.build.note')
+    expect(noted({ note: 'The build is done: build done' })).toContain("doesn't open")
+    expect(noted({ note: call.note.replace(call.id, 't99') })).toContain('names call')
+    expect(noted({ note: '' })).toContain('no note')
+    expect(noted({ state: 'held' })).toContain("doesn't say where")
   })
 
   it('catch a harness that sends notes inside a tool result', async () => {

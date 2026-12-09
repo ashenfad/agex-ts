@@ -405,7 +405,7 @@ characters, `ws-ps out` printing the rest) and the images it
 returned. The tool's description says a call can come back still
 running. With nobody speaking, every call returns its own result.
 With `calls: 'fork'`, detaching is on unless `detach: false` (or the
-call table attached tells another inbox, since a quiet cancel takes a
+call table attached tells another inbox, since an unsay takes a
 detached call's end note back from the table's inbox), and
 `terminal` and `run_ts` calls on a scratch session detach the same way,
 since they hold the workspace only to start and to land: when one ends, its change lands, or stays held on
@@ -610,18 +610,21 @@ await calls.wait('t3') // the call once it has ended
   `calls.adopt(id, onKill)` for the live handle. It checks `calls.admit(rows, scope, run, what)`
   in the change that adds the row, as `start` does.
 - **Turn scopes:** `start(tool, command, {scope, run})` records the
-  turn attempt and run a call started in. `calls.cancel({scopes,
-  runs})` stops the calls of those scopes and runs and closes the
-  scopes (for `orphanAfter`), so a start in one throws
-  `ScopeClosedError`. `{quiet: true}` unsays them besides, for an edit
-  that cuts their turns: a running one ends without a note, and a
-  finished one's pending note is withdrawn.
+  turn attempt and run a call started in. `calls.cancel({scopes})`
+  stops the calls of those scopes and closes them (for `orphanAfter`),
+  so a start in one throws `ScopeClosedError`.
+- **Unsaying:** `calls.unsay(runs)`, for an edit that cuts turns from
+  the conversation, selects the calls of those runs, every attempt of
+  each, and closes their scopes: a running one ends without a note, a
+  finished one's pending note is withdrawn, and the row is marked
+  `quiet`, which `ws-ps` does not list. A kill or a cancel leaves a
+  detached call's end note to say it was stopped.
 - **Delegates' runs** are rows too (`tool: 'sessions'`): the child,
   the task, the follow-ups asked of the run, and its answer as the
   row's output, told in the run's note. `calls.children()` holds a
   record per child (its fork point, pin, last touch, and the run that
-  asked for it), and `calls.pin(name)` exempts one from the sweep. A
-  quiet cancel of `runs` unsays the children those runs asked for.
+  asked for it), and `calls.pin(name)` exempts one from the sweep.
+  `calls.unsay(runs)` unsays the children those runs asked for.
 - **The sweep:** `calls.sweep({idle, spare})` deletes the
   sessions finished work left behind once they go `idle` ms unused, and
   returns their names. Two kinds go: the scratch session of a call that
@@ -954,8 +957,8 @@ reference harness passes every scenario, tiers 0 to 6; with
 each delegate as a session of that harness through `untilSettled`. A
 turn that ends cancelled stops the delegates it asked through the call
 table the helper attached to the workspace. A checkout act unsays the
-turns it cuts, as a host's edit does: a quiet cancel of their runs on
-that table.
+turns it cuts, as a host's edit does: `unsay` of their runs on that
+table.
 
 Tier 6 needs `detach`: calls in the background. The runner gives each
 scenario's workspace a `gate NAME` command, which holds a `terminal`

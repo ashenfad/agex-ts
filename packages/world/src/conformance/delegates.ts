@@ -161,7 +161,7 @@ export class CorpusDelegates implements Delegation, SessionRunner {
 
   /** Release the delegate `name` and wait for its answer to land in
    *  `helper`: its run's row ended, and the note that tells of it put in
-   *  `helper`'s inbox (none for a quiet stop). */
+   *  `helper`'s inbox (none for a run unsaid). */
   async answer(helper: Sessions, name: string): Promise<void> {
     this.#gate(name).open()
     const deadline = Date.now() + PATIENCE

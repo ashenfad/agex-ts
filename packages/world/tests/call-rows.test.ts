@@ -339,7 +339,7 @@ describe('ws-ps', () => {
     const turn = await ws.turn('r1')
     for (let i = 0; i < 3; i += 1) await tool(ws, 'terminal').call({ command: `echo ${i}` })
     await turn.end('completed')
-    await table.cancel({ runs: ['r1'], quiet: true })
+    await table.unsay(['r1'])
     for (let i = 3; i < 6; i += 1) await tool(ws, 'terminal').call({ command: `echo ${i}` })
     const last = await ws.terminal('ws-ps -n 2')
     const lines = last.stdout.trimEnd().split('\n')

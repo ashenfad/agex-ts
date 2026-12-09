@@ -605,13 +605,20 @@ describe('turn scopes', () => {
     )
   })
 
-  it('reaches every attempt of a run it stops', async () => {
+  it('unsay takes run ids, not one id', async () => {
+    const table = new CallTable()
+    const refused = table.unsay('r1')
+    await expect(refused).rejects.toBeInstanceOf(TypeError)
+    await expect(refused).rejects.toThrow(/collection of run ids/)
+  })
+
+  it('unsays every attempt of a run', async () => {
     const table = new CallTable()
     const first = await table.start('terminal', 'echo', { scope: 'turn-a', run: 'r1' })
     await first.finish('done')
     const second = await table.start('terminal', 'sleep 9', { scope: 'turn-b', run: 'r1' })
     const other = await table.start('terminal', 'sleep 9', { scope: 'turn-c', run: 'r2' })
-    expect(await table.cancel({ runs: ['r1'] })).toEqual([second.id])
+    expect(await table.unsay(['r1'])).toEqual([second.id])
     expect([second.killed, other.killed]).toEqual([true, false])
     for (const scope of ['turn-a', 'turn-b']) {
       await expect(table.start('terminal', 'echo', { scope })).rejects.toThrow(ScopeClosedError)
@@ -641,7 +648,7 @@ describe('turn scopes', () => {
     const done = await table.start('terminal', 'echo', { scope: 'turn-a', run: 'r1' })
     await done.finish('done')
     const running = await table.start('terminal', 'sleep 9', { scope: 'turn-a', run: 'r1' })
-    expect(await table.cancel({ runs: ['r1'], quiet: true })).toEqual([running.id])
+    expect(await table.unsay(['r1'])).toEqual([running.id])
     await running.finish('killed')
     expect(await table.get(done.id)).toMatchObject({ quiet: true, state: 'done' })
     expect(await table.get(running.id)).toMatchObject({ quiet: true, state: 'killed' })
@@ -671,7 +678,7 @@ describe('turn scopes', () => {
     expect((await table.get(live.id)).run).toBeNull()
     void table._bindRun('turn-a', 'r1')
     expect((await table.get(live.id)).run).toBe('r1')
-    expect(await table.cancel({ runs: ['r1'] })).toEqual([live.id])
+    expect(await table.unsay(['r1'])).toEqual([live.id])
     await live.finish('killed')
   })
 
@@ -721,7 +728,7 @@ describe('turn scopes', () => {
     const table = new CallTable({ records: new KvCallStore(kv, 's'), liveness: null })
     const live = await table.start('terminal', 'echo', { scope: 'turn-a', run: 'r1' })
     await live.finish('done')
-    await table.cancel({ runs: ['r1'], quiet: true })
+    await table.unsay(['r1'])
     const again = new CallTable({ records: new KvCallStore(kv, 's'), liveness: null })
     expect(await again.get(live.id)).toMatchObject({ scope: 'turn-a', run: 'r1', quiet: true })
     expect(await again.closed('turn-a')).toBe(true)
@@ -734,7 +741,7 @@ describe('turn scopes', () => {
     await live.finish('done', { output: 'slow done', detached: true })
     expect(await table.tell()).toBe(1)
     expect((await inbox.pending()).map((n) => n.call)).toEqual([live.id])
-    expect(await table.cancel({ runs: ['r1'], quiet: true })).toEqual([])
+    expect(await table.unsay(['r1'])).toEqual([])
     expect(await inbox.pending()).toEqual([])
     expect(await table.reconcile()).toBe(false)
     expect(await inbox.pending()).toEqual([])
@@ -750,7 +757,7 @@ describe('turn scopes', () => {
     await (await table.start('terminal', 'echo')).finish('done')
     expect(await table.reconcile()).toBe(false)
     expect(await table.get(live.id)).toMatchObject({ noted: true, heard: false })
-    await table.cancel({ runs: ['r1'], quiet: true })
+    await table.unsay(['r1'])
     expect(await inbox.pending()).toEqual([])
     // unsaid, its note taken back: the next trim lets it go
     await (await table.start('terminal', 'echo')).finish('done')
@@ -780,9 +787,9 @@ describe('turn scopes', () => {
     inbox.put = async (text, opts = {}) => {
       const note = await put(text, opts)
       if (opts.call != null) {
-        // the cancel looked for the note just before it went in
+        // the unsay looked for the note just before it went in
         inbox.withdraw = async () => false
-        await table.cancel({ runs: ['r1'], quiet: true })
+        await table.unsay(['r1'])
         inbox.withdraw = withdraw
       }
       return note

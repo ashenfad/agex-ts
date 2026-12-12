@@ -47,7 +47,9 @@ import {
   withCall,
   worldTools,
 } from '../src/index'
+import { answerOutput, listing } from '../src/ws-sessions'
 import { newKV } from './backends'
+import vectors from './sessions-output.json'
 
 const WORKER = new URL('../dist/worker.node.js', import.meta.url)
 
@@ -159,7 +161,112 @@ class Held implements SessionRunner {
   }
 }
 
+// Mirrored from nontainer/conformance/sessions/output.json. The CLI uses
+// Unix seconds even though the SDK stores milliseconds.
 describe('ws-sessions', () => {
+  it.each(vectors.cases)('shared output contract: $status $text', (test) => {
+    const stopped = test.status === 'lost' || test.status === 'killed'
+    const { started, finished } = vectors.answer.provenance
+    const expected = {
+      ...vectors.answer,
+      status: test.status,
+      text: test.text,
+      provenance: stopped ? { [test.status]: true, started } : vectors.answer.provenance,
+    }
+    const answer = {
+      ...expected,
+      status: (stopped ? 'failed' : test.status) as AnswerStatus,
+      artifacts: expected.artifacts as [string, string][],
+      provenance: {
+        ...expected.provenance,
+        started: started * 1000,
+        ...(!stopped && { finished: finished * 1000 }),
+      },
+    }
+    for (const waited of [true, false]) {
+      const raw = answerOutput(answer, 'raw', waited)
+      expect(raw.exitCode).toBe(test.exit)
+      expect(raw.stdout).toBe(test.raw)
+      expect(!!raw.stderr).toBe(!!test.exit)
+      const json = answerOutput(answer, 'json', waited)
+      expect(json.exitCode).toBe(test.exit)
+      expect(JSON.parse(json.stdout)).toEqual(expected)
+      expect(json.stderr).toBe('')
+      expect(answerOutput(answer, 'human', waited).exitCode).toBe(test.exit)
+    }
+  })
+
+  it('uses the shared job schema and units', () => {
+    const j = vectors.job
+    const job = {
+      ...j,
+      started: j.started * 1000,
+      touched: j.touched * 1000,
+      asks: j.asks.map((a) => ({ ...a, asked: a.asked * 1000 })),
+    } as Job
+    expect(listing([job])).toEqual([j])
+  })
+  it('rejects malformed output flags before launching work', async () => {
+    const sessions = helper({ run: () => 'never' })
+    const run = shell(sessions)
+    for (const args of vectors.invalid)
+      expect((await run(`ws-sessions ${args}`)).isError, args).toBe(true)
+    expect(await sessions.list()).toEqual([])
+    await sessions.close()
+  })
+
+  it('pipes exact raw replies, collects JSON once, and keeps failure text out of raw pipes', async () => {
+    const sessions = helper({
+      run: (_, task) => {
+        if (task.startsWith('quiet')) return 'NOTHING\nNo changes.'
+        if (task === 'fail') throw new Error('No connection')
+        return `  ${task}\nsecond  `
+      },
+    })
+    const run = shell(sessions)
+    expect(
+      (await run('ws-sessions ask --raw --wait --name scout -- --json | cat > reply')).isError,
+    ).toBe(false)
+    expect(await parent.files.readText('reply')).toBe('  --json\nsecond  ')
+    const result = JSON.parse((await run('ws-sessions result --json scout')).text)
+    expect(result).toMatchObject({
+      status: 'answered',
+      branch: 'analyst.scout',
+      text: '  --json\nsecond  ',
+    })
+    expect(result.provenance.started).toBeLessThan(1e11)
+    expect(JSON.parse((await run('ws-sessions ls --json')).text)[0].name).toBe(result.branch)
+    const quiet = await run('ws-sessions ask --wait --allow-nothing --name check --json quiet')
+    expect(JSON.parse(quiet.text)).toMatchObject({ status: 'nothing', text: 'No changes.' })
+    expect((await run('ws-sessions result check --raw | wc -c')).text.trim()).toBe('0')
+    expect((await run('ws-sessions ask --wait --json --name broken fail > failure')).isError).toBe(
+      true,
+    )
+    expect(JSON.parse(await parent.files.readText('failure')).status).toBe('failed')
+    const failure = await run('ws-sessions result --raw broken > empty')
+    expect(failure.isError).toBe(true)
+    expect(failure.text).toContain('No connection')
+    expect(await parent.files.readText('empty')).toBe('')
+    expect(await sessions.inbox.pending()).toEqual([])
+    await sessions.close()
+  })
+
+  it('keeps an interrupted receipt out of JSON stdout', async () => {
+    const held = new Held()
+    const sessions = helper(held)
+    const run = shell(sessions, 5)
+    try {
+      const out = await run('ws-sessions ask --name slow --wait --json work > receipt')
+      expect(out.isError).toBe(true)
+      expect(out.text).toContain('stopped waiting')
+      expect(await parent.files.readText('receipt')).toBe('')
+    } finally {
+      held.release()
+      await sessions.close()
+    }
+    expect(await sessions.inbox.pending()).toHaveLength(1)
+  })
+
   function shell(sessions: Sessions, waitLimit = 2000) {
     const set = new Toolset(parent, {
       sessions,

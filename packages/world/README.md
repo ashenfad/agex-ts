@@ -374,8 +374,33 @@ For example, `cat brief.md | ws-sessions ask --name scout -` starts a
 delegate. Use `--wait` to collect the answer in the pipeline, or let
 it arrive as a note. With `--allow-nothing`, a first line of `NOTHING`
 keeps the answer in `ws-sessions result NAME` without sending a note
-or printing anything with `--wait`. Failures still surface. See
+or printing anything with plain `--wait`. Failures still surface. See
 `ws-sessions --help` for the remaining commands.
+
+Use `--raw` or `--json` with `ask --wait` and `result`. Pick one.
+
+```sh
+ws-sessions ask --wait --raw 'Summarize the changes' > summary.md
+ws-sessions result --json reviewer | run-ts handle.ts
+ws-sessions list --json
+```
+
+- `--raw` writes the reply verbatim, without a footer or added newline.
+  A quiet answer writes zero bytes. Errors go to stderr.
+- `--json` writes one answer with `status`, `text`, `branch`, `ref`,
+  `changed` (arrays `seed` and `elsewhere`), `artifacts`, `provenance` and
+  `uncommitted`. A quiet reply has `status: "nothing"` and its reason in
+  `text`. To consume JSON written by the delegate itself, ask for it in
+  the task and use `--raw`.
+- `list --json` writes an array of jobs. CLI timestamps are Unix seconds,
+  including times in answer provenance and follow-up asks.
+
+For a completed answer, `answered` and `nothing` exit 0. `failed`, `killed`,
+`lost`, `declined` and `capped` exit nonzero in every format. JSON still
+includes the record. If no answer is available (for example, an interrupted
+wait), both machine formats exit nonzero with a diagnostic on stderr and
+empty stdout. Empty piped input to `ask -` skips the ask and exits 0.
+
 A delegate sees the home session's last commit. Finish edits in a separate
 call first. Like ws-git, commands naming ws-sessions run on the home
 workspace even with `calls: 'fork'`. Bare workspace terminals and

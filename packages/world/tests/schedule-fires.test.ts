@@ -67,12 +67,12 @@ it('admits one owner, skips an overlap, and keeps a compact receipt after trimmi
   table.close()
 })
 
-async function lapse(store: Store) {
+async function lapse(store: Store, occurrence = id) {
   const table = store.calls('home')
   await table.records.change((rows) => {
-    const row = rows.calls.get(id)
+    const row = rows.calls.get(occurrence)
     if (!row) throw Error('missing row')
-    rows.calls.set(id, { ...row, beat: 0 })
+    rows.calls.set(occurrence, { ...row, beat: 0 })
     return { result: undefined }
   })
   await table.reconcile()
@@ -276,5 +276,42 @@ it('holds only the latest conflicting change and withholds both success alerts',
   expect(rows[0]?.fork).toBeNull()
   expect(await store.sessions()).toEqual(['home', rows[1]?.fork])
   expect(await ws.files.readText('out')).toBe('edit 2')
+  expect(alert.mock.calls.map(([note]) => note.label)).toEqual(['ws-cron', 'ws-cron'])
+})
+
+it.each(['fail', 'none'])(
+  'preserves a landed explicit note on nonzero exit with notify=%s',
+  async (notify) => {
+    const { ws } = await setup('true')
+    await ws.files.write(
+      path,
+      line("rm cron/build.cron && ws-wake 'check the log' && false", `notify=${notify}`),
+    )
+    const alert = vi.fn(async (_: FireAlert) => true)
+    const result = await runFire(ws, 'build', { now: due, alert })
+    expect(result).toMatchObject({ state: 'failed', exit: 1, wake: true })
+    expect(result.commit).toBeTruthy()
+    expect(await ws.files.fs.exists(path)).toBe(false)
+    expect(alert).toHaveBeenCalledTimes(1)
+    const note = alert.mock.calls[0]?.[0]
+    expect(note).toMatchObject({ label: 'ws-wake', final: true })
+    if (notify === 'none') expect(note?.text).toBe('check the log')
+    else expect(note?.text).toContain('check the log\n\nSchedule build failed.')
+  },
+)
+
+it('retains only the newest unlanded fork across repeated owner losses', async () => {
+  const { ws, store } = await setup('echo staged > out && ws-wake passed')
+  vi.spyOn(ws, '_landClaimed').mockRejectedValue(Error('crash'))
+  const alert = vi.fn(async (_: FireAlert) => true)
+  for (const now of [due, due + 3600]) {
+    await expect(runFire(ws, 'build', { now, alert })).rejects.toThrow('crash')
+    await lapse(store, fireId('build', now))
+    await recoverFires(store, 'home', { now, alert })
+  }
+  const rows = await store.calls('home').calls()
+  expect(rows.map((r) => r.state)).toEqual(['lost', 'lost'])
+  expect(rows[0]?.fork).toBeNull()
+  expect(await store.sessions()).toEqual(['home', rows[1]?.fork])
   expect(alert.mock.calls.map(([note]) => note.label)).toEqual(['ws-cron', 'ws-cron'])
 })

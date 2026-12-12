@@ -82,21 +82,20 @@ function alertFor(
   final = false,
 ): FireAlert | null {
   const { name, notify, command } = row.fire
-  let text = buffered
-  const explicit = result.state === 'ok' && !!text
-  if (!explicit) {
-    if (notify === 'none' || !['lost', 'failed', 'missed'].includes(result.state)) return null
-    text = [`Schedule ${name} ${result.state}. ${result.error}`, result.outputTail]
-      .filter(Boolean)
-      .join('\n\n')
-  }
+  const report = notify !== 'none' && ['lost', 'failed', 'missed'].includes(result.state)
+  if (!buffered && !report) return null
+  const text = report
+    ? [buffered, `Schedule ${name} ${result.state}. ${result.error}`, result.outputTail]
+        .filter(Boolean)
+        .join('\n\n')
+    : buffered
   return {
     id: `cron-${row.id}`,
     fire: row.id,
     origin: name,
     command,
     text,
-    label: explicit ? 'ws-wake' : 'ws-cron',
+    label: buffered ? 'ws-wake' : 'ws-cron',
     final,
   }
 }
@@ -228,7 +227,10 @@ export async function finish(
       row.killRequested && !row.landing
         ? outcome('killed', 'fire was killed', row.fire.missed, row.fire.base)
         : result
-    const note = final.state === 'ok' ? row.fire.note : alertFor(row, final)
+    // A normal nonzero exit can land its changes and explicit messages.
+    // An interrupted or refused landing discards that entire draft.
+    const accepted = row.landing && final.exit !== null && held === null
+    const note = accepted ? row.fire.note : alertFor(row, final)
     return settle(rows, row, final, note, held, Date.now())
   })
 }
@@ -270,11 +272,11 @@ async function landed(store: Store, session: string, row: FireCall) {
   return null
 }
 
-/** One conflicting fork per schedule stays available for inspection. */
+/** Keep the latest unresolved fork per schedule, after settling ambiguous lands. */
 export async function discardOlderHolds(store: Store, table: CallTable, calls: Call[]) {
   const held = new Set<string>()
   for (const row of [...calls].reverse()) {
-    if (!row.fire || row.state !== 'held' || !row.fork) continue
+    if (!row.fire?.result || (row.state !== 'held' && row.state !== 'lost') || !row.fork) continue
     if (!held.has(row.fire.name)) {
       held.add(row.fire.name)
       continue
@@ -309,7 +311,6 @@ export async function recover(
   await table.reconcile()
   let wake = false
   const calls = await table.calls()
-  await discardOlderHolds(store, table, calls)
   for (const call of calls) {
     if (!call.fire || call.noted || call.state === 'running') continue
     let row: FireCall = { ...call, fire: call.fire }
@@ -353,6 +354,9 @@ export async function recover(
       row = ended
     }
     wake = (await deliver(table, row, alert)) || wake
+  }
+  if (calls.some((c) => c.fire && c.fork && (c.state === 'held' || c.state === 'lost'))) {
+    await discardOlderHolds(store, table, await table.calls())
   }
   return wake
 }

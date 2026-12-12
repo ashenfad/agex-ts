@@ -1,5 +1,26 @@
 # @agex-ts/world
 
+## 0.9.0
+
+### Minor Changes
+
+- cb1d195: **Breaking changes for wake hosts.** `new Wake()` is unbounded and `WAKE_BUDGET`, `budget` and `left` use `null` for that state. Use `new Wake(10)` to retain the previous cap. Delegate loops still default to ten wakes. Await `wake.ended(status, { toolCalls })` after each turn. A woken `take` holds its own attempt until then. Handle the new `notYet` decision using its epoch-millisecond `at` and check `spent.reason` for budget exhaustion or repeated failures.
+
+  Schedule notes wait for turn opening. The inbox groups recent fire texts and images by origin and records each fire atomically. The default retention window after settlement or withdrawal increases to seven days. Custom inbox stores must support replacement of note bodies and receipt rows without bodies. The agent also includes held notes before a new prompt and retries failed wake openings with a warning about prior tool calls.
+
+- 6e7d794: Added scheduled terminal calls with pipefail and fresh TypeScript workers that receive stdin and arguments and return an exit status.
+
+  **Breaking shell changes** from [termish 0.5.0](https://github.com/ashenfad/termish/releases/tag/v0.5.0) also apply to ordinary terminals. `find` now includes its starting path. Use `-mindepth 1` to list only descendants. The parser rejects unterminated quotes, `;;` and `<<<`.
+
+### Patch Changes
+
+- 4450f1e: Added `runFire()`, `fireId()` and `recoverFires()` for host-triggered scheduled calls. Occurrences share durable claims, guard scratch changes at landing and retry buffered alerts by id after a restart.
+- fa66f7c: Added `Store.schedules()` to read committed schedule definitions and per-file errors, plus `parseSchedule()` and `adoptSchedule()` to inspect and adopt individual files.
+- 3d51b34: Added a host-driven `Scheduler` for open workspaces. Ticks reconcile committed schedules, catch up from a shared heartbeat, cap concurrent commands and signal new or recovered inbox notes. Hosts can share a `hold` policy with `scheduleCommands` and `runFire`.
+- 2c43b97: **An adopted call's `onKill` that throws is reported, and the kill stands:** the error no longer escapes the kill or ends the table's watch round. The README shows a coordinator applying a worker's result through `runForked(ws, tool, call, { live })`, with `live.signal` reaching the worker, so a kill and the land agree on which came first.
+- bf5e0c6: **`landCall` publishes a change made elsewhere as a call's result:** the claim `runForked` makes, inside a strict `ws.land(base, theirs, { info, expectHead })`, so a winning stop writes nothing, a later one gets `false`, a moved head refuses, and `info` (an operation id) lands on the commit for a retry to find. **`CallLostError`** is thrown for a call whose row was found lost before it claimed its landing.
+- 8f8184c: Added opt-in `scheduleCommands()` for `ws-at` and `ws-cron`, including disposable command tests. Hosts can pass `inboxAlerts(ws.inbox())` to `runFire` and `recoverFires` for durable, held wake notes. Delegated sessions retain their scheduling restriction across reopens.
+
 ## 0.8.0
 
 ### Minor Changes

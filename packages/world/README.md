@@ -777,6 +777,16 @@ print only actionable output. Empty input to `ws-wake -` sends no note.
   `ws-at` addition removes this session's completed or expired one-shots.
   One-shots and schedules at least an hour apart can write files by
   default. For shorter gaps, pass `--writes` to allow file changes.
+- For a bounded check, use
+  `ws-cron add --every 5m --until +2h 'run-ts check.ts | ws-wake -'`.
+  `--until` also accepts an absolute `ws-at` time such as
+  `2026-12-24T17:00` in the schedule's zone. The command requires at
+  least one slot before the cutoff and stores the cutoff once in UTC.
+  A file's `until=` takes an absolute time. Only recurring jobs allow it.
+  No automatic run starts at or after the cutoff, even on catch-up.
+  Running commands keep their normal deadlines. Expired checks show
+  `done` and keep the file and history. Edit the cutoff to extend a job.
+  Pausing and resuming preserve it. Manual runs and previews still work.
 - `ws-cron next NAME` shows the name, zone and state of the working
   definition, then up to three future calendar times in that zone.
   Use `-n N` for 1 to 100 times. Recurring previews start strictly after

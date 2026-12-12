@@ -2,7 +2,7 @@ import { UnknownBranchError } from '@agex-ts/kvgit'
 import type { CallRows } from '../calltable'
 import { WorldError } from '../errors'
 import type { Workspace } from '../workspace'
-import type { ScheduleHold, ScheduleSpec } from './definitions'
+import { type ScheduleHold, type ScheduleSpec, expired, nextNominal } from './definitions'
 import type { FireCall, FireResult } from './fire-records'
 import { delegate, fireId } from './fires'
 import type { ScheduleSnapshot } from './read'
@@ -92,11 +92,12 @@ function effective(
 ): Pick<ScheduleStatus, 'state' | 'nextDue'> {
   if (delegated || spec.state === 'not enabled here')
     return { state: 'not enabled here', nextDue: null }
+  if (expired(spec, now)) return { state: running ? 'running' : 'done', nextDue: null }
   if (oneShotSettled(spec, rows, now)) return { state: 'done', nextDue: null }
   if (spec.paused) return { state: 'paused', nextDue: null }
   if (hold !== null) return { state: 'held', nextDue: null }
   const state = running ? 'running' : 'active'
-  if (spec.at === null) return { state, nextDue: spec.nextAfter(Math.max(now, spec.since ?? now)) }
+  if (spec.at === null) return { state, nextDue: nextNominal(spec, now) }
   const claimed = running?.id === fireId(spec.name, spec.at)
   return { state, nextDue: claimed || now > spec.at + spec.late ? null : spec.at }
 }

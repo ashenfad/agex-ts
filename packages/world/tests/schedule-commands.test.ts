@@ -90,6 +90,45 @@ it.each([
   expect(ws.head).toBe(head)
 })
 
+it('resolves --until once, preserving it on resume and retaining expired checks', async () => {
+  const add = await ws.terminal("ws-cron add --name watch --every 5m --until +12m 'echo ok'")
+  expect(add.exitCode, add.stderr).toBe(0)
+  expect(add.stdout).toContain('until 2026-12-11T08:12:00Z')
+  expect(add.stdout).not.toContain('08:15:')
+  expect(await ws.files.readText('cron/watch.cron')).toContain('until=2026-12-11T08:12:00Z')
+  now += 60
+  expect((await ws.terminal('ws-cron pause watch && ws-cron resume watch')).exitCode).toBe(0)
+  expect((await snapshot()).specs.get('watch')?.until).toBe(now + 660)
+  now += 660
+  expect((await ws.terminal('ws-cron ls')).stdout).toContain('until 2026-12-11T08:12:00Z  done  -')
+  expect((await ws.terminal('ws-cron resume watch')).exitCode).toBe(1)
+  expect((await ws.terminal('ws-cron run watch')).stdout).toBe('ok\n')
+  await ws.terminal("ws-at +1m 'echo hi'")
+  expect(await ws.files.exists('cron/watch.cron')).toBe(true)
+})
+
+it('uses the job zone for --until and refuses invalid or empty windows atomically', async () => {
+  const before = ws.head
+  for (const cmd of [
+    'ws-cron add --until +0m @hourly',
+    'ws-cron add --until +1m @hourly',
+    'ws-cron add --until 2026-12-11T09:00Z @hourly',
+    'ws-cron add --until bad @hourly',
+    'ws-cron add --until +2h --until +3h @hourly',
+    'ws-at --until +2h +1m',
+  ]) {
+    expect((await ws.terminal(`${cmd} 'echo hi'`)).exitCode, cmd).not.toBe(0)
+    expect(ws.head).toBe(before)
+  }
+  await ws.terminal(
+    "ws-cron add --name watch --tz America/New_York --until 2026-12-11T05:00 @hourly 'echo hi'",
+  )
+  expect((await snapshot()).specs.get('watch')?.until).toBe(now + 7200)
+  await ws.files.write('cron/bad.cron', '# until=+2h\n@daily echo hi')
+  await ws.files.write('cron/once.cron', '# until=2026-12-11T11:00Z\n@at 2026-12-11T09:00Z echo hi')
+  expect((await snapshot()).errors.size).toBe(2)
+})
+
 it('previews the working calendar after since without executing or committing it', async () => {
   await ws.terminal("ws-cron add --name job @daily 'touch ran'")
   const head = ws.head

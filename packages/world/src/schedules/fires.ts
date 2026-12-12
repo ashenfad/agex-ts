@@ -19,6 +19,7 @@ import {
   finish,
   outcome,
   recover,
+  releaseUnstarted,
 } from './fire-records'
 import { DAY } from './zone'
 
@@ -415,16 +416,35 @@ export async function runFire(
         stopped = true
       }
     }
-    const waitingUntil =
-      stopped && !manual && spec && spec.home === session && spec.at !== null
-        ? spec.at + spec.late
-        : null
+    const until =
+      !manual && spec && spec.home === session && spec.at !== null ? spec.at + spec.late : null
+    const waitingUntil = stopped ? until : null
     const claimed = await claim(table, id, { ...fire, waitingUntil }, refusal, now)
     if (claimed.result) return { ...claimed.result, wake }
     if (!spec) throw new WorldError('cannot run a missing schedule')
     const live = table.adopt(id, () => {})
     try {
-      const result = await execute(ws, table, live, fire, spec, claimed.last, started, now)
+      // A host setting a hold then killing live rows could have seen no
+      // row between our first policy read and claim. Now it can see us.
+      let reason: string | null = null
+      if (options.hold) {
+        try {
+          reason = await options.hold(session, spec)
+        } catch (error) {
+          await releaseUnstarted(table, id, until)
+          throw error
+        }
+        if (reason !== null && until !== null) {
+          const released = await releaseUnstarted(table, id, until)
+          return released
+            ? { ...outcome('skipped', reason, missed), wake }
+            : { ...outcome('lost', 'fire lease lapsed', missed, fire.base), wake }
+        }
+      }
+      const result =
+        reason !== null
+          ? outcome('skipped', reason, missed)
+          : await execute(ws, table, live, fire, spec, claimed.last, started, now)
       const row = await finish(table, id, result, live.fork)
       if (!row?.fire.result)
         return { ...outcome('lost', 'fire lease lapsed', missed, fire.base), wake }

@@ -166,6 +166,25 @@ export async function claim(
   })
 }
 
+// Only before execution. A held one-shot must remain eligible until expiry.
+// On a policy read failure the clock can retry an unclaimed recurrence.
+export async function releaseUnstarted(table: CallTable, id: string, waitingUntil: number | null) {
+  return table.records.change((rows) => {
+    const row = owned(rows, id, table.owner)
+    if (!row) return { result: false }
+    if (waitingUntil === null) rows.calls.delete(id)
+    else {
+      rows.calls.set(id, {
+        ...row,
+        state: 'waiting',
+        killRequested: false,
+        fire: { ...row.fire, waitingUntil },
+      })
+    }
+    return { result: true }
+  })
+}
+
 /** The draft and output must survive even a crash immediately after commit. */
 export async function draft(
   table: CallTable,

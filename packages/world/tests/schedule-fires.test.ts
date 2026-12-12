@@ -349,3 +349,38 @@ it('retains only the newest unlanded fork across repeated owner losses', async (
   expect(await store.sessions()).toEqual(['home', rows[1]?.fork])
   expect(alert.mock.calls.map(([note]) => note.label)).toEqual(['ws-cron', 'ws-cron'])
 })
+
+it('checks holds again with a visible claim before executing a command', async () => {
+  const external = vi.fn(async () => {})
+  const { ws, other } = await setup('external', { commands: { external } })
+  const table = other.calls('home')
+  const hold = async () =>
+    (await table.calls()).some((row) => row.state === 'running') ? 'paused by host' : null
+  try {
+    for (const manual of [true, false]) {
+      expect(await runFire(ws, 'build', { now: due, manual, hold })).toMatchObject({
+        state: 'skipped',
+        error: 'paused by host',
+      })
+      expect((await table.get(fireId('build', due, manual))).state).toBe('skipped')
+    }
+    await ws.files.write('cron/once.cron', line('external', 'late=1m', '@at 2026-01-01T00:00Z'))
+    expect((await runFire(ws, 'once', { now: due, hold })).state).toBe('skipped')
+    expect((await table.get(fireId('once', due))).state).toBe('waiting')
+    expect(external).not.toHaveBeenCalled()
+    expect((await runFire(ws, 'once', { now: due + 59, hold: () => null })).state).toBe('ok')
+    expect(external).toHaveBeenCalledTimes(1)
+  } finally {
+    table.close()
+  }
+})
+
+it('leaves an unstarted occurrence retryable on a transient policy error after claim', async () => {
+  const { ws } = await setup('echo retry')
+  const hold = vi
+    .fn(async () => null)
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce(new Error('policy unavailable'))
+  await expect(runFire(ws, 'build', { now: due, hold })).rejects.toThrow('policy unavailable')
+  expect((await runFire(ws, 'build', { now: due })).outputTail).toBe('retry')
+})

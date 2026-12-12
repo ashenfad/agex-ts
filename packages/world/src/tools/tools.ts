@@ -139,6 +139,9 @@ export interface ToolOptions {
   readonly vision?: boolean
   /** Text appended to the terminal's description. */
   readonly terminalPrimer?: string
+  /** Allow the terminal to run TypeScript with the workspace's runCode
+   *  capabilities. Off by default in worldTools and Toolset. */
+  readonly runTs?: boolean
   /** Text appended to run_ts's description. */
   readonly codePrimer?: string
   /** Offer `sessions`, delegating through this helper. No helper, no
@@ -843,12 +846,13 @@ export class Toolset {
   #world(opts: ToolOptions): Tool[] {
     const ws = this.ws
     const toolset = this
+    const runTs = opts.runTs ?? false
     const tools: Tool[] = [
       {
         name: 'terminal',
         // read at each request: it names the secrets there are now
         get description() {
-          return terminalDescription(ws, opts.terminalPrimer) + toolset.#forkedDetachNote
+          return terminalDescription(ws, opts.terminalPrimer, runTs) + toolset.#forkedDetachNote
         },
         parameters: object({ command: { type: 'string' }, cwd: { type: 'string' } }, ['command']),
         call: guarded('terminal', async (args, call) => {
@@ -861,6 +865,7 @@ export class Toolset {
             holds,
             async (recorded, on) => {
               const result = await on.terminal(command, {
+                runTs,
                 ...mark(recorded),
                 ...(cwd !== undefined && { cwd }),
               })

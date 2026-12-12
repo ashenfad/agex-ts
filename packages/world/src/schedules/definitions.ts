@@ -4,6 +4,12 @@ import { checkSessionName, isSessionName } from '../names'
 import { type ScheduleTiming, parseScheduleTiming } from './timing'
 import { ScheduleZone, parseTime } from './zone'
 
+/** Host policy for the exact committed revision, or null to permit it. */
+export type ScheduleHold = (
+  session: string,
+  spec: ScheduleSpec,
+) => string | null | Promise<string | null>
+
 export interface ScheduleSpec extends ScheduleTiming {
   readonly name: string
   readonly path: string

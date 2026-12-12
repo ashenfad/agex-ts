@@ -7,7 +7,7 @@ import { checkSessionName } from '../names'
 import { joinPath } from '../path'
 import { type Profile, commandFactory, makeCommands } from '../profile'
 import type { Workspace } from '../workspace'
-import type { ScheduleSpec } from './definitions'
+import type { ScheduleHold, ScheduleSpec } from './definitions'
 import {
   type FireRecord,
   type FireResult,
@@ -23,6 +23,8 @@ import {
 import { DAY } from './zone'
 
 export interface FireOptions extends RecoveryOptions {
+  /** Evaluate host policy on the revision used to run this command. */
+  readonly hold?: ScheduleHold
   /** Nominal Unix seconds. Defaults to the latest due occurrence. */
   readonly due?: number
   readonly missed?: number
@@ -330,6 +332,39 @@ async function execute(
   }
 }
 
+export function occurrence(
+  name: string,
+  spec: ScheduleSpec | undefined,
+  base: string,
+  due: number,
+  now: number,
+  missed: number,
+  manual = false,
+): FireRecord {
+  const next = !manual && spec?.at === null ? spec.nextAfter(due) : null
+  const deadline = Math.min(
+    now + (spec?.timeout ?? 3600),
+    next === null ? Number.POSITIVE_INFINITY : next - 0.001,
+  )
+  return {
+    leaseMs: Math.min(90000, (spec?.shortestGapSeconds ?? 180) * 500),
+    name,
+    due,
+    manual,
+    missed,
+    deadline,
+    expires: Math.max(deadline, due + DAY),
+    waitingUntil: null,
+    base,
+    revision: spec?.revision ?? null,
+    command: spec?.command ?? '',
+    notify: spec?.notify ?? 'none',
+    draft: null,
+    note: null,
+    result: null,
+  }
+}
+
 /** Atomically claim and run one occurrence on its committed definition.
  * A duplicate may retry an alert, but never executes the command again. */
 export async function runFire(
@@ -368,33 +403,20 @@ export async function runFire(
     }
     const id = fireId(name, due, manual)
     if (due > now) return { ...outcome('skipped', 'occurrence is not yet due', missed), wake }
-    const next = !manual && spec?.at === null ? spec.nextAfter(due) : null
-    const deadline = Math.min(
-      now + (spec?.timeout ?? 3600),
-      next === null ? Number.POSITIVE_INFINITY : next - 0.001,
-    )
-    const fire: FireRecord = {
-      leaseMs: Math.min(90000, (spec?.shortestGapSeconds ?? 180) * 500),
-      name,
-      due,
-      manual,
-      missed,
-      deadline,
-      expires: Math.max(deadline, due + DAY),
-      waitingUntil: null,
-      base: snapshot.commit,
-      revision: spec?.revision ?? null,
-      command: spec?.command ?? '',
-      notify: spec?.notify ?? 'none',
-      draft: null,
-      note: null,
-      result: null,
-    }
-    const refusal = (await delegate(ws, await table.records.rows()))
+    const fire = occurrence(name, spec, snapshot.commit, due, now, missed, manual)
+    let refusal = (await delegate(ws, await table.records.rows()))
       ? outcome('skipped', 'delegate sessions cannot run schedules', missed)
       : admission(session, spec, snapshot.errors.get(name)?.message, fire, now)
+    let stopped = refusal?.error === 'schedule paused'
+    if (!refusal && spec && options.hold) {
+      const reason = await options.hold(session, spec)
+      if (reason !== null) {
+        refusal = outcome('skipped', reason, missed)
+        stopped = true
+      }
+    }
     const waitingUntil =
-      refusal?.error === 'schedule paused' && spec && spec.home === session && spec.at !== null
+      stopped && !manual && spec && spec.home === session && spec.at !== null
         ? spec.at + spec.late
         : null
     const claimed = await claim(table, id, { ...fire, waitingUntil }, refusal, now)

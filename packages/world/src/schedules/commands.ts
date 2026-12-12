@@ -5,7 +5,13 @@ import { joinPath } from '../path'
 import { commandFactory } from '../profile'
 import type { Workspace } from '../workspace'
 import { Usage, definition, describe, localTime, schedulePath } from './add'
-import { type ScheduleSpec, adoptSchedule, parseSchedule, pauseSchedule } from './definitions'
+import {
+  type ScheduleHold,
+  type ScheduleSpec,
+  adoptSchedule,
+  parseSchedule,
+  pauseSchedule,
+} from './definitions'
 import type { FireCall } from './fire-records'
 import { delegate, fireId, testSchedule } from './fires'
 import { readScheduleFiles } from './read'
@@ -38,9 +44,9 @@ Example: ws-at +20m 'ws-wake "check CI"'. Only a host clock runs jobs.
 export interface ScheduleCommandOptions {
   /** Default IANA zone for new definitions. Defaults to UTC. */
   readonly timezone?: string
-  /** A host-owned reason to withhold dispatch. The host must also check
-   * its policy before calling runFire. A disposable test is still allowed. */
-  readonly hold?: (session: string, spec: ScheduleSpec) => string | null | Promise<string | null>
+  /** Share this policy with Scheduler or runFire to enforce a hold on
+   * dispatch as well as showing it here. A disposable test is still allowed. */
+  readonly hold?: ScheduleHold
 }
 
 /** Spread into profile.commands. No background clock is started. */

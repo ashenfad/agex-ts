@@ -776,9 +776,64 @@ print only actionable output. Empty input to `ws-wake -` sends no note.
   test endpoint for commands that contact other services.
 - Pass `hold(session, spec)` in the options to return a host hold reason
   or `null`, synchronously or asynchronously. Adds and listings show holds.
-  Resume cannot release one. The host must enforce its own hold policy when
-  dispatching real occurrences. Scheduled shells and delegates can inspect
+  Resume cannot release one. Pass the same policy to `Scheduler` or `runFire`
+  to enforce it at dispatch. Scheduled shells and delegates can inspect
   definitions and history but cannot edit or test through these verbs.
+
+### Ticking schedules from a host
+
+Give `Scheduler` the open workspaces it may serve, all from one `Store`.
+The host chooses when to tick, which workspaces to keep open and whether
+to start a turn after a wake. The clock starts no timer.
+
+```ts
+import { Scheduler } from '@agex-ts/world'
+
+const clock = new Scheduler([ws], {
+  maxWorkers: 8,
+  perSession: 2,
+  onWake: session => console.log('Check the inbox for', session),
+})
+
+// Call this from the host's clock, for example every few seconds.
+async function poll() {
+  for (const { session, name, due, result } of await clock.tick()) {
+    result.then(outcome => console.log(session, name, due, outcome.state), console.error)
+  }
+}
+
+await poll()
+// At shutdown, stop polling and wait for dispatched commands.
+await clock.close()
+```
+
+- `tick(now)` takes Unix seconds, defaulting to wall time. Concurrent ticks
+  on one clock run in order. Each returns the occurrences it dispatched,
+  including skips and misses. Await each `result` to see its `FireResult`.
+  A failed session poll warns and leaves other sessions eligible. A storage
+  error before claim leaves the occurrence eligible for the next tick.
+- To change the live set, pass a function that returns an iterable of
+  workspaces or a promise for one. Closed, frozen, deleted and delegated
+  sessions are ignored. A tick reads the latest committed definitions,
+  even when another tab changed the branch. It never creates a session.
+  `close()` refuses future ticks and leaves workspaces open.
+- Recurring runs start after both the file's `since` and the clock's first
+  tick. After a restart, the session's shared call table supplies the
+  last safe heartbeat, checkpointed about once a minute. A late tick offers
+  the latest due occurrence and counts earlier ones within one interval
+  (at most a day) in `CRON_MISSED`. It records up to 50 older misses from
+  the preceding day per schedule. A one-shot can run on the first tick
+  within its late window. A paused or held one-shot waits until released
+  or expired. A one-shot first seen after its window expires stays silent.
+- The concurrency limits above are the defaults for one clock. Overflow
+  records a `queue full` skip. Clocks sharing the store use the same
+  occurrence claims. Pass `hold(session, spec)` to check host policy
+  before allocating a worker and again on the revision used by `runFire`.
+- A tick reconciles changes, requests cancellation for stopped schedules
+  and recovers owed alerts even with an unchanged head. `onWake` signals
+  new held inbox notes, including invalid definitions and recovered
+  alerts. Check the inbox at startup for earlier notes. Use `Wake` to
+  decide when to open a turn and how many automatic wakes to allow.
 
 ### Running one occurrence
 

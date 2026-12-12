@@ -705,6 +705,22 @@ export class Sessions {
         at: origin?.[1],
         call: opts.call,
       })
+      // The runner reopens the branch, possibly in a different process.
+      // The parent's own call table may be in memory only.
+      try {
+        const calls = this.#ws.store.calls(name)
+        try {
+          await calls.records.change((rows) => {
+            rows.delegate = true
+            return { result: undefined }
+          })
+        } finally {
+          calls.close()
+        }
+      } catch (error) {
+        await this.#discardFork(name)
+        throw error
+      }
     }
     let job: Job
     try {

@@ -1,6 +1,6 @@
 /** Run one nominal occurrence. The host decides when to call this. */
 import { landCall } from '../calls'
-import { type CallTable, type LiveCall, summarize } from '../calltable'
+import { type CallRows, type CallTable, type LiveCall, summarize } from '../calltable'
 import { CallLostError, HeadMovedError, WorldError } from '../errors'
 import { FILE_PREFIX, META_PREFIX, fileKey, metaKey } from '../layout'
 import { checkSessionName } from '../names'
@@ -67,12 +67,27 @@ function admission(
 }
 
 // A delegate can itself have dots in the parent or child name.
-async function delegate(ws: Workspace) {
-  const name = ws.session
+export async function delegate(ws: Workspace, rows: CallRows) {
+  if (rows.delegate) return true
+  // Also recognize delegates created before the child marker was added.
+  const name = ws._scheduleHome
   for (let i = name.indexOf('.'); i >= 0; i = name.indexOf('.', i + 1)) {
     const table = ws.store.calls(name.slice(0, i))
     try {
-      if ((await table.children()).has(name)) return true
+      const child = (await table.children()).get(name)
+      if (!child || child.expired) continue
+      // A parent keeps old job records after a child is deleted. A new
+      // session reusing that name does not descend from the old fork.
+      for await (const { info, parents } of ws.store.repo.log(
+        { branch: name },
+        { firstParent: true },
+      )) {
+        if (info?.tool === 'fork' && typeof info.parent === 'string') {
+          if (info.parent === name.slice(0, i) && (!child.base || parents[0] === child.base))
+            return true
+          break
+        }
+      }
     } finally {
       table.close()
     }
@@ -87,7 +102,7 @@ function tempPath(ws: Workspace) {
 function fireProfile(
   ws: Workspace,
   id: string,
-  fire: FireRecord,
+  fire: Pick<FireRecord, 'name' | 'due' | 'missed'>,
   last: number | null,
   notes: string[],
 ): Profile {
@@ -99,7 +114,7 @@ function fireProfile(
     CRON_ID: fire.name,
     CRON_DUE: iso(fire.due),
     CRON_LAST: last === null ? '' : iso(last),
-    CRON_FIRE: `${ws.session}/${id}`,
+    CRON_FIRE: `${ws._scheduleHome}/${id}`,
     CRON_MISSED: String(fire.missed),
   }
   const git = profile.commands?.['ws-git']
@@ -147,6 +162,39 @@ async function validate(scratch: Workspace, base: string, spec: ScheduleSpec) {
       throw new WorldError(`a fire can only remove its own schedule file; tried to change ${path}`)
   }
   return final
+}
+
+/** A foreground test sees this call's edits. The fork, output notes and
+ * writes are discarded. Nothing is claimed or delivered as an occurrence. */
+export async function testSchedule(
+  ws: Workspace,
+  spec: ScheduleSpec,
+  now: number,
+  last: number | null,
+  signal: AbortSignal,
+) {
+  const id = fireId(spec.name, now, true)
+  const profile = fireProfile(ws, id, { name: spec.name, due: now, missed: 0 }, last, [])
+  const options = { ...ws.settings, autocommit: true, profile }
+  const branch = await ws.store.scratch(
+    ws.ref,
+    `${ws.session}.test-${crypto.randomUUID()}`,
+    options,
+  )
+  let scratch = branch
+  try {
+    await ws._stageTest(branch)
+    const base = branch.head
+    if (!spec.canWrite) scratch = await ws.store.resolve(branch.ref, options)
+    scratch._fireTemp(tempPath(ws), ws._scheduleHome)
+    const out = await scratch.terminal(spec.command, { scheduled: true, cwd: ws.root, signal })
+    await validate(scratch, base, spec)
+    return out
+  } finally {
+    if (scratch !== branch) await scratch.close()
+    await branch.close()
+    await ws.store._dropScratch(branch.session)
+  }
 }
 
 async function execute(
@@ -197,7 +245,7 @@ async function execute(
       ? await ws.store.scratch(ref, `${ws.session}.fire-${crypto.randomUUID()}`, options)
       : await ws.store.resolve(ref, options)
     if (spec.canWrite) await live._moved(scratch.session)
-    scratch._fireTemp(tempPath(ws))
+    scratch._fireTemp(tempPath(ws), ws.session)
     live._bind(() => scratch?.interrupt())
     const row = await table.get(id)
     if (row.state !== 'running' || row.owner !== table.owner) return lost()
@@ -342,7 +390,7 @@ export async function runFire(
       note: null,
       result: null,
     }
-    const refusal = (await delegate(ws))
+    const refusal = (await delegate(ws, await table.records.rows()))
       ? outcome('skipped', 'delegate sessions cannot run schedules', missed)
       : admission(session, spec, snapshot.errors.get(name)?.message, fire, now)
     const waitingUntil =

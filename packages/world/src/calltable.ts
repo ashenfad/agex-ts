@@ -281,6 +281,8 @@ export interface Child {
  *  {@link CallTable.cancel} and {@link CallTable.unsay} closed, with
  *  when, and every delegate's child by name, kept as long as the table. */
 export interface CallRows {
+  /** Persists even when the parent records its delegates in memory only. */
+  delegate?: boolean
   /** Occurrence ids retained after trimming, with their expiry in Unix seconds. */
   fireClaims?: Map<string, number>
   /** Last successful due time by schedule (Unix seconds). */
@@ -328,6 +330,7 @@ export interface CallStore {
 
 const copyRows = (rows: CallRows): CallRows => ({
   next: rows.next,
+  ...(rows.delegate && { delegate: true }),
   ...(rows.fireClaims && { fireClaims: new Map(rows.fireClaims) }),
   ...(rows.lastSuccess && { lastSuccess: new Map(rows.lastSuccess) }),
   calls: new Map(rows.calls),
@@ -391,6 +394,7 @@ function encodeRows(rows: CallRows): Uint8Array {
   return compactJson({
     v: 1,
     next: rows.next,
+    ...(rows.delegate && { delegate: true }),
     ...(rows.fireClaims?.size && { fireClaims: [...rows.fireClaims] }),
     ...(rows.lastSuccess?.size && { lastSuccess: [...rows.lastSuccess] }),
     calls: [...rows.calls.values()].map(encodeCall),
@@ -402,6 +406,7 @@ function encodeRows(rows: CallRows): Uint8Array {
 function decodeRows(raw: Uint8Array): CallRows {
   const data = JSON.parse(new TextDecoder().decode(raw)) as {
     next: number
+    delegate?: boolean
     fireClaims?: [string, number][]
     lastSuccess?: [string, number][]
     calls: Record<string, unknown>[]
@@ -421,6 +426,7 @@ function decodeRows(raw: Uint8Array): CallRows {
   }
   return {
     next: Number(data.next),
+    ...(data.delegate && { delegate: true }),
     calls,
     closed,
     children,

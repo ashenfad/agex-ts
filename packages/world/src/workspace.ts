@@ -438,6 +438,9 @@ export class Workspace {
   /** The call shell scripts run in, while any does: the commands'
    *  workspace is part of it. */
   #shellCall: symbol | null = null
+  #scheduleHome: string | null = null
+  #scheduled = false
+
   /** The call-table row of the tool call running here now, if its
    *  toolset recorded one. */
   #callId: string | null = null
@@ -1023,6 +1026,8 @@ export class Workspace {
       return { stdout: '', exitCode: 1, stderr: entered, truncated: false, commit: null, cwd: null }
     }
     const controller = new AbortController()
+    const previous = this.#scheduled
+    this.#scheduled ||= scheduled
     this.#shells.add(controller)
     this.#shellCall = this.#queue.active
     let stdout = ''
@@ -1071,6 +1076,7 @@ export class Workspace {
         throw e
       }
     } finally {
+      this.#scheduled = previous
       this.#shells.delete(controller)
       if (this.#shells.size === 0) this.#shellCall = null
     }
@@ -1760,14 +1766,39 @@ export class Workspace {
         tried = fresh()
       }
     }
+    scratch.#scheduleHome = this._scheduleHome
+    scratch.#scheduled = this._scheduled
     scratch.#kernel = this.#spare.pop() ?? null
     if (scratch.#commands.has('ws-git')) scratch.#commands.set('ws-git', refuseWsGit)
     scratch.attachCalls(this.#calls)
     return scratch
   }
 
+  /** @internal File verbs see this tree, runtime history belongs to the caller. */
+  get _scheduleHome(): string {
+    return this.#scheduleHome ?? this.session
+  }
+
+  /** @internal Includes nested shells inside a scheduled terminal. */
+  get _scheduled(): boolean {
+    return this.#scheduled
+  }
+
+  /** @internal Copy this shell's staged keys onto a new disposable
+   * branch without committing the shell's work to its own session. */
+  async _stageTest(scratch: Workspace): Promise<void> {
+    const from = this.#live('ws-cron run')
+    const to = scratch.#live('ws-cron run')
+    const { updated, removed } = from.status()
+    for (const [key, value] of await from.getMany(updated)) to.set(key, value)
+    for (const key of removed) await to.delete(key)
+    await scratch.#commitPending({ tool: 'ws-cron run' })
+    await scratch.#loadState()
+  }
+
   /** @internal A fire gets private temporary storage even on a frozen view. */
-  _fireTemp(at: string): void {
+  _fireTemp(at: string, home: string): void {
+    this.#scheduleHome = home
     const values = new Map<string, unknown>()
     const writer: KeyWriter = {
       get: async (key) => values.get(key),

@@ -1,7 +1,9 @@
 import type { Repo } from '@agex-ts/kvgit'
+import type { FileSystem } from '@agex-ts/termish'
 import { InvalidNameError, UnknownRefError } from '../errors'
-import { WorldFS } from '../fs'
+import { WorldFS, readManyOf } from '../fs'
 import { sha256Hex } from '../media'
+import { basename, joinPath } from '../path'
 import { type ScheduleSpec, parseSchedule } from './definitions'
 
 export interface ScheduleError {
@@ -41,26 +43,34 @@ export async function readSchedules(
 ): Promise<ScheduleSnapshot> {
   const commit = ref === undefined || ref === head ? head : await commitOn(repo, head, ref)
   const fs = new WorldFS(await repo.snapshot({ commit }), { cwd: root })
+  return { commit, ...(await readScheduleFiles(fs, session, root)) }
+}
+
+/** Read either a committed snapshot or a terminal's working tree. */
+export async function readScheduleFiles(fs: FileSystem, session: string, root: string) {
+  const dir = joinPath(root, 'cron')
   const specs = new Map<string, ScheduleSpec>()
   const errors = new Map<string, ScheduleError>()
-  const result = { commit, specs, errors }
-  if (!(await fs.exists('cron'))) return result
-  if (!(await fs.isDir('cron'))) {
+  const result = { specs, errors }
+  if (!(await fs.exists(dir))) return result
+  if (!(await fs.isDir(dir))) {
     errors.set('cron/', {
       name: 'cron/',
       path: 'cron',
       message: 'expected cron/ to be a directory',
-      revision: await sha256Hex(await fs.read('cron')),
+      revision: await sha256Hex(await fs.read(dir)),
     })
     return result
   }
 
-  const paths = (await fs.list('cron'))
+  const paths = (await fs.list(dir))
     .filter((file) => file.endsWith('.cron'))
-    .map((file) => `cron/${file}`)
+    .map((file) => joinPath(dir, file))
   // readMany skips directories, including ones whose names end in .cron.
-  for (const [path, raw] of await fs.readMany(paths)) {
-    const name = path.slice('cron/'.length, -'.cron'.length)
+  for (const [absolute, raw] of await readManyOf(fs, paths)) {
+    const file = basename(absolute)
+    const path = `cron/${file}`
+    const name = file.slice(0, -'.cron'.length)
     try {
       specs.set(name, await parseSchedule(name, raw, session))
     } catch (error) {

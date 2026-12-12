@@ -1,5 +1,5 @@
 import { UnknownBranchError } from '@agex-ts/kvgit'
-import type { CallRows, CallTable } from '../calltable'
+import type { CallRows } from '../calltable'
 import { WorldError } from '../errors'
 import type { Workspace } from '../workspace'
 import type { ScheduleHold, ScheduleSpec } from './definitions'
@@ -88,7 +88,7 @@ function effective(
   now: number,
   delegated: boolean,
   hold: string | null,
-  running: ScheduleRun | null,
+  running: FireCall | null,
 ): Pick<ScheduleStatus, 'state' | 'nextDue'> {
   if (delegated || spec.state === 'not enabled here')
     return { state: 'not enabled here', nextDue: null }
@@ -101,53 +101,58 @@ function effective(
   return { state, nextDue: claimed || now > spec.at + spec.late ? null : spec.at }
 }
 
-async function statuses(
-  ws: Workspace,
-  table: CallTable,
-  snapshot: ScheduleSnapshot,
-  now: number,
-  policy?: ScheduleHold,
-) {
-  const rows = await table.records.rows()
-  const delegated = await delegate(ws, rows)
-  const running = new Map<string, ScheduleRun>()
+/** Catch-up can record the newest occurrence before older misses. Use
+ * reverse insertion order only to break ties between equal due times. */
+export function scheduleActivity(rows: CallRows, names: { has(name: string): boolean }) {
+  const running = new Map<string, FireCall>()
   const history = new Map<string, FireCall[]>()
-  const ids: string[] = []
   for (const row of rows.calls.values()) {
     const { fire } = row
-    if (!fire || !snapshot.specs.has(fire.name)) continue
-    if (row.state === 'running') running.set(fire.name, run({ ...row, fire }))
+    if (!fire || !names.has(fire.name)) continue
+    if (row.state === 'running') running.set(fire.name, { ...row, fire })
     else if (fire.result) {
       const calls = history.get(fire.name) ?? []
       calls.push({ ...row, fire })
       history.set(fire.name, calls)
-      ids.push(row.id)
     }
   }
+  for (const calls of history.values()) calls.reverse().sort((a, b) => b.fire.due - a.fire.due)
+  return { running, history }
+}
 
-  const outputs = ids.length ? await table.records.outputs(ids) : new Map<string, string>()
-  const schedules = new Map<string, ScheduleStatus>()
-  for (const [name, spec] of snapshot.specs) {
+export interface ScheduleInspection extends Omit<ScheduleStatus, 'running' | 'last' | 'history'> {
+  readonly running: FireCall | null
+  readonly history: readonly FireCall[]
+}
+
+/** Working and committed definitions share state and history. The terminal
+ * needs only call metadata, so leave output reads to the caller. */
+export async function inspectSchedules(
+  ws: Workspace,
+  rows: CallRows,
+  specs: ReadonlyMap<string, ScheduleSpec>,
+  now: number,
+  policy?: ScheduleHold,
+) {
+  const delegated = await delegate(ws, rows)
+  const { running, history } = scheduleActivity(rows, specs)
+  const schedules = new Map<string, ScheduleInspection>()
+  for (const [name, spec] of specs) {
     const hold = (await policy?.(ws._scheduleHome, spec)) ?? null
     const live = running.get(name) ?? null
+    const calls = history.get(name) ?? []
     const counts = new Map<string, number>()
-    // Catch-up can record the latest run before older misses.
-    const runs = (history.get(name) ?? [])
-      .reverse()
-      .sort((a, b) => b.fire.due - a.fire.due)
-      .map((row) => {
-        const item = run(row, outputs.get(row.id))
-        if (Math.floor(item.due / DAY) === Math.floor(now / DAY))
-          counts.set(item.state, (counts.get(item.state) ?? 0) + 1)
-        return item
-      })
+    for (const { fire } of calls) {
+      if (Math.floor(fire.due / DAY) !== Math.floor(now / DAY) || !fire.result) continue
+      const key = fire.result.state
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
     schedules.set(name, {
       spec,
       ...effective(spec, rows, now, delegated, hold, live),
       hold,
       running: live,
-      last: runs[0] ?? null,
-      history: runs,
+      history: calls,
       counts,
     })
   }
@@ -169,7 +174,20 @@ export async function scheduleStatuses(
     for (let attempt = 0; attempt < 8; attempt++) {
       const snapshot = await ws.store.schedules(session, { root: ws.root })
       if (!snapshot.specs.size) return { ...snapshot, schedules: new Map() }
-      const schedules = await statuses(ws, table, snapshot, now, options.hold)
+      const rows = await table.records.rows()
+      const inspected = await inspectSchedules(ws, rows, snapshot.specs, now, options.hold)
+      const ids = [...inspected.values()].flatMap(({ history }) => history.map((row) => row.id))
+      const outputs = ids.length ? await table.records.outputs(ids) : new Map<string, string>()
+      const schedules = new Map<string, ScheduleStatus>()
+      for (const [name, status] of inspected) {
+        const history = status.history.map((row) => run(row, outputs.get(row.id)))
+        schedules.set(name, {
+          ...status,
+          running: status.running && run(status.running),
+          last: history[0] ?? null,
+          history,
+        })
+      }
       try {
         if ((await ws.store.repo.branches.get(session)) === snapshot.commit)
           return { ...snapshot, schedules }

@@ -7,21 +7,33 @@ import type { Workspace } from '../workspace'
 import { Usage, definition, describe, localTime, schedulePath } from './add'
 import { type ScheduleHold, adoptSchedule, parseSchedule, pauseSchedule } from './definitions'
 import type { FireCall } from './fire-records'
-import { delegate, testSchedule } from './fires'
+import { delegate, fireId, testSchedule } from './fires'
 import { readScheduleFiles } from './read'
-import { oneShotSettled } from './status'
-import { DAY, ScheduleZone } from './zone'
+import {
+  type ScheduleInspection,
+  inspectSchedules,
+  oneShotSettled,
+  scheduleActivity,
+} from './status'
+import { ScheduleZone } from './zone'
 
 const help = {
   'ws-cron': `usage: ws-cron add [options] 'WHEN' 'COMMAND'
        ws-cron add [options] --every 5m 'COMMAND'
-       ws-cron ls | log NAME [-n N] [--failed]
+       ws-cron ls
+       ws-cron next NAME [-n N]
+       ws-cron log NAME [-n N] [--failed]
        ws-cron run NAME | pause NAME | resume NAME | rm NAME
 
 Use five cron fields or a macro like @hourly. Quote WHEN and COMMAND
 separately. Single quotes defer $CRON_DUE and $CRON_FIRE until the run.
 Options: --name NAME --tz ZONE --notify fail|none --overlap skip --timeout DURATION --writes
-Schedules less than an hour apart have read-only files unless you pass --writes.
+Runs at least an hour apart may write files by default. More frequent
+runs have read-only files unless you pass --writes.
+ls lists all schedules. ws-at -l lists only one-shots. The next successful
+add with either command removes completed or expired one-shots.
+next previews calendar times (default 3, -n 1..100) even while paused,
+held or copied. It never runs the command. Check the state and zone.
 Use run-ts check.ts | ws-wake - to send a note only when a check prints text.
 run tests the command with pipefail and discards files and notes. External
 effects still happen. resume adopts a copied file. Only a host clock runs jobs.
@@ -31,7 +43,10 @@ effects still happen. resume adopts a copied file. Only a host clock runs jobs.
 
 Use +20s, +20m or a time like 2026-12-11T09:00. Quote the command.
 Options: --name NAME --tz ZONE --notify fail|none --overlap skip --timeout DURATION --writes --late DURATION
-A missed one-shot can run for an hour by default, up to a day.
+One-shots may write files by default. A missed one-shot can run for an
+hour by default, up to a day. Use ws-at -l for one-shots or ws-cron ls
+for all schedules. The next successful add with either command removes
+completed or expired one-shots.
 Example: ws-at +20m 'ws-wake "check CI"'. Only a host clock runs jobs.
 `,
 }
@@ -75,7 +90,7 @@ export function scheduleCommands(options: ScheduleCommandOptions = {}) {
   return {
     'ws-cron': make(
       'ws-cron',
-      "ws-cron add --every 5m 'run-ts check.ts | ws-wake -' schedules a check. Confirm the zone and next times. Use ws-cron ls, log NAME and --help. Report holds. A host clock must dispatch schedules.",
+      "ws-cron add --every 5m 'run-ts check.ts | ws-wake -' schedules a check. Confirm the zone and next times. Use ws-cron ls, next NAME, log NAME and --help. Report holds. A host clock must dispatch schedules.",
     ),
     'ws-at': make(
       'ws-at',
@@ -84,17 +99,40 @@ export function scheduleCommands(options: ScheduleCommandOptions = {}) {
   }
 }
 
-function history(rows: CallRows, name: string) {
-  return [...rows.calls.values()]
-    .filter((c): c is FireCall => c.fire?.name === name && !!c.fire.result)
-    .reverse()
+function previewArgs(args: string[]) {
+  const [name, flag, count] = args
+  if (!name || (args.length > 1 && (flag !== '-n' || args.length !== 3)))
+    throw new Usage('expected next NAME [-n N]')
+  schedulePath(name)
+  const limit = count === undefined ? 3 : Number(count)
+  if ((count !== undefined && !/^\d+$/.test(count)) || limit < 1 || limit > 100)
+    throw new Usage('-n needs an integer from 1 to 100')
+  return { name, limit }
+}
+
+function preview(status: ScheduleInspection, state: string, now: number, limit: number) {
+  const { spec, running } = status
+  const zone = new ScheduleZone(spec.tz)
+  const lines = [`${spec.name}  ${spec.tz}  ${state}`]
+  const claimed = spec.at !== null && running?.id === fireId(spec.name, spec.at)
+  if (status.state !== 'done' && !claimed) {
+    let cursor = spec.at === null ? Math.max(now, spec.since ?? now) : now
+    for (let i = 0; i < limit; i++) {
+      const due = spec.nextAfter(cursor)
+      if (due === null) break
+      lines.push(localTime(due, zone))
+      cursor = due
+    }
+  }
+  if (lines.length === 1) lines.push('-')
+  return `${lines.join('\n')}\n`
 }
 
 function elapsed(row: FireCall) {
   return `${Math.max(0, ((row.finished ?? row.started) - row.started) / 1000).toFixed(1)}s`
 }
 
-async function log(rows: CallRows, table: CallTable, args: string[]) {
+async function log(ws: Workspace, rows: CallRows, table: CallTable, args: string[]) {
   const name = args.shift()
   if (!name) throw new Usage('log takes a schedule name')
   schedulePath(name)
@@ -110,17 +148,20 @@ async function log(rows: CallRows, table: CallTable, args: string[]) {
       limit = Number(count)
     } else throw new Usage(`unknown log option '${flag}'`)
   }
-  const calls = history(rows, name)
+  const { history } = scheduleActivity(rows, new Set([name]))
+  const calls = (history.get(name) ?? [])
     .filter((c) => !failed || ['failed', 'killed', 'lost'].includes(c.fire.result?.state ?? ''))
     .slice(0, limit)
   if (!calls.length) return `no fires for ${name}\n`
+  const { specs } = await readScheduleFiles(ws.files.fs, ws._scheduleHome, ws.root, name)
+  const zone = new ScheduleZone(specs.get(name)?.tz ?? 'UTC')
   const outputs = await table.records.outputs(calls.map((c) => c.id))
   const lines = ['DUE  STATE  EXIT  DURATION  COMMIT  BASE']
   for (const row of calls) {
     const { result, due, base } = row.fire
     if (!result) continue
     lines.push(
-      `${localTime(due)}  ${result.state}  ${result.exit ?? '-'}  ${elapsed(row)}  ${result.commit ?? '-'}  ${base}`,
+      `${localTime(due, zone)}  ${result.state}  ${result.exit ?? '-'}  ${elapsed(row)}  ${result.commit ?? '-'}  ${base}`,
     )
     const text = outputs.get(row.id) || result.error
     if (text) for (const line of text.trimEnd().split('\n')) lines.push(`  ${line}`)
@@ -149,8 +190,12 @@ class Commands {
       ctx.stdout.write(await this.list(once))
       return
     }
+    if (sub === 'next') {
+      ctx.stdout.write(await this.list(false, previewArgs(args)))
+      return
+    }
     if (sub === 'log') {
-      ctx.stdout.write(await log(this.rows, table, args))
+      ctx.stdout.write(await log(this.ws, this.rows, table, args))
       return
     }
     if (this.ws._scheduled)
@@ -234,50 +279,49 @@ class Commands {
     return text + (hold ? `held: ${hold}\n` : '')
   }
 
-  async list(once: boolean) {
+  async list(once: boolean, next?: { name: string; limit: number }) {
     const {
       root,
       files: { fs },
     } = this.ws
-    const { specs, errors } = await readScheduleFiles(fs, this.home, root)
+    const { specs, errors } = await readScheduleFiles(fs, this.home, root, next?.name)
+    if (next && !specs.has(next.name))
+      throw new Error(errors.get(next.name)?.message ?? `no schedule '${next.name}'`)
+    if (once) {
+      for (const [name, spec] of specs) if (spec.at === null) specs.delete(name)
+    }
     const committed = await this.ws.store.schedules(this.home, { root })
+    const schedules = await inspectSchedules(this.ws, this.rows, specs, this.now, this.options.hold)
     const lines: string[] = []
     for (const name of [...specs.keys(), ...errors.keys()].sort()) {
-      const spec = specs.get(name)
-      if (!spec) {
+      const status = schedules.get(name)
+      if (!status) {
         if (!once) lines.push(`${name}  invalid: ${errors.get(name)?.message}`)
         continue
       }
-      if (once && spec.at === null) continue
-      let state: string = spec.state
-      if (oneShotSettled(spec, this.rows, this.now)) state = 'done'
-      else if (this.home === spec.home) {
-        const reason = await this.options.hold?.(this.home, spec)
-        if (reason) state = spec.paused ? `paused (held: ${reason})` : `held: ${reason}`
-        else if (!spec.paused && committed.specs.get(name)?.revision !== spec.revision)
-          state = this.ws.autocommit ? 'takes effect when this call ends' : 'pending commit'
-      }
+      const { spec, hold, nextDue, counts } = status
+      let state: string = status.state
+      if (state === 'held') state = `held: ${hold}`
+      else if (state === 'paused' && hold !== null) state = `paused (held: ${hold})`
+      else if (
+        (state === 'active' || state === 'running') &&
+        committed.specs.get(name)?.revision !== spec.revision
+      )
+        state = this.ws.autocommit ? 'takes effect when this call ends' : 'pending commit'
+      if (next) return preview(status, state, this.now, next.limit)
       const zone = new ScheduleZone(spec.tz)
-      const due = spec.at ?? spec.nextAfter(this.now)
-      const next = state === 'done' || due === null ? '-' : localTime(due, zone)
-      const calls = history(this.rows, name)
-      const last = calls[0]
+      const upcoming = nextDue === null || nextDue < this.now ? '-' : localTime(nextDue, zone)
+      const last = status.history[0]
       const recent = last
         ? `${localTime(last.fire.due, zone)} ${last.fire.result?.state} ${elapsed(last)}`
         : '-'
-      const counts = new Map<string, number>()
-      for (const { fire } of calls) {
-        if (Math.floor(fire.due / DAY) !== Math.floor(this.now / DAY) || !fire.result) continue
-        const key = fire.result.state
-        counts.set(key, (counts.get(key) ?? 0) + 1)
-      }
       const today = [...counts].map(([state, n]) => `${n} ${state}`).join(', ') || '-'
       const summary = last?.fire.result?.summary
       lines.push(
-        `${name}  ${spec.when}  ${state}  ${next}  ${recent}  ${today}  ${spec.command}${summary ? `  [${summary}]` : ''}`,
+        `${name}  ${spec.when}  ${state}  ${upcoming}  ${recent}  ${today}  ${spec.command}${summary ? `  [${summary}]` : ''}`,
       )
     }
     if (!lines.length) return once ? 'no one-shot schedules\n' : 'no schedules\n'
-    return `NAME  WHEN  STATE  NEXT  LAST  TODAY  COMMAND\n${lines.join('\n')}\n`
+    return `NAME  WHEN  STATE  NEXT  LAST  TODAY(UTC)  COMMAND\n${lines.join('\n')}\n`
   }
 }

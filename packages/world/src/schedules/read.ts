@@ -47,7 +47,12 @@ export async function readSchedules(
 }
 
 /** Read either a committed snapshot or a terminal's working tree. */
-export async function readScheduleFiles(fs: FileSystem, session: string, root: string) {
+export async function readScheduleFiles(
+  fs: FileSystem,
+  session: string,
+  root: string,
+  only?: string,
+) {
   const dir = joinPath(root, 'cron')
   const specs = new Map<string, ScheduleSpec>()
   const errors = new Map<string, ScheduleError>()
@@ -64,7 +69,7 @@ export async function readScheduleFiles(fs: FileSystem, session: string, root: s
   }
 
   const paths = (await fs.list(dir))
-    .filter((file) => file.endsWith('.cron'))
+    .filter((file) => (only === undefined ? file.endsWith('.cron') : file === `${only}.cron`))
     .map((file) => joinPath(dir, file))
   // readMany skips directories, including ones whose names end in .cron.
   for (const [absolute, raw] of await readManyOf(fs, paths)) {

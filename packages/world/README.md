@@ -762,6 +762,7 @@ const ws = await store.open('main', { profile: { commands } })
 await ws.terminal(`ws-at --name remind +20m 'ws-wake "check CI"'`)
 await ws.terminal("ws-cron add --name check --every 5m 'run-ts check.ts | ws-wake -'")
 await ws.terminal('ws-cron ls')
+await ws.terminal('ws-cron next check -n 5')
 await ws.terminal('ws-cron log check -n 5 --failed')
 ```
 
@@ -771,8 +772,22 @@ Check the next times and zone the command prints. The default is UTC.
 Use `--tz` to override it for one definition. Run checks in scripts and
 print only actionable output. Empty input to `ws-wake -` sends no note.
 
-- `ws-at -l` lists one-shots and `ws-at -r NAME` removes one. Adding a
-  definition also removes this session's completed or expired one-shots.
+- `ws-cron ls` lists all schedules. `ws-at -l` lists only one-shots, and
+  `ws-at -r NAME` removes one. The next successful `ws-cron add` or
+  `ws-at` addition removes this session's completed or expired one-shots.
+  One-shots and schedules at least an hour apart can write files by
+  default. For shorter gaps, pass `--writes` to allow file changes.
+- `ws-cron next NAME` shows the name, zone and state of the working
+  definition, then up to three future calendar times in that zone.
+  Use `-n N` for 1 to 100 times. Recurring previews start strictly after
+  both now and `since`. A one-shot shows only its future time. A dash
+  means there are no remaining times. Previewing never runs the command.
+  You can preview paused, held and copied schedules even when the
+  listing shows `-` under `NEXT`. A past one-shot can still run within
+  its late window even though it has no future time to show.
+- `ws-cron log NAME` shows retained outcomes by due time, newest first,
+  in the working definition's zone. Missing or invalid definitions use
+  UTC. With `--failed`, the limit applies to failures only.
 - `ws-cron pause NAME`, `resume NAME` and `rm NAME` edit the working tree.
   Resume adopts a copied or handwritten file into the current session.
   A forked terminal call still writes its caller's home. Edits take effect

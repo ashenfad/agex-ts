@@ -8,6 +8,7 @@ import {
   runFire,
   runForked,
   scheduleCommands,
+  scheduleStatuses,
   worldTools,
 } from '../src/index'
 import { newKV } from './backends'
@@ -36,7 +37,9 @@ afterEach(async () => {
 
 it('describes only installed commands and commits the working definitions with the shell', async () => {
   expect(worldTools(ws).find((t) => t.name === 'terminal')?.description).toContain('ws-at')
-  expect((await ws.terminal('ws-cron --help')).stdout).toContain('discards')
+  const help = (await ws.terminal('ws-cron --help')).stdout
+  expect(help).toContain('discards')
+  expect(help).toContain('ws-cron next NAME [-n N]')
   expect((await ws.terminal('ws-at -h')).stdout).toContain('--late')
   const out = await ws.terminal(
     "mkdir docs && cd docs && ws-cron add --every 5m 'run-ts scripts/check.ts' && ws-cron ls",
@@ -87,13 +90,89 @@ it.each([
   expect(ws.head).toBe(head)
 })
 
+it('previews the working calendar after since without executing or committing it', async () => {
+  await ws.terminal("ws-cron add --name job @daily 'touch ran'")
+  const head = ws.head
+  ws.autocommit = false
+  await ws.files.write('cron/job.cron', '# home=main since=2026-12-11T10:00Z\n@hourly touch ran')
+  expect((await ws.terminal('ws-cron next job')).stdout).toBe(
+    'job  UTC  pending commit\n2026-12-11T11:00:00Z\n2026-12-11T12:00:00Z\n2026-12-11T13:00:00Z\n',
+  )
+  expect((await ws.terminal('ws-cron ls')).stdout).toContain('pending commit  2026-12-11T11:00:00Z')
+  expect((await ws.terminal('ws-cron next job -n 100')).stdout.trim().split('\n')).toHaveLength(101)
+  expect(await ws.files.exists('ran')).toBe(false)
+  expect(ws.head).toBe(head)
+  expect((await scheduleStatuses(ws, { now })).schedules.get('job')?.spec.when).toBe('@daily')
+})
+
+it('rejects malformed previews and reports missing or invalid working definitions', async () => {
+  await ws.files.write('cron/job.cron', '@oops echo bad')
+  for (const args of [
+    '',
+    'job extra',
+    'job -n',
+    'job -n 1 -n 2',
+    'job --failed',
+    ...['0', '101', '-1', '+1', '1.5', '0x5', '1e1', 'NaN'].map((n) => `job -n ${n}`),
+  ]) {
+    const result = await ws.terminal(`ws-cron next ${args}`)
+    expect(result.exitCode, args).toBe(2)
+    expect(result.stdout).toBe('')
+  }
+  expect((await ws.terminal('ws-cron next ../job')).stderr).toContain('invalid schedule name')
+  expect((await ws.terminal('ws-cron next missing')).stderr).toContain('no schedule')
+  expect((await ws.terminal('ws-cron next job')).stderr).toContain('unknown cron macro')
+})
+
+it('shows one-shot calendar times only before their due time and hides live claims', async () => {
+  await ws.terminal("ws-at --name once --tz Europe/Berlin +1m 'ws-cron ls && ws-cron next once'")
+  expect((await ws.terminal('ws-cron next once')).stdout).toBe(
+    'once  Europe/Berlin  active\n2026-12-11T09:01:00+01:00\n',
+  )
+  now += 60
+  expect((await ws.terminal('ws-cron next once')).stdout).toBe('once  Europe/Berlin  active\n-\n')
+  const result = await runFire(ws, 'once')
+  expect(result.outputTail).toContain('  running  -  ')
+  expect(result.outputTail).toContain('once  Europe/Berlin  running\n-')
+  expect((await ws.terminal('ws-cron next once')).stdout).toBe('once  Europe/Berlin  done\n-\n')
+  expect((await ws.terminal('ws-at -l')).stdout).toContain('  done  -  ')
+})
+
+it('orders catch-up before limiting and uses the working zone or UTC for retained history', async () => {
+  await ws.files.write(
+    'cron/job.cron',
+    '# home=main since=2020-01-01T00:00Z\n@hourly echo "$CRON_DUE"',
+  )
+  await runFire(ws, 'job', { now })
+  await runFire(ws, 'job', { now, due: now - 3600 })
+  ws.autocommit = false
+  await ws.files.write(
+    'cron/job.cron',
+    '# home=main since=2020-01-01T00:00Z tz=Europe/Berlin\n@hourly echo hi',
+  )
+  const listing = await ws.terminal('ws-cron ls')
+  expect(listing.stdout).toContain('TODAY(UTC)')
+  expect(listing.stdout).toContain('2026-12-11T09:00:00+01:00 ok')
+  expect(listing.stdout).toContain('[2026-12-11T08:00:00Z]')
+  const latest = await ws.terminal('ws-cron log job -n 1')
+  expect(latest.stdout).toContain('2026-12-11T09:00:00+01:00  ok')
+  expect(latest.stdout).not.toContain('2026-12-11T08:00:00+01:00')
+  await ws.files.write('cron/job.cron', '# tz=Europe/Berlin\n@bogus echo bad')
+  expect((await ws.terminal('ws-cron log job -n 1')).stdout).toContain('2026-12-11T08:00:00Z  ok')
+  await ws.terminal('ws-cron rm job')
+  expect((await ws.terminal('ws-cron log job -n 1')).stdout).toContain('2026-12-11T08:00:00Z  ok')
+})
+
 it('reports host holds, pauses and adopts without modifying the original', async () => {
   held = 'paused by person'
   const out = await ws.terminal(
     "ws-cron add --name label @daily 'echo hello' && ws-cron pause label && ws-cron ls",
   )
   expect(out.stdout).toContain('held: paused by person')
-  expect(out.stdout).toContain('paused (held: paused by person)')
+  expect(out.stdout).toContain('paused (held: paused by person)  -  ')
+  expect((await ws.terminal('ws-cron next label -n 1')).stdout).toBe(
+    'label  UTC  paused (held: paused by person)\n2026-12-12T00:00:00Z\n',
+  )
   expect((await ws.terminal('ws-cron resume label')).stderr).toContain(held)
   expect((await ws.terminal('ws-cron run label')).stdout).toBe('hello\n')
   held = null
@@ -102,7 +181,10 @@ it('reports host holds, pauses and adopts without modifying the original', async
   const child = await ws.fork('copy')
   try {
     now += 100
-    expect((await child.terminal('ws-cron ls')).stdout).toContain('not enabled here')
+    expect((await child.terminal('ws-cron ls')).stdout).toContain('not enabled here  -  ')
+    expect((await child.terminal('ws-cron next label -n 1')).stdout).toBe(
+      'label  UTC  not enabled here\n2026-12-12T00:00:00Z\n',
+    )
     expect((await child.terminal('ws-cron resume label')).stdout).toContain('adopted')
     expect((await store.schedules('copy', { root })).specs.get('label')).toMatchObject({
       home: 'copy',
@@ -256,6 +338,7 @@ it('refuses scheduling from scheduled calls, tests and reopened delegates', asyn
       expect((await child.terminal(command)).stderr).toContain('delegates')
     }
     expect((await child.terminal('ws-cron ls')).exitCode).toBe(0)
+    expect((await child.terminal('ws-cron next job')).exitCode).toBe(0)
     const [forked] = await runForked(child, 'terminal', (scratch) =>
       scratch.terminal('ws-cron resume job'),
     )

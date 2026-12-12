@@ -104,7 +104,10 @@ function search(cron: Cron, zone: ScheduleZone, instant: number, forward: boolea
   const today = Math.floor((instant + zone.offset(instant)) / DAY) * DAY
   const step = forward ? DAY : -DAY
   const { slots } = cron
-  for (let i = 0; i <= CYCLE_DAYS; i++) {
+  // A fold can move the clock back to yesterday after midnight fired.
+  // Search that already-started date first, still splitting slots by UTC.
+  const crossedMidnight = !forward && today < lastDay && zone.instant(today + DAY) <= instant
+  for (let i = crossedMidnight ? -1 : 0; i <= CYCLE_DAYS; i++) {
     const day = today + i * step
     if (day < firstDay || day > lastDay) break
     if (!cron.on(new Date(day * 1000))) continue

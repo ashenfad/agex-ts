@@ -181,6 +181,11 @@ async function execute(
     )
   }
   arm()
+  function lost() {
+    // Recovery owns the row and its fork now, as on a worker crash.
+    keep = live.fork !== null
+    return outcome('lost', 'fire lease lapsed', missed, base)
+  }
   function interrupted() {
     if (left() <= 0) timeout()
     return timedOut
@@ -195,8 +200,7 @@ async function execute(
     scratch._fireTemp(tempPath(ws))
     live._bind(() => scratch?.interrupt())
     const row = await table.get(id)
-    if (row.state !== 'running' || row.owner !== table.owner)
-      return outcome('lost', 'fire lease lapsed', missed, base)
+    if (row.state !== 'running' || row.owner !== table.owner) return lost()
     if (live.killed || row.killRequested || left() <= 0) return interrupted()
     const out = await scratch.terminal(fire.command, {
       scheduled: true,
@@ -237,14 +241,13 @@ async function execute(
       const text = [...notes]
       if (notes.length && current.command !== fire.command)
         text.push(`Ran the earlier line: ${fire.command}`)
-      if (!(await draft(table, id, result, text.join('\n\n'), final)))
-        return outcome('lost', 'fire lease lapsed', missed, base)
+      if (!(await draft(table, id, result, text.join('\n\n'), final))) return lost()
       if (live.killed || left() <= 0) return interrupted()
       // Claim the draft even without file changes. landCall checks the
       // owner again inside the workspace queue after resolving both refs.
       const verdict = await live._decide()
       if (verdict === 'drop') return interrupted()
-      if (verdict === 'hold') return outcome('lost', 'fire lease lapsed', missed, base)
+      if (verdict === 'hold') return lost()
       if (scratch.head === base) return result
       landing = true
       try {
@@ -256,8 +259,7 @@ async function execute(
         return landed.killed ? interrupted() : { ...result, commit: landed.commit }
       } catch (error) {
         if (error instanceof HeadMovedError) continue
-        if (error instanceof CallLostError)
-          return outcome('lost', 'fire lease lapsed', missed, base)
+        if (error instanceof CallLostError) return lost()
         keep = true
         if (!(error instanceof WorldError)) throw error
         return { ...result, state: 'failed' as const, error: error.message }

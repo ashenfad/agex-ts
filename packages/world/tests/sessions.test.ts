@@ -159,6 +159,96 @@ class Held implements SessionRunner {
   }
 }
 
+describe('ws-sessions', () => {
+  function shell(sessions: Sessions, waitLimit = 2000) {
+    const set = new Toolset(parent, {
+      sessions,
+      sessionsInterface: 'terminal',
+      calls: 'fork',
+      waitLimit,
+      wakes: true,
+    })
+    expect(set.tools.map((t) => t.name)).not.toContain('sessions')
+    const terminal = set.tools.find((t) => t.name === 'terminal')
+    if (!terminal) throw new Error('missing terminal')
+    expect(terminal.description).toContain('ws-sessions')
+    return (command: string, signal?: AbortSignal) =>
+      terminal.call({ command }, signal ? { signal } : {})
+  }
+
+  it('delegates through stdin on the home session, narrows the fork, collects once and resumes', async () => {
+    const tasks: string[] = []
+    const sessions = helper({
+      async run(name, task) {
+        tasks.push(task)
+        const child = await store.open(name)
+        try {
+          return [
+            await child.files.readText('/workspace/report.md'),
+            await child.files.exists('/workspace/main.py'),
+          ].join(':')
+        } finally {
+          await child.close()
+        }
+      },
+    })
+    const run = shell(sessions)
+    const out = await run(
+      "echo pending > report.md; printf 'first\\nsecond' | ws-sessions ask --wait --name reader --path report.md -",
+    )
+    expect(out.isError).toBe(false)
+    expect(out.text).toContain('north 4, south 7\n:false')
+    expect(out.text).toContain('excluding pending edits')
+    expect(tasks).toEqual(['first\nsecond'])
+    expect(await parent.files.readText('/workspace/report.md')).toBe('pending\n')
+    expect((await run('ws-sessions ask --wait --resume reader again')).isError).toBe(false)
+    expect(tasks[1]).toBe('again')
+    expect((await run('ws-sessions result reader | head -n 1')).text).toBe('# Rates')
+    expect((await run('ws-sessions pin reader && ws-sessions ls')).text).toContain('[pinned]')
+    expect(await sessions.inbox.pending()).toEqual([])
+    await sessions.close()
+  })
+
+  it('rejects malformed asks, skips empty pipelines and never grants the command to other terminals', async () => {
+    const sessions = helper(halfDone)
+    const run = shell(sessions)
+    expect((await run('ws-sessions --help')).text).toContain('--fork-from')
+    expect((await run('echo | ws-sessions ask -')).isError).toBe(false)
+    for (const invalid of [
+      '--wait --wait x',
+      '--name a --resume b x',
+      '--path a --paths "[]" x',
+      '--paths true x',
+      '--inherit half x',
+      '--bogus x',
+      'two words',
+    ]) {
+      expect((await run(`ws-sessions ask ${invalid}`)).isError).toBe(true)
+    }
+    expect((await parent.terminal('ws-sessions list')).exitCode).not.toBe(0)
+    expect((await parent.terminal('ws-sessions list', { scheduled: true })).exitCode).not.toBe(0)
+    expect(await sessions.list()).toEqual([])
+    await sessions.close()
+  })
+
+  it('the wait can end early, the later answer comes as a note, and kill stops the next run', async () => {
+    const held = new Held()
+    const sessions = helper(held)
+    const run = shell(sessions, 5)
+    const out = await run('ws-sessions ask --name slow --wait work')
+    expect(out.text).toContain('stopped waiting')
+    held.release()
+    await vi.waitFor(async () => expect(await sessions.inbox.pending()).toHaveLength(1))
+    expect((await run('ws-sessions result slow')).text).toContain('did work')
+    expect(await sessions.inbox.pending()).toEqual([])
+    expect((await run('ws-sessions ask --resume slow again')).text).toContain(
+      'ws-sessions result analyst.slow',
+    )
+    expect((await run('ws-sessions kill slow')).text).toContain('cancelled')
+    await sessions.close()
+  })
+})
+
 /** A runner held until the test answers for it, reading the child's own
  *  inbox as a delegate's loop does: answering `read` delivers the queued
  *  notes first, as a tool result would, and the reply names them. */

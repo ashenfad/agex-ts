@@ -218,6 +218,8 @@ export interface ExecOptions extends CallMark {
 }
 
 export interface TerminalOptions extends ExecOptions {
+  /** Extra commands for this invocation only. Never added to the profile. */
+  readonly commands?: NonNullable<Profile['commands']>
   /** Enable run-ts with the same capabilities as runCode for this call. */
   readonly runTs?: boolean
   /** Enable both run-ts and pipefail for a schedule. */
@@ -1023,9 +1025,21 @@ export class Workspace {
 
   async #terminal(
     command: string,
-    { cwd, scheduled = false, runTs: scripts = false, signal }: TerminalOptions,
+    { cwd, scheduled = false, runTs: scripts = false, signal, commands: extra }: TerminalOptions,
   ): Promise<TerminalResult> {
     this.#checkOpen()
+    let commands = this.#commands
+    if (extra !== undefined) {
+      const token = this.#queue.active
+      const local = makeCommands(
+        { commands: extra },
+        {
+          ws: this.#asPartOf(() => token),
+          secrets: this.#secrets,
+        },
+      )
+      commands = new Map([...commands, ...local])
+    }
     const entered = await this.#enterCwd(cwd)
     if (typeof entered === 'string') {
       return { stdout: '', exitCode: 1, stderr: entered, truncated: false, commit: null, cwd: null }
@@ -1039,7 +1053,6 @@ export class Workspace {
     let stderr = ''
     let exitCode = 0
     let truncated = false
-    let commands = this.#commands
     if ((scheduled || scripts) && !commands.has('run-ts')) {
       commands = new Map(commands)
       commands.set(
@@ -1063,7 +1076,7 @@ export class Workspace {
         pipefail: scheduled,
         env: shellEnv(this.configuration(), this.root),
         signal:
-          (scheduled || scripts) && signal
+          (scheduled || scripts || extra !== undefined) && signal
             ? AbortSignal.any([controller.signal, signal])
             : controller.signal,
       })

@@ -366,6 +366,18 @@ nontainer's names, schemas and result text: `terminal`, `file_write`,
 `file_edit`, `view_image` (unless `vision: false`, for a model that
 can't see) and `run_ts`, and `sessions` given a delegation helper
 (`worldTools(ws, {sessions})`, with `runner` for asks it runs itself).
+
+Set `sessionsInterface: 'terminal'` alongside the helper to expose
+`ws-sessions` through the terminal. In agex-ts pass
+`agent.session(ws, { sessions: true, toolOptions: { sessionsInterface: 'terminal' } })`.
+For example, `cat brief.md | ws-sessions ask --name scout -` starts a
+delegate. Use `--wait` to collect the answer in the pipeline, or let
+it arrive as a note. `ws-sessions --help` lists the remaining commands.
+A delegate sees the home session's last commit. Finish edits in a separate
+call first. Like ws-git, commands naming ws-sessions run on the home
+workspace even with `calls: 'fork'`. Bare workspace terminals and
+scheduled runs receive no delegation grant from these tools.
+
 `terminalPrimer` and `codePrimer` add to the terminal's and the code
 tool's descriptions. Each returns `{text, images,
 written?, isError}`; a failure the agent can act on is an error result,

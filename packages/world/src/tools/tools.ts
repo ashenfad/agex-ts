@@ -49,8 +49,10 @@ import { EditError } from '../editing'
 import { ReadOnlyError, ScopeClosedError, UnknownCallError } from '../errors'
 import { CALLS_LABEL, type Inbox, type Note, type NoteImage, WAKE_HINT, warn } from '../inbox'
 import { normalize, resolve } from '../path'
+import type { HostCommand } from '../profile'
 import { type SessionRunner, type Sessions, sessionsTool } from '../sessions'
 import type { CallMark, Workspace } from '../workspace'
+import { sessionsCommand } from '../ws-sessions'
 import {
   FILE_EDIT_DESCRIPTION,
   FILE_WRITE_DESCRIPTION,
@@ -147,6 +149,10 @@ export interface ToolOptions {
   /** Offer `sessions`, delegating through this helper. No helper, no
    *  tool: an agent that can't delegate is never told about it. */
   readonly sessions?: Sessions
+  /** Offer delegation as ws-sessions in the terminal instead of a separate tool. */
+  readonly sessionsInterface?: 'tool' | 'terminal'
+  /** Additional terminal commands scoped to these tools. Never inherited by forks or schedules. */
+  readonly terminalCommands?: Readonly<Record<string, HostCommand>>
   /** What runs the delegates `sessions` asks for, over the helper's
    *  own (see `ActionOptions.runner`). */
   readonly runner?: SessionRunner
@@ -367,6 +373,7 @@ export class Toolset {
   /** Where `terminal` and `run_ts` calls run. */
   readonly calls: Calls
   readonly #tools: Map<string, Tool>
+  #delegate: ((signal?: AbortSignal) => HostCommand) | null = null
   /** The ends of detachable calls still running, told or not. */
   readonly #background = new Set<Promise<unknown>>()
 
@@ -428,6 +435,19 @@ export class Toolset {
       until: (signal) => this.#waitStop(signal),
       wakes: this.wakes,
     })
+  }
+
+  /** Bind a turn's helper for ws-sessions, including after a session reopens. */
+  bindTerminalSessions(helper: Sessions, runner?: SessionRunner): void {
+    if (helper.session !== this.ws.session)
+      throw new TypeError('ws-sessions needs this workspace’s helper')
+    this.#delegate = (signal) =>
+      sessionsCommand(helper, {
+        ...(runner && { runner }),
+        ...(signal && { signal }),
+        until: (stop) => this.#waitStop(stop),
+        wakes: this.wakes,
+      })
   }
 
   /** Wait until every call that came back still running has ended, and
@@ -596,7 +616,11 @@ export class Toolset {
    *  the command is the agent's git, which runs on the session itself. */
   #forks(tool: 'terminal' | 'run_ts', command: string): Holds {
     if (this.calls !== 'fork' || unforkable(this.ws) !== null) return 'workspace'
-    if (tool === 'terminal' && namesWsGit(command)) return 'workspace'
+    if (
+      tool === 'terminal' &&
+      (namesWsGit(command) || (this.#delegate && command.includes('ws-sessions')))
+    )
+      return 'workspace'
     return 'fork'
   }
 
@@ -847,12 +871,18 @@ export class Toolset {
     const ws = this.ws
     const toolset = this
     const runTs = opts.runTs ?? false
+    const local = (signal?: AbortSignal) =>
+      this.#delegate
+        ? { ...opts.terminalCommands, 'ws-sessions': this.#delegate(signal) }
+        : opts.terminalCommands
     const tools: Tool[] = [
       {
         name: 'terminal',
         // read at each request: it names the secrets there are now
         get description() {
-          return terminalDescription(ws, opts.terminalPrimer, runTs) + toolset.#forkedDetachNote
+          return (
+            terminalDescription(ws, opts.terminalPrimer, runTs, local()) + toolset.#forkedDetachNote
+          )
         },
         parameters: object({ command: { type: 'string' }, cwd: { type: 'string' } }, ['command']),
         call: guarded('terminal', async (args, call) => {
@@ -864,7 +894,11 @@ export class Toolset {
             command,
             holds,
             async (recorded, on) => {
+              // Only the home workspace may start a delegate. A scratch
+              // call can detach and outlive the turn that authorized it.
+              const commands = on === ws ? local(call.signal) : opts.terminalCommands
               const result = await on.terminal(command, {
+                ...(commands && { commands }),
                 runTs,
                 ...mark(recorded),
                 ...(cwd !== undefined && { cwd }),
@@ -1004,7 +1038,9 @@ export class Toolset {
         )
       }),
     })
-    if (opts.sessions !== undefined) {
+    if (opts.sessions && opts.sessionsInterface === 'terminal') {
+      this.bindTerminalSessions(opts.sessions, opts.runner)
+    } else if (opts.sessions !== undefined) {
       tools.push(
         this.sessionsTool(opts.sessions, opts.runner !== undefined ? { runner: opts.runner } : {}),
       )

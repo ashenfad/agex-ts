@@ -10,7 +10,8 @@ them on meaning rather than bytes, and browser-native: code runs in a
 Web Worker, storage is IndexedDB.
 
 > **Status:** pre-alpha. Rebuilt in October 2026 as layers matching the
-> Python side (kvgit, nontainer, agex); the packages release together.
+> Python side (kvgit, nontainer, agex). The shell and storage packages
+> release from the termish and kvgit repositories.
 > [`docs/design.md`](docs/design.md) has the decisions behind it, and
 > why.
 
@@ -21,7 +22,7 @@ Web Worker, storage is IndexedDB.
 | [`agex-ts`](packages/agex-ts) | The loop: sessions, typed tasks, agent-defined tasks, delegation and folding over a world, on any AI SDK model. |
 | [`@agex-ts/world`](packages/world) | The world: sessions as branches, the workspace, the code kernel, the tools, the turn, the inbox, delegation, the agent's git (`ws-git`), skills, compaction's record. nontainer's semantics. |
 | [`@agex-ts/kvgit`](https://github.com/ashenfad/kvgit/tree/main/ts) | Versioned key-value storage with branches, merges and sync, on the same Rust core as Python's kvgit; developed in [its own repository](https://github.com/ashenfad/kvgit). |
-| [`@agex-ts/termish`](packages/termish-ts) | A shell interpreter over an async filesystem protocol. |
+| [`@agex-ts/termish`](https://github.com/ashenfad/termish/tree/main/ts) | A shell interpreter over an async filesystem protocol, released alongside Python termish. |
 | [`@agex-ts/kvsql`](packages/kvsql) | SQLite in the browser on an OPFS file, with a kvgit changeset log for checkpoints and sync. |
 
 ## A taste

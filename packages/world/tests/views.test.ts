@@ -351,7 +351,7 @@ describe('attachments', () => {
       '/workspace/reviews/sub/deep.md:needle there',
     ])
     expect((await ws.terminal('find /workspace/reviews/sub')).stdout).toBe(
-      '/workspace/reviews/sub/deep.md\n',
+      '/workspace/reviews/sub\n/workspace/reviews/sub/deep.md\n',
     )
     expect((await ws.terminal('cd reviews && grep -r needle sub')).stdout).toBe(
       'sub/deep.md:needle there\n',

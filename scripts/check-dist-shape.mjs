@@ -5,7 +5,7 @@
  *
  * Catches regressions like:
  *  - tsup inlining a transitive dep that uses `createRequire('module')`
- *    (we hit this with fflate via termish-ts)
+ *    (we hit this with fflate via termish)
  *  - a Node-only sub-path leaking into a chunk that browser bundlers
  *    statically analyze (a SQLite backend's `node:sqlite` import, say)
  *
@@ -39,14 +39,13 @@ const FORBIDDEN = [
 // target-selected entry the browser graph simply never imports. Paths
 // are relative to the package root.
 const ALLOWLIST = {
-  'termish-ts': ['dist/fs/real.js'],
   // The world's Node kernel worker, reached only on the Node target.
   world: ['dist/worker.node.js'],
 }
 
 // Packages to scan. Anything not listed is skipped (e.g. the monorepo
 // root, examples).
-const PACKAGES = ['agex-ts', 'kvsql', 'termish-ts', 'world']
+const PACKAGES = ['agex-ts', 'kvsql', 'world']
 
 async function* walkJsFiles(dir) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {

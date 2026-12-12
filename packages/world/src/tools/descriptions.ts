@@ -16,9 +16,9 @@ its own filesystem). Supports pipes, redirects (> >> < 2> 2>&1),
 heredocs (cmd <<EOF ... EOF), && || ;, quoting, comments, $NAME
 variables, and these commands: ls, cat, echo, printf, head, tail, tee,
 grep, find, sed, awk, tr, sort, uniq, cut, wc, diff, xargs, tar, gzip, gunzip,
-zcat, zip, unzip, mkdir, cp, mv, rm, touch, pwd, cd, basename, dirname,
+zcat, zip, unzip, mkdir, rmdir, cp, mv, rm, touch, pwd, cd, basename, dirname,
 realpath, stat, du, file, test, seq, paste, comm, rev, md5sum, sha256sum,
-date, which, command, help. \`help\` lists them all; \`help NAME\` shows
+date, which, type, command, help. \`help\` lists them all; \`help NAME\` shows
 one's usage.
 No loops, functions or variable assignments: write those in
 run_ts. Each call starts at the workspace root, or in the directory its

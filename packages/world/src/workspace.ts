@@ -60,7 +60,7 @@ import {
 import { type KeyReader, WorldFS, writeWithParents } from './fs'
 import { Patterns, whyIgnored } from './ignore'
 import type { Inbox } from './inbox'
-import { DEFAULT_MAX_OBSERVATION, Kernel } from './kernel/kernel'
+import { DEFAULT_MAX_OBSERVATION, Kernel, type ScriptInput } from './kernel/kernel'
 import type { Image, SerializedError } from './kernel/messages'
 import { GONE, type LandPlan, planLand, shownKey } from './land'
 import {
@@ -90,6 +90,7 @@ import {
 } from './profile'
 import { Queue } from './queue'
 import { repr } from './repr'
+import { runTs } from './schedules/run-ts'
 import { Secrets } from './secrets'
 import { skillFS, skillName, skillsRoot } from './skills'
 import type { Store } from './store'
@@ -215,6 +216,8 @@ export interface ExecOptions extends CallMark {
    *  between calls: a `cd` lasts for the call that made it. */
   readonly cwd?: string
 }
+
+type TerminalOptions = ExecOptions & { readonly scheduled?: boolean }
 
 export interface CodeResult {
   /** What `console.log` and `console.info` printed, a line per call. */
@@ -730,20 +733,7 @@ export class Workspace {
     let ended: string
     let out: Awaited<ReturnType<Kernel['run']>>
     try {
-      const active = this.#queue.active
-      const call: HostCall = { ws: this.#asPartOf(() => active) }
-      // one read: the run's env and its secrets' names checked together
-      const config = this.configuration()
-      out = await this.#kernelFor().run(code, {
-        fs: entered,
-        cache: this.#cache,
-        env: { ...config.variables },
-        secrets: Object.keys(config.secrets).sort(),
-        hostObjects: this.#hostObjects,
-        values: this.#settings.profile.values ?? {},
-        call,
-        settings: this.#settings.profile.code ?? {},
-      })
+      out = await this.#evaluate(code, entered)
     } finally {
       ended = await this.#leaveCwd(entered)
     }
@@ -752,6 +742,38 @@ export class Workspace {
       ui === null ? { artifacts: [], notes: [] } : await writeUi(this.#top, this.root, ui)
     const commit = this.#wt === null ? null : await this.autoCommit({ tool: 'run_ts' })
     return { ...rest, commit, artifacts, uiNotes: notes, cwd: ended }
+  }
+
+  // A shell stage shares runCode's capabilities but owns a fresh
+  // worker. The surrounding terminal owns the call and its commit.
+  async #evaluate(code: string, entered: CallFS, script?: ScriptInput) {
+    const settings = this.#settings.profile.code ?? {}
+    const kernel = script ? new Kernel(settings) : this.#kernelFor()
+    const stop = () => kernel.close()
+    if (script?.signal.aborted) stop()
+    script?.signal.addEventListener('abort', stop, { once: true })
+    try {
+      const active = this.#queue.active
+      const call: HostCall = { ws: this.#asPartOf(() => active) }
+      // one read: the run's env and its secrets' names checked together
+      const config = this.configuration()
+      return await kernel.run(code, {
+        fs: entered,
+        ...(script && { script }),
+        cache: this.#cache,
+        env: { ...config.variables },
+        secrets: Object.keys(config.secrets).sort(),
+        hostObjects: this.#hostObjects,
+        values: this.#settings.profile.values ?? {},
+        call,
+        settings: script ? { ...settings, ui: false } : settings,
+      })
+    } finally {
+      if (script) {
+        script.signal.removeEventListener('abort', stop)
+        kernel.close()
+      }
+    }
   }
 
   /**
@@ -979,16 +1001,21 @@ export class Workspace {
    * that isn't a directory fails the call (exit code 1) without running
    * it.
    *
+   * `scheduled` enables pipefail and the run-ts command (the same
+   * worker capabilities as runCode) for this call alone.
    * `call` is the script's row in the call table, as for `runCode`.
    */
-  async terminal(command: string, opts: ExecOptions = {}): Promise<TerminalResult> {
+  async terminal(command: string, opts: TerminalOptions = {}): Promise<TerminalResult> {
     return this.#queue.run(
-      async () => this.#marked(opts, () => this.#terminal(command, opts.cwd)),
+      async () => this.#marked(opts, () => this.#terminal(command, opts)),
       this.#reentry,
     )
   }
 
-  async #terminal(command: string, cwd: string | undefined): Promise<TerminalResult> {
+  async #terminal(
+    command: string,
+    { cwd, scheduled = false, signal }: TerminalOptions,
+  ): Promise<TerminalResult> {
     this.#checkOpen()
     const entered = await this.#enterCwd(cwd)
     if (typeof entered === 'string') {
@@ -1000,11 +1027,32 @@ export class Workspace {
     let stdout = ''
     let stderr = ''
     let exitCode = 0
+    let truncated = false
+    let commands = this.#commands
+    if (scheduled && !commands.has('run-ts')) {
+      commands = new Map(commands)
+      commands.set(
+        'run-ts',
+        runTs(async (code, cwd, script) => {
+          const fs = await this.#enterCwd(cwd)
+          if (typeof fs === 'string') throw new TerminalError(fs)
+          try {
+            const out = await this.#evaluate(code, fs, script)
+            truncated ||= out.truncated
+            return out
+          } finally {
+            await this.#leaveCwd(fs)
+          }
+        }),
+      )
+    }
     try {
       stdout = await execute(command, entered, {
-        commands: this.#commands,
+        commands,
+        pipefail: scheduled,
         env: shellEnv(this.configuration(), this.root),
-        signal: controller.signal,
+        signal:
+          scheduled && signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       })
     } catch (e) {
       if (e instanceof ParseError) {
@@ -1027,7 +1075,7 @@ export class Workspace {
     }
     const ended = await this.#leaveCwd(entered)
     const limit = this.#settings.profile.code?.maxObservation ?? DEFAULT_MAX_OBSERVATION
-    const cut = stdout.length > limit || stderr.length > limit
+    const cut = truncated || stdout.length > limit || stderr.length > limit
     const commit = this.#wt === null ? null : await this.autoCommit({ tool: 'terminal' })
     return {
       stdout: stdout.slice(0, limit),

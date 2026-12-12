@@ -44,6 +44,9 @@ import { expand as expandPathname, hasMagic } from './pathglob'
 import { maskQuotes, unmaskAndUnquote } from './quote-masker'
 
 export interface ExecuteOptions {
+  /** Run downstream stages even after a command fails and keep the
+   *  rightmost nonzero status. Off by default. */
+  pipefail?: boolean
   /** Custom commands. Override builtins on name collision.
    *  Pass either a `Map` or a plain object; both are accepted. */
   commands?: ReadonlyMap<string, CommandHandler> | Readonly<Record<string, CommandHandler>>
@@ -98,6 +101,7 @@ export async function execute(
 }
 
 interface Run {
+  readonly pipefail: boolean
   readonly fs: FileSystem
   readonly commands: ReadonlyMap<string, CommandHandler>
   readonly signal: AbortSignal
@@ -159,6 +163,7 @@ export async function executeScript(
         commands,
         signal,
         env,
+        pipefail: opts.pipefail ?? false,
         lastExitCode,
         transcript,
       })
@@ -220,12 +225,13 @@ async function executePipeline(pipeline: Pipeline, run: Run): Promise<void> {
   const { fs, signal, env, lastExitCode, transcript } = run
 
   let currentInput: Uint8Array = EMPTY
-  // A `2>&1` failure that let the pipeline go on; it decides the
-  // pipeline's outcome only if it was the last stage's.
-  let mergedFailure: TerminalError | null = null
+  // With pipefail remember the rightmost failure. Otherwise only a
+  // last-stage failure survives the loop.
+  let pendingFailure: TerminalError | null = null
   const lastStage = pipeline.commands.length - 1
 
   for (let stage = 0; stage <= lastStage; stage++) {
+    if (!run.pipefail) pendingFailure = null
     const cmd = pipeline.commands[stage] as Pipeline['commands'][number]
     if (signal.aborted) throw new TerminalError('aborted', { exitCode: ABORTED })
 
@@ -238,7 +244,6 @@ async function executePipeline(pipeline: Pipeline, run: Run): Promise<void> {
     if (words.length === 0) {
       // The whole command expanded to nothing: a silent no-op.
       // Its redirects are not processed.
-      mergedFailure = null
       currentInput = EMPTY
       continue
     }
@@ -330,7 +335,7 @@ async function executePipeline(pipeline: Pipeline, run: Run): Promise<void> {
       // nothing, false) hands its output on and the pipeline goes on,
       // as bash's does without pipefail: `grep x f | wc -l` prints 0.
       // A failure with a diagnostic still stops it.
-      const silentMidStage = stage !== lastStage && !result?.stderr
+      const silentMidStage = !run.pipefail && stage !== lastStage && !result?.stderr
       if (result !== undefined && result.exitCode !== 0 && !silentMidStage) {
         throw commandFailure(name, result)
       }
@@ -339,7 +344,7 @@ async function executePipeline(pipeline: Pipeline, run: Run): Promise<void> {
         e instanceof TerminalError
           ? e
           : new TerminalError(`${name}: execution error: ${describeError(e)}`)
-      if (stderrRedirect === undefined) {
+      if (stderrRedirect === undefined && (!run.pipefail || stage === lastStage)) {
         await drainPartial()
         throw error
       }
@@ -352,8 +357,8 @@ async function executePipeline(pipeline: Pipeline, run: Run): Promise<void> {
     else if (result?.stderr) stderrText = withNewline(result.stderr)
 
     if (stderrRedirect === undefined) {
-      // A warning from a command that succeeded: a terminal shows it,
-      // but never feeds it to the next stage.
+      // Warnings and failures continued past are shown once, outside
+      // the pipe.
       if (stderrText) transcript.push(encode(stderrText))
     } else if (stderrRedirect.type === '2>&1') {
       // Merged into stdout, after what the command wrote: it joins the
@@ -372,15 +377,13 @@ async function executePipeline(pipeline: Pipeline, run: Run): Promise<void> {
       }
     }
 
-    // A failure whose stderr went to a file still stops the pipeline,
-    // silently: the redirect took its diagnostic. A `2>&1` failure lets
-    // it go on, so later stages see the merged text (`cmd 2>&1 | head`);
-    // as the last stage, it resurfaces after the loop.
-    if (failure !== null && stderrRedirect?.type !== '2>&1') {
+    // Without pipefail only a merged diagnostic lets a hard failure
+    // pass its output on. With pipefail every stage gets its input.
+    if (failure !== null && !run.pipefail && stderrRedirect?.type !== '2>&1') {
       await drainPartial()
       throw new TerminalError(failure.message, { exitCode: failure.exitCode, stderr: '' })
     }
-    mergedFailure = failure
+    if (failure !== null) pendingFailure = failure
 
     const output = stdout.value()
     if (outputRedirects.length > 0) {
@@ -393,11 +396,10 @@ async function executePipeline(pipeline: Pipeline, run: Run): Promise<void> {
 
   if (currentInput.byteLength > 0) transcript.push(currentInput)
 
-  // A `2>&1` failure in the last stage decides the pipeline's exit; its
-  // diagnostic already went with the merge, so the throw is silent.
-  if (mergedFailure !== null) {
-    throw new TerminalError(mergedFailure.message, {
-      exitCode: mergedFailure.exitCode,
+  // The diagnostic was already shown or redirected.
+  if (pendingFailure !== null) {
+    throw new TerminalError(pendingFailure.message, {
+      exitCode: pendingFailure.exitCode,
       stderr: '',
     })
   }

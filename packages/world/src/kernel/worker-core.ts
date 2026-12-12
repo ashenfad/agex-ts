@@ -427,6 +427,9 @@ async function run(msg: RunMessage): Promise<void> {
       host: Object.freeze({ ...host, fs, env, ...(cache !== undefined && { cache }) }),
       ...host,
       ...msg.values,
+      // The portable script API has no Node bindings. This is a
+      // convenience for scripts, not confinement of the worker.
+      ...(msg.script && { ...msg.script, process: undefined, require: undefined }),
       ...(msg.ui && { ui: {} }),
     }
     const registered: Record<string, unknown> = { host: bindings.host }
@@ -489,9 +492,19 @@ async function run(msg: RunMessage): Promise<void> {
     const getter = msg.ui ? '__ui.get = () => ui; ' : ''
     const fn = new AsyncFunction(...names, `${getter}return (async () => {${msg.code}\n})()`)
     const returned = await fn(...values)
+    if (msg.script && returned !== undefined) {
+      if (
+        typeof returned !== 'number' ||
+        !Number.isInteger(returned) ||
+        returned < 0 ||
+        returned > 255
+      ) {
+        throw new Error('expected an integer exit code from 0 to 255')
+      }
+    }
     if (returned !== undefined) value = show(returned)
   } catch (e) {
-    error = e
+    error = msg.script && e === null ? new Error('null') : e
   }
   let ui: UiHarvest | undefined
   if (msg.ui) {

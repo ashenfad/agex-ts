@@ -79,6 +79,48 @@ await ws.close() // stops its code worker: a Node process waits on it
   `CommitConflictError` only when the two changed the same thing in
   ways no merge rule settles.
 
+## Scheduled terminal scripts
+
+```ts
+await ws.files.write('check.ts', `
+  const lines = stdin.trim().split("\\n")
+  if (lines.includes(argv[0])) return 0
+  console.error("missing", argv[0])
+  return 7
+`)
+const result = await ws.terminal('echo blue | run-ts check.ts red 2>&1 | cat', {
+  scheduled: true,
+})
+// result.exitCode === 7, result.stdout === "missing red\n"
+```
+
+`scheduled: true` runs one terminal call now. It enables termish's
+`pipefail` (the rightmost failing command sets the pipeline status) and
+adds `run-ts` unless the profile already defines that command. Ordinary
+calls keep their existing commands and pipeline behavior.
+
+- `run-ts FILE [args...]` and `run-ts -e CODE [args...]` receive UTF-8
+  `stdin` with trailing newlines intact and an array `argv` of just the
+  arguments. `run-ts` or `run-ts - [args...]` consumes stdin as source,
+  so the program reads an empty string. Relative imports in a file
+  resolve from its directory. File operations start in the shell's cwd.
+- `console.log/info` write lines to stdout and `console.warn/error` to
+  stderr. Use shell redirects to capture warnings separately. Return an
+  integer from 0 to 255 to set the status. No return succeeds. Throwing
+  or returning an invalid status exits 1 with a diagnostic on stderr.
+- Each command starts a fresh kernel worker using the workspace's
+  filesystem, cache, host objects, variables and import policy. It uses
+  the kernel timeout and output limits even inside a pipe. The terminal
+  owns the commit. UI artifacts and images are outside this text bridge.
+  `ws.interrupt()` or aborting the scheduled call's signal stops a
+  running script with status 130.
+
+Enable this only where you would allow `runCode`. The entry script
+receives `undefined` for `process` and `require`. Worker isolation does
+not confine malicious code. In particular Node worker threads still
+have ambient Node access. Use trusted scripts or enforce confinement
+outside the worker.
+
 ## The kernel
 
 `ws.runCode(code)` runs TypeScript in a worker (a browser Web Worker,

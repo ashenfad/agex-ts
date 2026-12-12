@@ -31,6 +31,10 @@ The options:
 - **`env`:** the variables `$NAME` expands from, shared with commands as
   `ctx.env` (a change a command makes is visible after).
 - **`signal`:** an `AbortSignal`; an aborted script exits 130.
+- **`pipefail`** (default `false`) keeps downstream commands running
+  and uses the rightmost nonzero command status for the pipeline,
+  including for `$?`, `&&` and `||`. For example, `false | cat` exits 1
+  with this option. Redirect and expansion errors can still stop execution.
 - **`maxOutputChars`:** caps the transcript (and a `TerminalError`'s
   `partialOutput`), ending it with a marker that says how much was cut
   and how to read the rest.

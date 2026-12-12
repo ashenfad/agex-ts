@@ -65,7 +65,7 @@ describe('the policy', () => {
       await inbox.put('queued while it ran')
       await answer(inbox)
       const wake = new Wake()
-      wake.ended(status)
+      await wake.ended(status)
       expect(wake.on).toBe(false)
       expect(await wake.next(inbox)).toEqual({ kind: 'idle' }) // queued messages wait too
       await inbox.put('one after the stop')
@@ -79,7 +79,7 @@ describe('the policy', () => {
     const inbox = new Inbox()
     await answer(inbox)
     const wake = new Wake()
-    wake.ended('completed' satisfies RunStatus)
+    await wake.ended('completed' satisfies RunStatus)
     expect((await wake.next(inbox)).kind).toBe('woken')
   })
 
@@ -165,7 +165,7 @@ describe("taking a decision's notes as the turn's message", () => {
     await answer(here, 'first answer')
     const wake = new Wake()
     const decision = await wake.next(here)
-    expect(decision.kind !== 'idle' && decision.notes).toHaveLength(2)
+    expect('notes' in decision && decision.notes).toHaveLength(2)
     expect((await elsewhere.drain()).map((n) => n.text)).toEqual([
       'look at the logs',
       'first answer',
@@ -192,6 +192,11 @@ describe("taking a decision's notes as the turn's message", () => {
     expect(text).toBe(inbox.render(notes))
     expect(notes).toHaveLength(2)
     expect(await inbox.pending()).toEqual([])
+    expect(await inbox.delivered()).toEqual(notes)
+    await inbox.begin()
+    expect(await inbox.drain()).toEqual([])
+    await expect(wake.next(inbox)).rejects.toThrow(/ended/)
+    await wake.ended('completed')
     expect(await inbox.delivered()).toEqual([])
   })
 
@@ -248,5 +253,65 @@ describe("taking a decision's notes as the turn's message", () => {
     await inbox.put('and this?', { images: [{ png, label: 'sketch 2' }] })
     const [blind] = await wake.take(inbox, await wake.next(inbox), { vision: false })
     expect(blind).toContain('left out because this model takes no images')
+  })
+})
+
+describe('failed woken turns', () => {
+  it('requeues with a warning, backs off twice and reports three failures once', async () => {
+    let now = 10
+    const wake = new Wake(undefined, { now: () => now })
+    const inbox = new Inbox()
+    await answer(inbox)
+    expect(wake.left).toBeNull()
+    for (const delay of [60000, 300000, 0]) {
+      const decision = await wake.next(inbox)
+      expect(decision.kind).toBe('woken')
+      const [text] = await wake.take(inbox, decision)
+      if (now > 10) expect(text).toContain('failed after 2 tool calls')
+      await wake.ended('failed', { toolCalls: 2 })
+      expect(await inbox.pending()).toHaveLength(1)
+      if (delay) {
+        const wait = await wake.next(inbox)
+        expect(wait).toEqual({ kind: 'notYet', at: now + delay })
+        expect(await wake.take(inbox, wait)).toEqual(['', []])
+        now += delay
+      }
+    }
+    expect(await wake.next(inbox)).toMatchObject({ kind: 'spent', reason: 'failed', say: true })
+    expect(await wake.next(inbox)).toEqual({ kind: 'idle' })
+    wake.heard()
+    expect((await wake.next(inbox)).kind).toBe('woken')
+  })
+
+  it('waits for both the failure delay and a finite budget to regain', async () => {
+    let now = 0
+    const wake = new Wake(1, { regainEvery: 90000, now: () => now })
+    const inbox = new Inbox()
+    await answer(inbox)
+    await wake.next(inbox)
+    await wake.ended('failed')
+    expect(await wake.next(inbox)).toEqual({ kind: 'notYet', at: 90000 })
+    now = 90000
+    expect((await wake.next(inbox)).kind).toBe('woken')
+    await wake.ended('failed')
+    expect(await wake.next(inbox)).toEqual({ kind: 'notYet', at: 390000 })
+    await inbox.put('continue')
+    expect((await wake.next(inbox)).kind).toBe('message')
+    expect(wake.left).toBe(1)
+    for (const regainEvery of [0, Number.POSITIVE_INFINITY, -1, Number.NaN])
+      expect(() => new Wake(1, { regainEvery })).toThrow(/regainEvery/)
+  })
+
+  it('settles immediately when a principal arrives during a wake decision', async () => {
+    const inbox = new Inbox()
+    await answer(inbox)
+    const wake = new Wake()
+    const decision = await wake.next(inbox)
+    await inbox.put('resume')
+    await wake.take(inbox, decision)
+    expect(await inbox.delivered()).toEqual([])
+    await wake.ended('failed')
+    expect(wake.on).toBe(false)
+    expect(await inbox.pending()).toEqual([])
   })
 })

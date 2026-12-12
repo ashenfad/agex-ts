@@ -174,9 +174,22 @@ export class Store {
    * and leases of its own; `ws.inbox()` keeps one per workspace. `opts`
    * belong to the object returned, not to the notes.
    */
-  inbox(session: string, opts: Omit<InboxOptions, 'store'> = {}): Inbox {
+  inbox(
+    session: string,
+    opts: Omit<InboxOptions, 'store'> & { readonly root?: string } = {},
+  ): Inbox {
     checkSessionName(session)
-    return new Inbox({ ...opts, store: new KvInboxStore(this.#kv, session) })
+    return new Inbox({
+      ...opts,
+      store: new KvInboxStore(this.#kv, session),
+      scheduleOrigins: opts.scheduleOrigins ?? (() => this._scheduleOrigins(session, opts.root)),
+    })
+  }
+
+  /** @internal A malformed file still exists at head. */
+  async _scheduleOrigins(session: string, root = '/workspace'): Promise<Set<string>> {
+    const { specs, errors } = await this.schedules(session, { root })
+    return new Set([...specs.keys(), ...errors.keys()])
   }
 
   /**

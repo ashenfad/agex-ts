@@ -878,7 +878,7 @@ export class Workspace {
           `this workspace is a frozen view of commit ${this.#frozenAt}, not a live session, so it has no inbox: open the session itself, or name it with store.inbox(session)`,
         )
       }
-      this.#inbox = this.store.inbox(this.session)
+      this.#inbox = this.store.inbox(this.session, { root: this.root })
     }
     return this.#inbox
   }
@@ -942,6 +942,7 @@ export class Workspace {
           this.#stopped = t.status === 'cancelled' || t.status === 'interrupted' ? t : null
         },
         calls: () => this.#calls,
+        scheduleOrigins: () => this.store._scheduleOrigins(this.session, this.root),
       },
       runId,
       opts,

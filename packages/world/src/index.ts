@@ -231,6 +231,10 @@ export {
 export {
   type AttemptOptions,
   CALLS_LABEL,
+  SCHEDULE_LABEL,
+  WAKE_LABEL,
+  type ScheduleOrigins,
+  type ScheduleNoteOptions,
   WAKE_HINT,
   INBOX_PREFIX,
   Inbox,
@@ -258,7 +262,7 @@ export {
   split as splitNotes,
 } from './inbox'
 export { BEAT_EVERY, type Liveness, ORPHAN_AFTER, webLocks } from './liveness'
-export { type WakeDecision, WAKE_BUDGET, Wake } from './wake'
+export { type WakeDecision, type WakeOptions, WAKE_BUDGET, Wake } from './wake'
 export {
   CALLS_PREFIX,
   type Call,

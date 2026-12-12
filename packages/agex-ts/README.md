@@ -313,7 +313,10 @@ session of the asking agent.
   shared by every tab on the store). One that lands during a turn goes
   to the model with the next tool result, in a message of its own after
   the round's results; one that lands between turns waits for the next,
-  and `wake()` runs a turn that opens with it.
+  and `wake()` runs a turn that opens with it. Held notes, including
+  schedule reports, wait for a fresh turn. `say()` sends those notes
+  before the person's prompt. A failed wake returns its opening notes
+  to the inbox with a warning about the earlier attempt.
 - **A delegate can be asked again while it works.** A resume of a
   running delegate (`sessions ask` with `resume`, or
   `chat.sessions?.ask(task, { resume })`) reaches it at its next tool

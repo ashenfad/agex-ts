@@ -586,7 +586,7 @@ and `inbox.render(notes)` renders them, behind a visible mark.
   settled when the turn ends. A pending note taken back (`withdraw`, or
   `retire(ids)`, which ends notes in any state and returns where each
   was) ends withdrawn, so its producer can tell unread from read. A
-  settled or withdrawn note is remembered for a day (`doneTtl`), so a
+  settled or withdrawn note is remembered for seven days (`doneTtl`), so a
   retried `put` of its id doesn't bring it back. `onDelivered` hears of
   every delivery, and so does each `inbox.listen(fn)` until the function
   it returns is called (for an inbox someone else made).
@@ -616,7 +616,7 @@ and `inbox.render(notes)` renders them, behind a visible mark.
   `inbox.begin()` starts another, putting back what the last one
   delivered, each note where it stood: behind any note still pending
   from before it. `wake.take` takes what is pending into an attempt of
-  its own and settles it once rendered, so a tool result delivering at
+  its own, so a tool result delivering at
   the same moment races it and each note goes to exactly one of them.
   A shared inbox renews
   the deliveries it holds every 30 s; one nobody renewed for five
@@ -624,33 +624,67 @@ and `inbox.render(notes)` renders them, behind a visible mark.
   pending again, so a note a closed tab held is delivered rather than
   lost. A turn stuck for an hour (`maxHold`) lapses the same way.
 
-**The wake policy** decides what a session does once a turn ends,
-reading only what its inbox holds. It starts nothing: the host runs the
-turn it is told to.
+**Schedule delivery.** Use a stable fire ID for retries.
 
 ```ts
-const wake = new Wake() // a budget of 10 woken turns
-// after each turn:
-wake.ended(status)
-const decision = await wake.next(inbox)
-// 'message': the person said something; start a turn with it
-// 'woken': only answers and events wait; start a turn with turn.opening()
-// 'spent': they wait for the person; say so once (decision.say)
-const [text, notes] = await wake.take(inbox, decision) // as the turn's own message
+await inbox.putSchedule('Tests passed', {
+  origin: 'build', fire: fireId, label: 'ws-wake', command: 'check-build',
+})
 ```
 
-- **A principal note starts the next turn,** and refills the budget.
-- **Answers and events alone wake it,** `budget` turns at most before
-  the principal speaks again; `new Wake(0)` turns waking off.
-- **A stopped turn stays stopped:** after a turn that didn't complete,
-  nothing wakes the session, queued messages included, until the host
-  calls `wake.heard()` because the person sent something. A note in the
-  inbox doesn't do it, since it may have been queued before the stop.
-- **`take`** drains and settles what is pending, for a turn that sends
-  it as its own message: the answers and events rendered first, then the
-  principal's words, with the images named.
-- **`{refill: false}`** is for a delegate's loop, whose principal is its
-  parent: every woken turn counts. `untilSettled` runs on it.
+`putSchedule` records a fire receipt and updates the pending note in
+one transaction. It returns the note, or `null` for a duplicate fire.
+Each origin keeps its four most recent distinct texts with repeat
+counts and the latest images for each text. The default `ws-cron`
+frame reports a workspace event. The `ws-wake` frame identifies the
+command that supplied the text. A new fire during delivery starts a
+new group. If the earlier turn fails or its lease expires, the groups
+rejoin and keep all receipts. Receipts remain until `doneTtl` after
+the group settles or is withdrawn. Custom stores must support rows
+without bodies and atomic replacement of bodies and images.
+
+These notes and ordinary notes with `hold: true` wait for the next
+opening. `pending()` includes them. `pending({ includeHeld: false })`
+and tool-result drains skip them. Use `turn.opening()` for a wake or
+`turn.opening({ woken: false })` to take only held notes before a
+person's prompt. Lower-level hosts can use `inbox.drainOpening()`.
+At opening, a workspace inbox checks the schedule names at the current
+head. It withdraws held notes whose originating file is gone, unless
+`final: true`. Pass `{ root }` to `store.inbox` for a custom root or
+supply a `scheduleOrigins` callback to a standalone inbox.
+
+**Wake policy migration.** `new Wake()` now allows unlimited woken turns.
+Pass `new Wake(10)` for the previous cap, or `new Wake(0)` to disable
+automatic wakes. A schedule can keep triggering model calls indefinitely.
+Set a finite budget to limit that cost. `untilSettled` still defaults
+to ten wakes and charges even a delegate's parent messages.
+
+```ts
+const wake = new Wake(10, { regainEvery: 60_000 })
+// After each turn, before requesting another decision
+await wake.ended(status, { toolCalls })
+const decision = await wake.next(inbox)
+if (decision.kind === 'message' || decision.kind === 'woken') {
+  const [text, notes] = await wake.take(inbox, decision)
+  // Start a turn only when notes were taken. Send text and noteImages(notes).
+}
+```
+
+- A principal message refills the budget. A finite budget with
+  `regainEvery` earns one wake per interval in milliseconds, up to the cap.
+  `notYet.at` gives the earliest retry time in epoch milliseconds.
+- `take` settles principal messages immediately. Woken notes stay claimed
+  until **`await wake.ended(status, { toolCalls })`**. A failed wake
+  returns its notes with a warning naming the previous tool count.
+  Hosts using `turn.opening()` instead of `take` let `turn.end()`
+  handle the opening notes and still report the status to `wake.ended`.
+- Failed wakes retry after one minute and then five minutes. The third
+  consecutive failure stops waking. Announce `spent` when `say` is true.
+  Its `reason` is `failed` or `budget`. Cancellation, interruption and
+  a failed principal turn stop waking immediately. Call `wake.heard()`
+  when the person speaks again.
+- Keep one policy per session. The budget and retry clock live in memory.
+  The shared inbox persists notes and receipts independently of the policy.
 
 The conversation lives in the branch (`__conversation__/`): an index
 (the harness, the session, the runs in order, the session it was forked

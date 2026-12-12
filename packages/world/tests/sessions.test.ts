@@ -1432,6 +1432,21 @@ describe('stops', () => {
 })
 
 describe('untilSettled', () => {
+  it('keeps a finite default for a delegate hearing repeatedly from its parent', async () => {
+    const inbox = new Inbox()
+    const result = await untilSettled(
+      async () => {
+        await inbox.drain()
+        await inbox.put('again')
+        return 'done'
+      },
+      null,
+      inbox,
+      { prompt: 'go' },
+    )
+    expect(result).toMatchObject({ wakes: 10, notes: 1 })
+  })
+
   it('settles at once with nothing outstanding', async () => {
     const out = await untilSettled(async () => 'done', null, null, { prompt: 'go' })
     expect(out).toEqual({ reply: 'done', wakes: 0, unread: [], notes: 0, text: 'done' })

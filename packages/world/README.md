@@ -747,10 +747,12 @@ await ws.close()
   Checks more frequent than hourly run on a frozen view unless granted
   writes. A writable scratch may only remove its own file under `cron/`.
   A normal nonzero exit still lands permitted changes. Kills and
-  timeouts discard them. The latest conflicting fork stays for inspection.
+  timeouts discard them. The latest conflicting or lost fork stays for inspection.
   To stop a running fire, call `store.calls(session).kill(fireId(name, due))`.
-- `ws-wake TEXT` or `ws-wake -` buffers text for successful settlement.
-  Failures and losses report separately unless the file sets `notify=none`.
+- `ws-wake TEXT` or `ws-wake -` buffers text until landing succeeds,
+  even on a nonzero exit. A failed exit adds a failure report unless
+  the file sets `notify=none`. A loss discards the draft and reports
+  the loss alone, subject to the same setting.
   The sink receives a stable per-session id, origin, command, fire id,
   label, text and a final flag for a self-removal. Return true for a fresh
   alert and false for an existing receipt. Throwing or omitting the sink

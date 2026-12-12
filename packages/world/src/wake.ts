@@ -150,7 +150,7 @@ export class Wake {
     const failedWake = (opts.woken ?? this.#woken) && status === 'failed'
     if (this.#taken) {
       const { inbox, attempt } = this.#taken
-      if (failedWake) await inbox._requeue({ attempt, toolCalls: opts.toolCalls ?? 0 })
+      if (failedWake) await inbox._requeue({ attempt, toolCalls: opts.toolCalls ?? null })
       else await inbox.settle({ attempt })
       this.#taken = null
     }

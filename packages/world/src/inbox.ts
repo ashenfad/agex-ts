@@ -1132,7 +1132,9 @@ export class Inbox {
    *  thrown away after delivery; how many moved. Each goes back where it
    *  stood: ahead of what was queued since, because it was said first,
    *  and behind any note still pending from before it. */
-  async _requeue(opts: AttemptOptions & { readonly toolCalls?: number } = {}): Promise<number> {
+  async _requeue(
+    opts: AttemptOptions & { readonly toolCalls?: number | null } = {},
+  ): Promise<number> {
     const of = opts.attempt ?? this.#attempt
     try {
       return await this.#change(async (rows, read) => {
@@ -1140,7 +1142,8 @@ export class Inbox {
         const added = new Map<string, Note>()
         if (opts.toolCalls !== undefined) {
           const calls = opts.toolCalls
-          const redelivered = `Re-delivered. An earlier turn that saw this failed after ${calls} tool call${calls === 1 ? '' : 's'}. Check what it already did before acting again.`
+          const after = calls === null ? '' : ` after ${calls} tool call${calls === 1 ? '' : 's'}`
+          const redelivered = `Re-delivered. An earlier turn that saw this failed${after}. Check what it already did before acting again.`
           for (const [id, note] of await read(ids)) added.set(id, { ...note, redelivered })
         }
         putBack(rows, ids)

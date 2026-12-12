@@ -75,6 +75,9 @@ export interface TurnOptions {
 }
 
 export interface EndOptions {
+  /** Calls dispatched by the harness, including tools without a call-table row.
+   *  Omit when unknown. Used in the retry warning for a failed wake. */
+  readonly toolCalls?: number
   /** The run's body, in the harness's format, stored under its id. */
   readonly body?: unknown
   /** The harness's record of the session: a value, or null to delete
@@ -321,14 +324,14 @@ export class Turn {
             await this.inbox
               ?._requeue()
               .catch((r) => warn('requeueing what the turn delivered failed', r))
-            await this.#finishOpening(status, false)
+            await this.#finishOpening(status, false, opts.toolCalls)
             throw e
           }
         }
         // A settle that fails leaves the notes delivered under an attempt
         // nobody renews any more: they lapse and are delivered again.
         await this.inbox?.settle().catch((e) => warn('settling what the turn delivered failed', e))
-        await this.#finishOpening(status, true)
+        await this.#finishOpening(status, true, opts.toolCalls)
         const runId = this.#runId
         const info: CommitInfo = {
           tool: 'turn',
@@ -345,20 +348,15 @@ export class Turn {
     }
   }
 
-  async #finishOpening(status: RunStatus, stored: boolean): Promise<void> {
+  async #finishOpening(status: RunStatus, stored: boolean, toolCalls?: number): Promise<void> {
     if (!this.inbox || !this.#openings.size) return
-    let toolCalls = 0
-    if (status === 'failed' && [...this.#openings.values()].includes(true)) {
-      const calls = await this.#host
-        .calls()
-        ?.calls()
-        .catch((e) => warn('counting calls for a failed turn failed', e))
-      if (calls) toolCalls = calls.filter((c) => c.scope === this.scope).length
-    }
     for (const [attempt, woken] of this.#openings) {
       try {
         if (!stored || (status === 'failed' && woken)) {
-          await this.inbox._requeue({ attempt, ...(woken && status === 'failed' && { toolCalls }) })
+          await this.inbox._requeue({
+            attempt,
+            ...(woken && status === 'failed' && { toolCalls: toolCalls ?? null }),
+          })
         } else await this.inbox.settle({ attempt })
       } catch (error) {
         warn('finishing opening notes failed', error)

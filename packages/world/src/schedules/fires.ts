@@ -7,7 +7,7 @@ import { checkSessionName } from '../names'
 import { joinPath } from '../path'
 import { type Profile, commandFactory, makeCommands } from '../profile'
 import type { Workspace } from '../workspace'
-import type { ScheduleHold, ScheduleSpec } from './definitions'
+import { type ScheduleHold, type ScheduleSpec, expired } from './definitions'
 import {
   type FireRecord,
   type FireResult,
@@ -55,6 +55,7 @@ function admission(
       ? skip(`invalid schedule: ${invalid}`)
       : outcome('gone', 'schedule file is gone', missed)
   if (!manual) {
+    if (expired(spec, now)) return skip('schedule has expired')
     if ((spec.at === null && spec.since !== null && due < spec.since) || !spec.matches(due))
       return skip('stale schedule time')
     if (spec.at !== null && now > spec.at + spec.late)
@@ -209,6 +210,7 @@ async function execute(
   last: number | null,
   started: number,
   now: number,
+  clock: () => number,
 ) {
   const { id } = live
   const { base, missed, name } = fire
@@ -250,9 +252,21 @@ async function execute(
     if (spec.canWrite) await live._moved(scratch.session)
     scratch._fireTemp(tempPath(ws), ws.session)
     live._bind(() => scratch?.interrupt())
+    // An edit during admission can shorten the window. Keep the pinned
+    // command, but never start it past either cutoff.
+    let current = spec
+    if (!fire.manual && (await ws.store.repo.branches.get(ws.session)) !== base) {
+      const revised = (await ws.store.schedules(ws.session, { root: ws.root })).specs.get(name)
+      if (revised?.state !== 'active')
+        return outcome('skipped', 'schedule was stopped', missed, base)
+      current = revised
+    }
     const row = await table.get(id)
     if (row.state !== 'running' || row.owner !== table.owner) return lost()
     if (live.killed || row.killRequested || left() <= 0) return interrupted()
+    const start = clock()
+    if (!fire.manual && (expired(spec, start) || expired(current, start)))
+      return outcome('skipped', 'schedule has expired', missed, base)
     const out = await scratch.terminal(fire.command, {
       scheduled: true,
       cwd: ws.root,
@@ -375,6 +389,10 @@ export async function runFire(
 ): Promise<FireResult> {
   const started = performance.now()
   const now = options.now ?? Date.now() / 1000
+  const clock =
+    options.now === undefined
+      ? () => Date.now() / 1000
+      : () => now + (performance.now() - started) / 1000
   const manual = options.manual ?? false
   const missed = manual ? 0 : (options.missed ?? 0)
   if (!Number.isSafeInteger(missed) || missed < 0)
@@ -444,7 +462,7 @@ export async function runFire(
       const result =
         reason !== null
           ? outcome('skipped', reason, missed)
-          : await execute(ws, table, live, fire, spec, claimed.last, started, now)
+          : await execute(ws, table, live, fire, spec, claimed.last, started, now, clock)
       const row = await finish(table, id, result, live.fork)
       if (!row?.fire.result)
         return { ...outcome('lost', 'fire lease lapsed', missed, fire.base), wake }

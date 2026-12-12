@@ -15,6 +15,8 @@ export interface ScheduleSpec extends ScheduleTiming {
   readonly path: string
   readonly home: string | null
   readonly since: number | null
+  /** Exclusive cutoff for automatic starts, in Unix seconds. */
+  readonly until: number | null
   readonly when: string
   readonly command: string
   readonly tz: string
@@ -32,6 +34,7 @@ export interface ScheduleSpec extends ScheduleTiming {
 const keys = new Set([
   'home',
   'since',
+  'until',
   'tz',
   'notify',
   'overlap',
@@ -131,6 +134,10 @@ export async function parseSchedule(
   if (!when.startsWith('@at ') && options.has('late'))
     throw new RangeError('late applies only to @at')
   const timing = parseScheduleTiming(when, tz)
+  const end = options.get('until')
+  if (end !== undefined && timing.at !== null)
+    throw new RangeError('until applies only to recurring schedules')
+  const until = end === undefined ? null : parseTime(end, new ScheduleZone(tz))
   const gap = timing.shortestGapSeconds
   const limit = options.get('timeout')
   const timeout =
@@ -144,6 +151,7 @@ export async function parseSchedule(
     path: `cron/${name}.cron`,
     home,
     since,
+    until,
     when,
     command,
     tz,
@@ -157,6 +165,16 @@ export async function parseSchedule(
     state: home !== session ? 'not enabled here' : paused ? 'paused' : 'active',
     canWrite: writes || gap === null || gap >= 3600,
   }
+}
+
+export function expired(spec: ScheduleSpec, now: number) {
+  return spec.until !== null && now >= spec.until
+}
+
+// Keep the raw calendar cadence for run deadlines and catch-up windows.
+export function nextNominal(spec: ScheduleSpec, now: number) {
+  const due = spec.nextAfter(spec.at === null ? Math.max(now, spec.since ?? now) : now)
+  return due !== null && expired(spec, due) ? null : due
 }
 
 /** Rewrite a validated schedule for adoption or resume. The caller commits it. */

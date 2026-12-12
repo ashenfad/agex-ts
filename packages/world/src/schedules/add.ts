@@ -1,6 +1,13 @@
 import { isSessionName } from '../names'
 import { basename } from '../path'
-import { type ScheduleSpec, duration, lineBreak, parseSchedule, serialize } from './definitions'
+import {
+  type ScheduleSpec,
+  duration,
+  lineBreak,
+  nextNominal,
+  parseSchedule,
+  serialize,
+} from './definitions'
 import { parseScheduleTiming } from './timing'
 import { DAY, ScheduleZone, parseTime } from './zone'
 
@@ -46,7 +53,14 @@ function scriptName(command: string) {
 
 function parseAdd(args: string[], once: boolean) {
   const opts = new Map<string, string>()
-  const valued = ['name', 'tz', 'notify', 'overlap', 'timeout', once ? 'late' : 'every']
+  const valued = [
+    'name',
+    'tz',
+    'notify',
+    'overlap',
+    'timeout',
+    ...(once ? ['late'] : ['every', 'until']),
+  ]
   while (args[0]?.startsWith('--')) {
     const flag = args.shift() as string
     if (flag === '--') break
@@ -102,11 +116,15 @@ export async function definition(
   const zone = new ScheduleZone(tz)
   let suggested: string
   let when: string
+  function future(value: string, option: string) {
+    const delay = value.startsWith('+') ? duration(value.slice(1)) : null
+    if (delay === 0) throw new RangeError(`a relative ${option} delay must be positive`)
+    const at = delay === null ? parseTime(value, zone) : Math.ceil(now + delay)
+    if (at <= now) throw new RangeError(`${option} needs a time in the future`)
+    return at
+  }
   if (once) {
-    const delay = input.startsWith('+') ? duration(input.slice(1)) : null
-    if (delay === 0) throw new RangeError('a relative ws-at delay must be positive')
-    const at = delay === null ? parseTime(input, zone) : Math.ceil(now + delay)
-    if (at <= now) throw new RangeError('ws-at needs a time in the future')
+    const at = future(input, 'ws-at')
     const stamp = localTime(at, zone)
     when = `@at ${stamp}`
     suggested = `at-${stamp.slice(0, 19).replace(/\D/g, '')}`
@@ -117,6 +135,8 @@ export async function definition(
     if (when.startsWith('@at')) throw new RangeError('use ws-at for a one-shot')
     // Validate WHEN on its own so an extra field cannot become part of COMMAND.
     parseScheduleTiming(when, tz)
+    const until = opts.get('until')
+    if (until !== undefined) opts.set('until', localTime(future(until, '--until')))
     suggested = scriptName(command)
   }
   const chosen = opts.get('name')
@@ -136,6 +156,8 @@ export async function definition(
   ])
   const lines = [`${when}  ${command}`]
   const parsed = await parseSchedule(name, serialize(header, lines), home)
+  if (parsed.until !== null && nextNominal(parsed, now) === null)
+    throw new RangeError('no run falls before --until')
   header.set('timeout', span(parsed.timeout))
   const contents = serialize(header, lines)
   return { contents, spec: await parseSchedule(name, contents, home) }
@@ -145,9 +167,10 @@ export function describe(spec: ScheduleSpec, now: number) {
   const mode = spec.canWrite ? 'may write files' : 'read-only files'
   const lines = [`${spec.name} — ${spec.path}`, `${spec.when} (${spec.tz}) — ${mode}`]
   const zone = new ScheduleZone(spec.tz)
+  if (spec.until !== null) lines.push(`until ${localTime(spec.until, zone)} (exclusive)`)
   let cursor = now
   for (let i = 0; i < 3; i++) {
-    const due = spec.nextAfter(cursor)
+    const due = nextNominal(spec, cursor)
     if (due === null) break
     lines.push(`  ${localTime(due, zone)} (in ${span(Math.ceil(due - now))})`)
     cursor = due

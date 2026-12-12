@@ -8,7 +8,7 @@ import { joinPath } from '../path'
 import { Queue } from '../queue'
 import type { Store } from '../store'
 import type { Workspace } from '../workspace'
-import type { ScheduleHold, ScheduleSpec } from './definitions'
+import { type ScheduleHold, type ScheduleSpec, expired } from './definitions'
 import { type FireResult, claim, inboxAlerts, outcome, recover } from './fire-records'
 import { delegate, fireId, occurrence, runFire } from './fires'
 import type { ScheduleSnapshot } from './read'
@@ -58,7 +58,7 @@ function* occurrences(
     if (spec.at <= now && now <= spec.at + spec.late) yield { due: spec.at, missed: 0 }
     return
   }
-  if (spec.since === null || now < cursor) return
+  if (expired(spec, now) || spec.since === null || now < cursor) return
   const start = Math.max(cursor, spec.since)
   const latest = spec.previousAt(now)
   if (latest === null || latest <= start) return
@@ -186,7 +186,8 @@ export class Scheduler {
   }
 
   /** Reconcile and dispatch, without waiting for commands. Time is Unix seconds. */
-  async tick(now = Date.now() / 1000): Promise<ScheduledFire[]> {
+  async tick(at?: number): Promise<ScheduledFire[]> {
+    const now = at ?? Date.now() / 1000
     if (this.#closed) throw new WorldError('scheduler is closed')
     if (!Number.isFinite(new Date(now * 1000).getTime()))
       throw new RangeError('now must be a finite timestamp in the Date range')
@@ -208,7 +209,7 @@ export class Scheduler {
         const table = ws.store.calls(ws.session)
         const release = ws._holdClose()
         try {
-          await this.#poll(ws, table, now, fires)
+          await this.#poll(ws, table, now, fires, at)
         } catch (error) {
           if (error instanceof UnknownBranchError) this.#states.delete(ws)
           else warn(`schedule poll failed for ${ws.session}`, error)
@@ -240,7 +241,7 @@ export class Scheduler {
     }
   }
 
-  async #poll(ws: Workspace, table: CallTable, now: number, fires: ScheduledFire[]) {
+  async #poll(ws: Workspace, table: CallTable, now: number, fires: ScheduledFire[], at?: number) {
     const { session, store } = ws
     const initial = await table.records.rows()
     if (!(await store.exists(session)) || (await delegate(ws, initial))) {
@@ -327,7 +328,8 @@ export class Scheduler {
       if (spec.at === null) safe = Math.min(safe, Math.max(cursor, due - 1))
       const result = runFire(ws, name, {
         due,
-        now,
+        // Let live clocks sample time again after queuing and policy checks.
+        ...(at !== undefined && { now: at }),
         missed,
         alert,
         ...(this.#options.hold && { hold: this.#options.hold }),

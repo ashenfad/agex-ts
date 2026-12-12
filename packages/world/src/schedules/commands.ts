@@ -5,7 +5,14 @@ import { joinPath } from '../path'
 import { commandFactory } from '../profile'
 import type { Workspace } from '../workspace'
 import { Usage, definition, describe, localTime, schedulePath } from './add'
-import { type ScheduleHold, adoptSchedule, parseSchedule, pauseSchedule } from './definitions'
+import {
+  type ScheduleHold,
+  adoptSchedule,
+  expired,
+  nextNominal,
+  parseSchedule,
+  pauseSchedule,
+} from './definitions'
 import type { FireCall } from './fire-records'
 import { delegate, fireId, testSchedule } from './fires'
 import { readScheduleFiles } from './read'
@@ -28,6 +35,8 @@ const help = {
 Use five cron fields or a macro like @hourly. Quote WHEN and COMMAND
 separately. Single quotes defer $CRON_DUE and $CRON_FIRE until the run.
 Options: --name NAME --tz ZONE --notify fail|none --overlap skip --timeout DURATION --writes
+Use --until +2h or --until 2026-12-24T17:00 to stop automatic starts
+at that time, including catch-up. Running commands can finish.
 Runs at least an hour apart may write files by default. More frequent
 runs have read-only files unless you pass --writes.
 ls lists all schedules. ws-at -l lists only one-shots. The next successful
@@ -116,9 +125,9 @@ function preview(status: ScheduleInspection, state: string, now: number, limit: 
   const lines = [`${spec.name}  ${spec.tz}  ${state}`]
   const claimed = spec.at !== null && running?.id === fireId(spec.name, spec.at)
   if (status.state !== 'done' && !claimed) {
-    let cursor = spec.at === null ? Math.max(now, spec.since ?? now) : now
+    let cursor = now
     for (let i = 0; i < limit; i++) {
-      const due = spec.nextAfter(cursor)
+      const due = nextNominal(spec, cursor)
       if (due === null) break
       lines.push(localTime(due, zone))
       cursor = due
@@ -235,6 +244,8 @@ class Commands {
       ctx.stdout.write(out.stdout)
       return { exitCode: out.exitCode, stderr: out.stderr }
     }
+    if (expired(spec, this.now))
+      throw new Error(`${name} is done. Edit until in ${path} to extend it.`)
     const pause = sub === 'pause'
     if (!pause) {
       const reason = await this.options.hold?.(this.home, spec)
@@ -317,8 +328,10 @@ class Commands {
         : '-'
       const today = [...counts].map(([state, n]) => `${n} ${state}`).join(', ') || '-'
       const summary = last?.fire.result?.summary
+      const when =
+        spec.until === null ? spec.when : `${spec.when} until ${localTime(spec.until, zone)}`
       lines.push(
-        `${name}  ${spec.when}  ${state}  ${upcoming}  ${recent}  ${today}  ${spec.command}${summary ? `  [${summary}]` : ''}`,
+        `${name}  ${when}  ${state}  ${upcoming}  ${recent}  ${today}  ${spec.command}${summary ? `  [${summary}]` : ''}`,
       )
     }
     if (!lines.length) return once ? 'no one-shot schedules\n' : 'no schedules\n'

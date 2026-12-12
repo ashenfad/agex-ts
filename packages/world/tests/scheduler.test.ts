@@ -7,6 +7,7 @@ import {
   type Workspace,
   fireId,
   runFire,
+  scheduleStatuses,
 } from '../src/index'
 import { newKV } from './backends'
 
@@ -50,6 +51,88 @@ function gate() {
 afterEach(async () => {
   vi.restoreAllMocks()
   for (const ws of opened.splice(0)) await ws.close()
+})
+
+it('skips catch-up when reopened at or after the exclusive end', async () => {
+  const { ws, kv } = await setup()
+  await write(ws, 'watch', 'touch ran', '*/5 * * * *', 'writes=true until=2026-01-01T00:02Z')
+  const first = new Scheduler([ws])
+  expect(await first.tick(due - 60)).toEqual([])
+  await first.close()
+  const other = await open(await Store.open(kv))
+  const clock = new Scheduler([other])
+  expect(await clock.tick(due + 120)).toEqual([])
+  expect(await clock.tick(due + 180)).toEqual([])
+  const status = (await scheduleStatuses(other, { now: due + 120 })).schedules.get('watch')
+  expect(status).toMatchObject({ state: 'done', nextDue: null, history: [] })
+  expect(await runFire(other, 'watch', { due, now: due + 120 })).toMatchObject({
+    state: 'skipped',
+    wake: false,
+    error: 'schedule has expired',
+  })
+  expect(await other.files.exists('ran')).toBe(false)
+  expect(await other.inbox().pending()).toEqual([])
+  await clock.close()
+})
+
+it('rechecks the cutoff after a delayed admission and a concurrent edit', async () => {
+  const { ws } = await setup()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(due * 1000)
+  for (const name of ['slow', 'edited']) {
+    await write(ws, name, 'touch ran', '@hourly', 'until=2026-01-01T00:02Z')
+    let checks = 0
+    now.mockReturnValue(due * 1000)
+    const result = await runFire(ws, name, {
+      due,
+      hold: async () => {
+        if (++checks === 2) {
+          if (name === 'slow') now.mockReturnValue((due + 120) * 1000)
+          else await write(ws, name, 'touch ran', '@hourly', 'until=2026-01-01T00:00Z')
+        }
+        return null
+      },
+    })
+    expect(result).toMatchObject({ state: 'skipped', error: 'schedule has expired' })
+    expect(await ws.files.exists('ran')).toBe(false)
+  }
+})
+
+it('lets an admitted run finish and keeps its claim when the end is extended', async () => {
+  const started = gate()
+  const blocked = gate()
+  const { ws } = await setup({
+    commands: {
+      block: async () => {
+        started.release()
+        await blocked.pending
+      },
+    },
+  })
+  const job = (end: string) =>
+    write(ws, 'watch', 'block && echo ok >> result', '@hourly', `until=${end}`)
+  await job('2026-01-01T00:02Z')
+  const clock = new Scheduler([ws])
+  await clock.tick(due - 10)
+  const fires = await clock.tick(due)
+  try {
+    await started.pending
+    expect(await clock.tick(due + 120)).toEqual([])
+    expect((await scheduleStatuses(ws, { now: due + 120 })).schedules.get('watch')).toMatchObject({
+      state: 'running',
+      nextDue: null,
+    })
+  } finally {
+    blocked.release()
+  }
+  expect(await results(fires)).toMatchObject([{ state: 'ok' }])
+  expect((await scheduleStatuses(ws, { now: due + 120 })).schedules.get('watch')?.state).toBe(
+    'done',
+  )
+  await job('2026-01-01T02:02Z')
+  expect((await runFire(ws, 'watch', { now: due + 120, due })).state).toBe('duplicate')
+  expect(await results(await clock.tick(due + 3600))).toMatchObject([{ state: 'ok' }])
+  expect(await ws.files.readText('result')).toBe('ok\nok\n')
+  await clock.close()
 })
 
 it('uses committed definitions, keeps unrelated edits cheap and observes a new schedule at the next tick', async () => {

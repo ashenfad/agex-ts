@@ -1,5 +1,30 @@
 # agex-ts
 
+## 0.14.0
+
+### Minor Changes
+
+- 6e7d794: Added scheduled terminal calls with pipefail and fresh TypeScript workers that receive stdin and arguments and return an exit status.
+
+  **Breaking shell changes** from [termish 0.5.0](https://github.com/ashenfad/termish/releases/tag/v0.5.0) also apply to ordinary terminals. `find` now includes its starting path. Use `-mindepth 1` to list only descendants. The parser rejects unterminated quotes, `;;` and `<<<`.
+
+### Patch Changes
+
+- fd41540: **A stopped turn waits for the calls it killed:** once the call it was cut off in ends, the turn waits for its calls still running on forks to end before storing its run, so a change already landing when the stop came lands ahead of the turn's end commit.
+- cb1d195: **Breaking changes for wake hosts.** `new Wake()` is unbounded and `WAKE_BUDGET`, `budget` and `left` use `null` for that state. Use `new Wake(10)` to retain the previous cap. Delegate loops still default to ten wakes. Await `wake.ended(status, { toolCalls })` after each turn. A woken `take` holds its own attempt until then. Handle the new `notYet` decision using its epoch-millisecond `at` and check `spent.reason` for budget exhaustion or repeated failures.
+
+  Schedule notes wait for turn opening. The inbox groups recent fire texts and images by origin and records each fire atomically. The default retention window after settlement or withdrawal increases to seven days. Custom inbox stores must support replacement of note bodies and receipt rows without bodies. The agent also includes held notes before a new prompt and retries failed wake openings with a warning about prior tool calls.
+
+- Updated dependencies [4450f1e]
+- Updated dependencies [cb1d195]
+- Updated dependencies [6e7d794]
+- Updated dependencies [fa66f7c]
+- Updated dependencies [3d51b34]
+- Updated dependencies [2c43b97]
+- Updated dependencies [bf5e0c6]
+- Updated dependencies [8f8184c]
+  - @agex-ts/world@0.9.0
+
 ## 0.13.0
 
 ### Minor Changes

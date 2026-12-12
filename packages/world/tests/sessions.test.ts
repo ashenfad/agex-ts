@@ -209,6 +209,34 @@ describe('ws-sessions', () => {
     await sessions.close()
   })
 
+  it('retains quiet reports without sending notes or writing into the pipeline', async () => {
+    const sessions = helper({
+      run: (_name, task) => {
+        if (task.startsWith('fail')) throw new Error('NOTHING')
+        return 'NOTHING\r\nNo changes.'
+      },
+    })
+    const run = shell(sessions)
+    parent.plane('studio').set('turn', { id: 'metadata' })
+    const out = await run('ws-sessions ask --allow-nothing --name check --wait review | wc -c')
+    expect(out.text.trim()).toBe('0')
+    expect((await sessions.result('check')).status).toBe('nothing')
+    expect((await run('ws-sessions result check')).text).toContain('No changes.')
+    await run('ws-sessions ask --allow-nothing --name later review')
+    await idle(sessions)
+    await sessions.calls.reconcile()
+    expect(await sessions.inbox.pending()).toEqual([])
+    expect((await sessions.list()).map((j) => j.status)).toEqual(['nothing', 'nothing'])
+    await run('ws-sessions ask --resume later review')
+    await idle(sessions)
+    expect((await sessions.result('later')).status).toBe('answered')
+    await run('ws-sessions ask --name broken --allow-nothing fail')
+    await idle(sessions)
+    expect((await sessions.result('broken')).status).toBe('failed')
+    expect(await sessions.inbox.pending()).toHaveLength(2)
+    await sessions.close()
+  })
+
   it('rejects malformed asks, skips empty pipelines and never grants the command to other terminals', async () => {
     const sessions = helper(halfDone)
     const run = shell(sessions)

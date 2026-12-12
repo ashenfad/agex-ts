@@ -614,6 +614,16 @@ export class Workspace {
     return this.#wt !== null && !this.#wt.status().clean
   }
 
+  /** @internal Only file edits matter to a delegate's view. In particular,
+   * a turn's own conversation and an embedder's metadata may be pending. */
+  _pendingFiles(): boolean {
+    const status = this.#wt?.status()
+    return (
+      status !== undefined &&
+      [...status.updated, ...status.removed].some((key) => key.startsWith(FILE_PREFIX))
+    )
+  }
+
   /** The session's settings as they are now, which a fork's child
    *  inherits. */
   get settings(): WorkspaceSettings {

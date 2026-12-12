@@ -372,7 +372,10 @@ Set `sessionsInterface: 'terminal'` alongside the helper to expose
 `agent.session(ws, { sessions: true, toolOptions: { sessionsInterface: 'terminal' } })`.
 For example, `cat brief.md | ws-sessions ask --name scout -` starts a
 delegate. Use `--wait` to collect the answer in the pipeline, or let
-it arrive as a note. `ws-sessions --help` lists the remaining commands.
+it arrive as a note. With `--allow-nothing`, a first line of `NOTHING`
+keeps the answer in `ws-sessions result NAME` without sending a note
+or printing anything with `--wait`. Failures still surface. See
+`ws-sessions --help` for the remaining commands.
 A delegate sees the home session's last commit. Finish edits in a separate
 call first. Like ws-git, commands naming ws-sessions run on the home
 workspace even with `calls: 'fork'`. Bare workspace terminals and

@@ -293,6 +293,9 @@ export interface AskOptions {
   /** Wait for the job to stop running and return its answer, rather
    *  than the job. */
   readonly wait?: boolean
+  /** Allow a first line of NOTHING or an explicit nothing status to
+   * retain the answer without posting a note. Applies to this run only. */
+  readonly allowNothing?: boolean
   /** Stop waiting: an aborted wait throws the signal's reason, and the
    *  job runs on, its answer coming back as a note as an ask's without
    *  `wait` does. */
@@ -653,12 +656,13 @@ export class Sessions {
     // `inherit: 'fresh'` is what every resume is, so only 'full' shapes.
     // A runner says how a run this ask starts would run, and the tool
     // passes its embedder's on every call: the run in flight keeps its own.
-    const shaping = (['paths', 'inherit', 'forkFrom', 'budget'] as const).filter(
+    const shaping: string[] = (['paths', 'inherit', 'forkFrom', 'budget'] as const).filter(
       (key) =>
         opts[key] !== undefined &&
         opts[key] !== null &&
         !(key === 'inherit' && opts[key] === 'fresh'),
     )
+    if (opts.allowNothing) shaping.push('allowNothing')
     for (let attempt = 0; attempt < MINT_TRIES; attempt++) {
       const sent = await this.#send(task, resume, opts, shaping)
       if (sent !== null) return sent
@@ -731,6 +735,7 @@ export class Sessions {
         runner,
         source,
         started,
+        allowNothing: opts.allowNothing === true,
       })
     } catch (e) {
       // The turn that asked was stopped while the child was being
@@ -781,7 +786,13 @@ export class Sessions {
     origin: readonly [string, string] | null,
     base: string | null,
     budget: unknown,
-    opts: { resuming: boolean; runner: SessionRunner; source: string | null; started: number },
+    opts: {
+      resuming: boolean
+      allowNothing: boolean
+      runner: SessionRunner
+      source: string | null
+      started: number
+    },
   ): Promise<Job> {
     this.#checkOpen()
     if (this.#busy.has(name)) throw new InFlight(this.#stillRunning(name))
@@ -842,7 +853,7 @@ export class Sessions {
       token,
       this.#table.adopt(installed.rowId, () => this.#killRun(name, token)),
     )
-    this.#start(name, task, budget, token, opts.runner, installed.base)
+    this.#start(name, task, budget, token, opts.runner, installed.base, opts.allowNothing)
     // a kill between the row and its live handle found no handle to
     // reach, and left its request in the row
     const row = runRow(await this.#rows(), name, run)
@@ -858,12 +869,22 @@ export class Sessions {
     token: number,
     runner: SessionRunner,
     base: string | null,
+    allowNothing = false,
   ): void {
     this.#runArgs.set(token, { runner, budget })
     const abort = new AbortController()
     this.#aborts.set(token, abort)
     let entry: RunEntry | null = null
-    const done = this.#work(name, task, budget, token, runner, base, abort.signal).finally(() => {
+    const done = this.#work(
+      name,
+      task,
+      budget,
+      token,
+      runner,
+      base,
+      abort.signal,
+      allowNothing,
+    ).finally(() => {
       if (entry !== null) entry.ended = true
       this.#all.delete(done)
       this.#notify()
@@ -1247,6 +1268,7 @@ export class Sessions {
     runner: SessionRunner,
     base: string | null,
     signal: AbortSignal,
+    allowNothing: boolean,
   ): Promise<void> {
     try {
       await this.#retireStrays(name, this.#runId(token))
@@ -1256,7 +1278,23 @@ export class Sessions {
         answer = stopped()
       } else {
         try {
-          answer = answerOf(await runner.run(name, task, { budget, forkedAt: base, signal }))
+          const prompt = allowNothing
+            ? `${task}\n\nIf there is nothing to report, answer NOTHING on the first line, then give a short reason.`
+            : task
+          answer = answerOf(await runner.run(name, prompt, { budget, forkedAt: base, signal }))
+          if (!allowNothing && answer.status === 'nothing')
+            answer = { ...answer, status: 'answered' }
+          if (
+            allowNothing &&
+            answer.status === 'answered' &&
+            /^NOTHING(?:\r?\n|$)/.test(answer.text)
+          ) {
+            answer = {
+              ...answer,
+              status: 'nothing',
+              text: answer.text.slice('NOTHING'.length).trim(),
+            }
+          }
         } catch (e) {
           answer = signal.aborted ? stopped() : answerOf({ text: errorText(e), status: 'failed' })
         } finally {
@@ -1470,8 +1508,10 @@ export class Sessions {
         let said = answer
         if (unanswered.length > 0) said = { ...said, text: said.text + unansweredText(unanswered) }
         if (asks.length > 0) {
+          // A follow-up never opted into silence.
           said = {
             ...said,
+            status: said.status === 'nothing' ? 'answered' : said.status,
             provenance: {
               ...said.provenance,
               asks: asks.map((a) => ({ task: a.task, state: a.state })),
@@ -1483,6 +1523,7 @@ export class Sessions {
           state: 'done',
           finished: now,
           answered: said.status,
+          quiet: row.quiet || said.status === 'nothing',
           ref: said.ref,
           changed: said.changed,
           uncommitted: said.uncommitted,
@@ -2390,6 +2431,7 @@ export interface SessionsArgs {
   readonly fork_from?: string
   readonly resume?: string
   readonly wait?: boolean
+  readonly allow_nothing?: boolean
 }
 
 /** How a `sessions` tool call is run, beside its arguments. */
@@ -2470,6 +2512,7 @@ export async function act(
       const stoppable = args.wait === true && opts.until !== undefined
       const out = await sessions.ask(task, {
         ...(terminal && { call: terminal, committedOnly: true }),
+        ...(args.allow_nothing && { allowNothing: true }),
         ...(name !== '' && { name }),
         ...(paths !== null && { paths }),
         ...(inherit !== '' && { inherit: inherit as Inherit }),
@@ -2479,7 +2522,9 @@ export async function act(
         ...(opts.runner !== undefined && { runner: opts.runner }),
         ...(opts.signal !== undefined && !stoppable && { signal: opts.signal }),
       })
-      if (!('task' in out)) return ok(renderAnswer(out))
+      const waited = (answer: Answer) =>
+        ok(terminal && answer.status === 'nothing' ? '' : renderAnswer(answer))
+      if (!('task' in out)) return waited(out)
       const wakes = opts.wakes === true
       if (stoppable && opts.until !== undefined) {
         const stop = opts.until(opts.signal)
@@ -2491,10 +2536,18 @@ export async function act(
             return why !== null
           },
         })
-        if (answer !== null) return ok(renderAnswer(answer))
+        if (answer !== null) return waited(answer)
+        if (args.allow_nothing)
+          return ok(
+            `Stopped waiting for ${out.name} ${ended.why}. A quiet answer sends no note. Use ws-sessions result ${out.name} to check.`,
+          )
         return ok(renderUnwaited(out, task, ended.why, { sent: resume !== '', wakes }))
       }
       if (terminal) {
+        if (args.allow_nothing)
+          return ok(
+            `Asked ${out.name}. If it finds nothing, nothing wakes you. Read it with ws-sessions result ${out.name}.`,
+          )
         const head = (resume ? renderSent(out, task) : renderJob(out)).split('\n')[0]
         return ok(
           `${head}\nThe answer arrives as a note. Use ws-sessions result ${out.name} to collect it.${wake(wakes)}`,

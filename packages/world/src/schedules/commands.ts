@@ -5,16 +5,11 @@ import { joinPath } from '../path'
 import { commandFactory } from '../profile'
 import type { Workspace } from '../workspace'
 import { Usage, definition, describe, localTime, schedulePath } from './add'
-import {
-  type ScheduleHold,
-  type ScheduleSpec,
-  adoptSchedule,
-  parseSchedule,
-  pauseSchedule,
-} from './definitions'
+import { type ScheduleHold, adoptSchedule, parseSchedule, pauseSchedule } from './definitions'
 import type { FireCall } from './fire-records'
-import { delegate, fireId, testSchedule } from './fires'
+import { delegate, testSchedule } from './fires'
 import { readScheduleFiles } from './read'
+import { oneShotSettled } from './status'
 import { DAY, ScheduleZone } from './zone'
 
 const help = {
@@ -214,21 +209,15 @@ class Commands {
     return
   }
 
-  settled(spec: ScheduleSpec) {
-    if (spec.at === null || spec.home !== this.home) return false
-    const id = fireId(spec.name, spec.at)
-    if (this.rows.fireClaims?.has(id)) return true
-    const row = this.rows.calls.get(id)
-    return row ? !!row.fire?.result : this.now > spec.at + spec.late
-  }
-
   async add(args: string[], once: boolean) {
     const {
       root,
       files: { fs },
     } = this.ws
     const { specs } = await readScheduleFiles(fs, this.home, root)
-    const settled = new Set([...specs.values()].filter((s) => this.settled(s)).map((s) => s.name))
+    const settled = new Set(
+      [...specs.values()].filter((s) => oneShotSettled(s, this.rows, this.now)).map((s) => s.name),
+    )
     const { contents, spec } = await definition(
       args,
       once,
@@ -261,7 +250,7 @@ class Commands {
       }
       if (once && spec.at === null) continue
       let state: string = spec.state
-      if (this.settled(spec)) state = 'done'
+      if (oneShotSettled(spec, this.rows, this.now)) state = 'done'
       else if (this.home === spec.home) {
         const reason = await this.options.hold?.(this.home, spec)
         if (reason) state = spec.paused ? `paused (held: ${reason})` : `held: ${reason}`

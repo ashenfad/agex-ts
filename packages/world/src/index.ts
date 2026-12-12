@@ -73,6 +73,13 @@ export {
   parseSchedule,
 } from './schedules/definitions'
 export type { ScheduleError, ScheduleSnapshot } from './schedules/read'
+export {
+  scheduleStatuses,
+  type ScheduleRun,
+  type ScheduleStatus,
+  type ScheduleStatusOptions,
+  type ScheduleStatusSnapshot,
+} from './schedules/status'
 export { DEFAULT_MIN_AGE, Store, type StoreOptions, StoreTags } from './store'
 export {
   MEDIA_AT_PREFIX,

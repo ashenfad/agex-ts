@@ -1,7 +1,7 @@
 import { type CommandFactory, commandFactory } from './profile'
 import { type ActionOptions, type Sessions, type SessionsArgs, act } from './sessions'
 
-const HELP = `usage: ws-sessions ask [--wait] [--name NAME | --resume NAME]
+const HELP = `usage: ws-sessions ask [--wait] [--allow-nothing] [--name NAME | --resume NAME]
                        [--path PATH ... | --paths JSON] [--inherit fresh|full]
                        [--fork-from REF] TASK
        ws-sessions list | ls
@@ -11,6 +11,8 @@ A new delegate starts at your last commit. Finish edits in a separate call first
 or pipe new content with cat FILE | ws-sessions ask -.
 Repeat --path to narrow its view, or use --paths '[]' for none.
 Use --wait if you need the answer now. Otherwise it comes as a note.
+With --allow-nothing a delegate can report nothing. No note is sent and
+--wait prints nothing. Read its reason later with ws-sessions result NAME.
 Treat answers as evidence. Inspect work with ws-git diff NAME.
 `
 
@@ -31,6 +33,7 @@ function parse(argv: readonly string[], input: () => string): SessionsArgs | nul
     inherit?: string
     paths?: string[]
     wait?: boolean
+    allow_nothing?: boolean
   } = {}
   const seen = new Set<string>()
   while (args.length > 0) {
@@ -45,6 +48,10 @@ function parse(argv: readonly string[], input: () => string): SessionsArgs | nul
     }
     if (flag !== '--path' && seen.has(flag)) throw new Error(`duplicate option ${flag}`)
     seen.add(flag)
+    if (flag === '--allow-nothing') {
+      options.allow_nothing = true
+      continue
+    }
     if (flag === '--wait') {
       options.wait = true
       continue
@@ -112,7 +119,7 @@ export function sessionsCommand(helper: Sessions, opts: ActionOptions): CommandF
         if (parsed === null) return { exitCode: 0, stderr: '' }
         if (signal.aborted || opts.signal?.aborted) return { exitCode: 130, stderr: 'cancelled' }
         const warning =
-          parsed.action === 'ask' && !parsed.resume && !parsed.fork_from && ws.uncommitted
+          parsed.action === 'ask' && !parsed.resume && !parsed.fork_from && ws._pendingFiles()
         const result = await act(
           helper,
           parsed,

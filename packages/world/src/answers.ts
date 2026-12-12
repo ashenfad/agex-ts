@@ -12,7 +12,7 @@ import type { Call } from './calltable'
 /** What a delegate's answer can be: fewer words than a job's, since an
  *  answer exists only once the run is over, and a stopped or lost run's
  *  answer is `failed` (its provenance says which). */
-export type AnswerStatus = 'answered' | 'declined' | 'capped' | 'failed'
+export type AnswerStatus = 'answered' | 'nothing' | 'declined' | 'capped' | 'failed'
 
 /** What a delegated job can be: `running` until its run ends;
  *  `answered`, `declined` and `capped` are the runner's own verdicts;
@@ -24,6 +24,7 @@ export type AnswerStatus = 'answered' | 'declined' | 'capped' | 'failed'
 export type JobStatus =
   | 'running'
   | 'answered'
+  | 'nothing'
   | 'declined'
   | 'capped'
   | 'killed'

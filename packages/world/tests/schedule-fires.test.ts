@@ -133,19 +133,37 @@ it.each(recoveryCases)(
   },
 )
 
-it('fences an owner marked lost after claiming the land', async () => {
-  const { ws, other } = await setup('echo staged > out && ws-wake passed')
-  const land = ws._landClaimed.bind(ws)
-  vi.spyOn(ws, '_landClaimed').mockImplementationOnce(async (...args) => {
-    await lapse(other)
-    await recoverFires(other, 'home')
-    return land(...args)
-  })
-  const result = await runFire(ws, 'build', { now: due })
-  expect(result.state).toBe('lost')
-  expect(await ws.files.fs.exists('out')).toBe(false)
-  expect((await other.calls('home').get(id)).fire?.note?.text).not.toContain('passed')
-})
+it.each(['before the draft', 'during landing', 'without a write'])(
+  'keeps changes if ownership lapses %s',
+  async (when) => {
+    const lose = async () => {
+      await lapse(other)
+      await recoverFires(other, 'home')
+    }
+    const stage = async () => {
+      if (when !== 'during landing') await lose()
+    }
+    const write = when === 'without a write' ? '' : 'echo staged > out && '
+    const { ws, other } = await setup(`${write}stage && ws-wake passed`, {
+      commands: { stage },
+    })
+    const land = ws._landClaimed.bind(ws)
+    vi.spyOn(ws, '_landClaimed').mockImplementationOnce(async (...args) => {
+      await lose()
+      return land(...args)
+    })
+    const result = await runFire(ws, 'build', { now: due })
+    expect(result.state).toBe('lost')
+    expect(await ws.files.fs.exists('out')).toBe(false)
+    const row = await other.calls('home').get(id)
+    expect(row.fire?.note?.text).not.toContain('passed')
+    if (!row.fork) throw Error('missing lost fork')
+    const held = await other.resolve(row.fork)
+    opened.push(held)
+    if (write) expect(await held.files.readText('out')).toBe('staged\n')
+    else expect(await held.files.fs.exists('out')).toBe(false)
+  },
+)
 
 it('runs frequent checks read-only, exposes cron variables and advances last only on success', async () => {
   const { ws } = await setup('echo "$CRON_ID $CRON_DUE $CRON_LAST $CRON_MISSED $CRON_FIRE"')

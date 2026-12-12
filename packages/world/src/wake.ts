@@ -277,8 +277,10 @@ export class Wake {
     }
     if (principal.length > 0 && this.refill) this.heard()
     this.#woken = decision.kind === 'woken' && principal.length === 0
-    if (this.#woken) this.#taken = { inbox, attempt }
-    else await inbox.settle({ attempt })
+    if (this.#woken) {
+      inbox._trackWake(attempt)
+      this.#taken = { inbox, attempt }
+    } else await inbox.settle({ attempt })
     const said = principal
       .map((n) => [n.text, imagesLine(n, vision)].filter((part) => part !== '').join('\n'))
       .join('\n\n')

@@ -1585,11 +1585,14 @@ export class Sessions {
         const removed = this.#table.trim(rows)
         return {
           result: { outcome: 'recorded', recorded: said, rowId: row.id, carried, following },
-          added: removed.has(row.id) ? new Map() : new Map([[row.id, encodeAnswer(said)]]),
+          added: removed.has(row.id)
+            ? new Map()
+            : new Map([[row.id, encodeAnswer(said, { full: true })]]),
           removed,
         }
       })
-    if (outcome === 'recorded' && rowId !== null) this.#fire?.replies.set(rowId, recorded)
+    if (this.#fire && outcome === 'recorded' && rowId !== null)
+      this.#fire.replies.set(rowId, decodeAnswer(encodeAnswer(recorded)))
     let args = { runner: this.#runner, budget: this.#budget }
     if (outcome === 'recorded') {
       // Freed with the answer, before any await: a caller that reads a

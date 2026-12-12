@@ -401,6 +401,11 @@ includes the record. If no answer is available (for example, an interrupted
 wait), both machine formats exit nonzero with a diagnostic on stderr and
 empty stdout. Empty piped input to `ask -` skips the ask and exits 0.
 
+New delegate runs keep their full answer in the existing output body
+until the run is swept or forgotten. Inbox and `ws-ps out` previews can
+be shortened. Redirect `ws-sessions result --raw NAME > report` to
+bypass display limits. Older, already shortened replies cannot be restored.
+
 A delegate sees the home session's last commit. Finish edits in a separate
 call first. Like ws-git, commands naming ws-sessions run on the home
 workspace even with `calls: 'fork'`. Bare workspace terminals and

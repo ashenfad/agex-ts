@@ -2006,6 +2006,41 @@ describe('jobs read from a call table', () => {
     await ws.close()
   })
 
+  it('keeps a full reply across reopen while bounding previews and releasing the body at sweep', async () => {
+    const text = `${'α🙂"quoted"\n'.repeat(40000)}END\n\n`
+    const first = shared(new Scripted({}, text))
+    const job = await first.ask('write', { name: 'large' })
+    await idle(first)
+    const [note] = await first.inbox.pending()
+    expect(note?.text).toContain('Preview shortened')
+    expect(note?.answer?.text).not.toContain('END')
+    const id = (await first.list())[0]?.call
+    if (!id) throw Error('no output row')
+    expect((await first.calls.output(id))?.length).toBeLessThanOrEqual(256 * 1024)
+    await first.close()
+    first.calls.close()
+
+    const second = shared(new Scripted({}))
+    try {
+      expect((await second.result(job.name)).text).toBe(text)
+      const tool = new Toolset(parent, {
+        sessions: second,
+        sessionsInterface: 'terminal',
+      }).tools.find((t) => t.name === 'terminal')
+      expect(
+        (await tool?.call({ command: 'ws-sessions result --raw large | cat > copy' }))?.isError,
+      ).toBe(false)
+      expect(await parent.files.readText('copy')).toBe(text)
+      expect(await second.inbox.pending()).toEqual([])
+      await age(second, job.name, LONG_AGO)
+      expect(await second.calls.sweep(IDLE)).toEqual([job.name])
+      expect((await second.calls.records.outputs([id])).size).toBe(0)
+    } finally {
+      await second.close()
+      second.calls.close()
+    }
+  })
+
   it('counts a job’s idle time from its run’s end', async () => {
     let now = 1_000
     const runner: SessionRunner = {

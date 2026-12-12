@@ -47,6 +47,8 @@ export type Host2Worker =
       readonly runId: number
       /** The prepared code: imports rewritten, types stripped. */
       readonly code: string
+      /** A run-ts command. Its arguments are data, never source. */
+      readonly script?: { readonly stdin: string; readonly argv: readonly string[] }
       /** World modules the code imports, dependencies first. */
       readonly modules: readonly CompiledModule[]
       readonly hostObjects: readonly HostObjectSurface[]

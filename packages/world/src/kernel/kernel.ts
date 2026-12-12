@@ -62,8 +62,17 @@ export interface KernelOutput {
   readonly ui: UiHarvest | null
 }
 
+/** Shell script input. Only stdin and argv cross into the worker. */
+export interface ScriptInput {
+  readonly stdin: string
+  readonly argv: readonly string[]
+  readonly base: string
+  readonly signal: AbortSignal
+}
+
 /** What a run reaches on the host. */
 export interface RunContext {
+  readonly script?: ScriptInput
   readonly fs: FileSystem
   readonly cache: WorkspaceCache | null
   readonly env: Readonly<Record<string, string>>
@@ -140,7 +149,7 @@ export class Kernel {
       prepared = await prepareCode(
         await transform(code),
         ctx.fs,
-        ctx.fs.getcwd(),
+        ctx.script?.base ?? ctx.fs.getcwd(),
         transform,
         hostModule(ctx),
       )
@@ -148,6 +157,7 @@ export class Kernel {
       return failed(e, preparingStack(serializeError(e)))
     }
 
+    if (this.#closed) return failed(cancelled('the workspace closed'))
     let worker: WorkerHandle
     try {
       worker = await this.#start()
@@ -181,8 +191,8 @@ export class Kernel {
           resolve({
             ...finish(
               {
-                stdout: output.text('stdout'),
-                stderr: output.text('stderr'),
+                stdout: output.text('stdout', !!ctx.script),
+                stderr: output.text('stderr', !!ctx.script),
                 images: output.images,
                 value,
                 error,
@@ -274,6 +284,7 @@ export class Kernel {
         type: 'run',
         runId,
         code: prepared.code,
+        ...(ctx.script && { script: { stdin: ctx.script.stdin, argv: ctx.script.argv } }),
         modules: prepared.modules,
         hostObjects: [...ctx.hostObjects].map(([name, entry]) => ({
           name,
@@ -585,8 +596,9 @@ class Collected {
     stream.size += part.text.length + (stream.parts.length > 1 ? 1 : 0)
   }
 
-  text(stream: 'stdout' | 'stderr'): string {
-    return this.#streams[stream].parts.join('\n')
+  text(stream: 'stdout' | 'stderr', terminateLines: boolean): string {
+    const { parts } = this.#streams[stream]
+    return parts.join('\n') + (terminateLines && parts.length ? '\n' : '')
   }
 }
 

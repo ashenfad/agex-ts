@@ -631,6 +631,7 @@ export class Inbox {
   readonly #liveness: Liveness | null
   readonly #owner = mint('o')
   #attempt = mint('a')
+  #wakeAttempt: string | null = null
   /** The attempts this object delivers under and hasn't settled or put
    *  back, each with when it last made progress: the ones it renews
    *  while within `maxHold`, and never recovers. */
@@ -1023,6 +1024,7 @@ export class Inbox {
     // progress for the attempt, even with nothing to deliver: a turn
     // drains at every tool result it gets
     if (taken.length > 0 || this.#held.has(to)) this.#hold(to)
+    if (to === this.#attempt && this.#wakeAttempt !== null) this._progress(this.#wakeAttempt)
     return taken
   }
 
@@ -1109,7 +1111,7 @@ export class Inbox {
       })
     } finally {
       // let go even when the write fails: what stays delivered lapses
-      this.#held.delete(of)
+      this.#release(of)
     }
   }
 
@@ -1146,7 +1148,7 @@ export class Inbox {
       })
     } finally {
       // let go even when the write fails: what stays delivered lapses
-      this.#held.delete(of)
+      this.#release(of)
     }
   }
 
@@ -1223,6 +1225,17 @@ export class Inbox {
       () => false,
     )
     return (await this.#locked) && !this.#closed ? this.#owner : null
+  }
+
+  /** @internal The current turn's drains also count toward its Wake.take
+   *  opening. That claim survives begin() until Wake.ended settles it. */
+  _trackWake(attempt: string): void {
+    this.#wakeAttempt = attempt
+  }
+
+  #release(attempt: string): void {
+    this.#held.delete(attempt)
+    if (this.#wakeAttempt === attempt) this.#wakeAttempt = null
   }
 
   /** @internal Record progress on a separate opening attempt. */

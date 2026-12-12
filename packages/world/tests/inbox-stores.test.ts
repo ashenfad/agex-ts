@@ -746,6 +746,34 @@ describe('leases', () => {
     a.close()
   })
 
+  it('renews the wake opening across retries only while the turn makes progress', async () => {
+    const { clock, make } = await tabs({ maxHold: 30_000 })
+    const [a, b] = [make(), make()]
+    try {
+      await a.putSchedule('alert', { origin: 'watch', fire: '1' })
+      const wake = new Wake()
+      const [, notes] = await wake.take(a, await wake.next(a))
+      expect(notes.map((n) => n.text)).toEqual(['alert'])
+      for (let i = 0; i < 6; i++) {
+        clock.now += 9_000
+        if (i === 2) await a.begin()
+        expect(await a.drain()).toEqual([])
+        await a._renew()
+      }
+      expect(await b.pending()).toEqual([])
+      // Draining a separate attempt doesn't keep a stalled wake alive.
+      for (let i = 0; i < 6; i++) {
+        clock.now += 9_000
+        await a.drain({ attempt: 'other' })
+        await a._renew()
+      }
+      expect((await b.pending()).map((n) => n.text)).toEqual(['alert'])
+    } finally {
+      a.close()
+      b.close()
+    }
+  })
+
   it('holds an adopted claim for its adopter', async () => {
     const { clock, make } = await tabs()
     const [host, turn, other] = [make(), make(), make()]

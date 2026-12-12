@@ -11,9 +11,13 @@ export function runTs(
     const [source, ...rest] = args
     if (source === '--help') {
       stdout.write(`run-ts FILE [args...] | run-ts -e CODE [args...] | run-ts - [args...]
-With - or no arguments, read TypeScript source from stdin.
-Read input as stdin (a string) and arguments as argv. Use console.log for
-stdout and console.error for stderr. Return an exit code (0-255, default 0).
+Write the entry script as an async function body. Use top-level await
+and return an integer exit code (0-255, default 0). Put exports in imported
+modules. Read stdin as a string. argv[0] is the first argument you pass.
+Use console.log for stdout and console.error for stderr.
+With - or no arguments, stdin supplies the source and the script reads "".
+
+echo hello | run-ts -e 'console.log(argv[0], stdin.trim())' greeting
 `)
       return { exitCode: 0, stderr: '' }
     }

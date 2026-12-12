@@ -103,6 +103,11 @@ const result = await ws.terminal('echo blue | run-ts check.ts red 2>&1 | cat', {
 // result.exitCode === 7, result.stdout === "missing red\n"
 ```
 
+- Write the entry script as the body of an async function. Top-level
+  `await` works. Put exports in imported modules. Read `stdin` directly
+  as a string and use `argv[0]` for the first argument. For example,
+  `echo hello | run-ts -e 'console.log(argv[0], stdin.trim())' greeting`
+  prints `greeting hello`.
 - `run-ts FILE [args...]` and `run-ts -e CODE [args...]` receive UTF-8
   `stdin` with trailing newlines intact and an array `argv` of just the
   arguments. `run-ts` or `run-ts - [args...]` consumes stdin as source,

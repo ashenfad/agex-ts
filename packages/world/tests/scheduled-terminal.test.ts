@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { type Profile, Store, type Workspace } from '../src/index'
+import { type Profile, Store, type Workspace, worldTools } from '../src/index'
 import { newKV } from './backends'
 
 const worker = { target: 'node', url: new URL('../dist/worker.node.js', import.meta.url) } as const
@@ -26,6 +26,24 @@ describe('scheduled terminal', () => {
     expect((await ws.terminal('run-ts -e "return 0"')).exitCode).toBe(127)
   })
 
+  it('teaches the script conventions only when enabled and runs the help example', async () => {
+    const { ws } = await open()
+    const description = (runTs: boolean) =>
+      worldTools(ws, { runTs }).find((tool) => tool.name === 'terminal')?.description
+    expect(description(false)).not.toContain('run-ts FILE')
+    expect(description(true)).toContain('async function body')
+    expect(description(true)).toContain('stdin (a string)')
+    expect(description(true)).toContain('argv[0]')
+    const opts = { runTs: true }
+    const help = await ws.terminal('run-ts --help', opts)
+    const example = help.stdout.trim().split('\n').at(-1) ?? ''
+    expect(await ws.terminal(example, opts)).toMatchObject({
+      exitCode: 0,
+      stdout: 'greeting hello\n',
+      stderr: '',
+    })
+  })
+
   it('can enable run-ts alone without changing ordinary pipeline status', async () => {
     const { ws } = await open()
     const opts = { runTs: true }
@@ -45,6 +63,9 @@ describe('scheduled terminal', () => {
         wrap: async ({ stdin, stdout }) => stdout.write(`[${stdin.text()}]`),
       },
     })
+    expect(
+      worldTools(ws, { runTs: true }).find((tool) => tool.name === 'terminal')?.description,
+    ).not.toContain('run-ts FILE')
     expect(await ws.terminal('run-ts | wrap', scheduled)).toMatchObject({
       exitCode: 7,
       stdout: '[override]',

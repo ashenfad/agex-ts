@@ -189,7 +189,7 @@ export function terminalDescription(ws: Workspace, primer?: string, runTs = fals
   if (runTs && !available.has('run-ts')) {
     available.set(
       'run-ts',
-      "For pipelines use run-ts FILE [args...] or run-ts -e 'CODE'. Read stdin and argv, print with console.log. See run-ts --help.",
+      "For pipelines use run-ts FILE [args...] or run-ts -e 'CODE'. The script is an async function body. Read stdin (a string) and argv[0] (first argument), print with console.log or console.error, and return an integer exit code. See run-ts --help.",
     )
   }
   const commands = [...available].sort(([a], [b]) => a.localeCompare(b))

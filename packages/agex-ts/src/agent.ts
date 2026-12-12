@@ -708,6 +708,7 @@ export class Session {
     // the call running now, whose result is cut off if the turn ends
     let cutting: ToolCall | null = null
     let inRequest = false
+    let spent = 0
     this.#delegation()
     const turn = await this.ws.turn(runId, {
       ...(opts.resume === true && { resume: true }),
@@ -737,10 +738,7 @@ export class Session {
       // before it stopped
       let made = messages.filter((m) => m.role === 'assistant').length + summaries
       const limit = this.agent.maxToolCalls
-      let spent = messages.reduce(
-        (n, m) => n + m.parts.filter((p) => p.kind === 'tool_call').length,
-        0,
-      )
+      spent = messages.reduce((n, m) => n + m.parts.filter((p) => p.kind === 'tool_call').length, 0)
       let told =
         limit !== null &&
         messages.some((m) => m.role === 'user' && messageText(m) === notice(limit))
@@ -951,7 +949,11 @@ export class Session {
           compaction,
           ...(summaries > 0 && { compactionCalls: summaries }),
         }
-        await turn.end(status, { body: dumpRun(run), ...(message !== null && { message }) })
+        await turn.end(status, {
+          body: dumpRun(run),
+          toolCalls: spent,
+          ...(message !== null && { message }),
+        })
       }
     }
     push({ kind: 'RunEnded', status, message })

@@ -135,7 +135,7 @@ describe('a stopped turn', () => {
 })
 
 describe('held notes at turn opening', () => {
-  it('filters at head and retries only a failed wake opening with the actual call count', async () => {
+  it('filters at head and retries a failed wake without guessing a count from recorded calls', async () => {
     const { ws, table } = await open()
     const inbox = ws.inbox()
     await ws.files.write('cron/build.cron', '@hourly true\n')
@@ -164,7 +164,7 @@ describe('held notes at turn opening', () => {
     await woken.end('failed')
     const retry = await ws.turn('retry', { inbox })
     const opening = await retry.opening()
-    expect(opening?.text).toContain('after 1 tool call.')
+    expect(opening?.text).toContain('failed. Check what it already did')
     expect(opening?.notes.map((n) => n.text)).toEqual(['retry'])
     await retry.complete()
     expect(await inbox.pending()).toEqual([])

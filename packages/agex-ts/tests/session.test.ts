@@ -421,6 +421,16 @@ describe('watching a turn', () => {
 })
 
 describe('endings', () => {
+  it('counts a file write in the warning after a failed wake', async () => {
+    const session = agent([writes('/workspace/a.txt', 'A'), fails('error')]).session(ws)
+    await session.inbox.putSchedule('work', { origin: 'build', fire: '1', final: true })
+    expect((await session.wake()).status).toBe('failed')
+    expect(await ws.files.readText('/workspace/a.txt')).toBe('A')
+    expect(session.inbox.render(await session.inbox.pending())).toContain(
+      'failed after 1 tool call.',
+    )
+  })
+
   it('an error ends the turn failed and keeps its work', async () => {
     const session = agent([writes('/workspace/a.txt', 'A'), fails('error')]).session(ws)
     const outcome = await session.say('go')

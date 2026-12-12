@@ -1,22 +1,105 @@
+import { type Answer, type Job, renderAnswer } from './answers'
 import { type CommandFactory, commandFactory } from './profile'
 import { type ActionOptions, type Sessions, type SessionsArgs, act } from './sessions'
 
-const HELP = `usage: ws-sessions ask [--wait] [--allow-nothing] [--name NAME | --resume NAME]
+/** The CLI uses Unix seconds like nontainer. The SDK keeps milliseconds. */
+export function listing(jobs: readonly Job[]) {
+  return jobs.map((j) => ({
+    ...j,
+    started: j.started / 1000,
+    finished: j.finished === null ? null : j.finished / 1000,
+    touched: j.touched / 1000,
+    asks: j.asks.map((a) => ({ ...a, asked: a.asked / 1000 })),
+  }))
+}
+
+export function answerOutput(answer: Answer, format: Format, waited: boolean) {
+  const provenance = { ...answer.provenance }
+  const status =
+    answer.status !== 'failed'
+      ? answer.status
+      : provenance.lost === true
+        ? 'lost'
+        : provenance.killed === true
+          ? 'killed'
+          : 'failed'
+  const exitCode = status === 'answered' || status === 'nothing' ? 0 : 1
+  if (format === 'json') {
+    for (const key of ['started', 'finished']) {
+      const time = provenance[key]
+      if (typeof time === 'number') provenance[key] = time / 1000
+    }
+    return {
+      exitCode,
+      stdout: `${JSON.stringify({ ...answer, status, provenance })}\n`,
+      stderr: '',
+    }
+  }
+  if (format === 'raw') {
+    return {
+      exitCode,
+      stdout: status === 'answered' ? answer.text : '',
+      stderr: exitCode ? `${answer.branch ?? 'delegate'} ${status}: ${answer.text}\n` : '',
+    }
+  }
+  return {
+    exitCode,
+    stdout: waited && status === 'nothing' ? '' : `${renderAnswer(answer)}\n`,
+    stderr: '',
+  }
+}
+
+type Format = 'human' | 'raw' | 'json'
+
+function parseOutput(argv: readonly string[]) {
+  const args: string[] = []
+  let format: Format = 'human'
+  let literal = false
+  for (const [index, arg] of argv.entries()) {
+    if (!literal && (arg === '--raw' || arg === '--json')) {
+      const prev = argv[index - 1]
+      if (!prev) throw new Error('put the action before the output format')
+      if (['--name', '--resume', '--inherit', '--fork-from', '--path', '--paths'].includes(prev))
+        throw new Error(`${prev} needs a value`)
+      if (format !== 'human') throw new Error('choose one of --raw or --json')
+      format = arg === '--raw' ? 'raw' : 'json'
+    } else {
+      args.push(arg)
+      if (arg === '--') literal = true
+    }
+  }
+  const [verb] = args
+  if (
+    format !== 'human' &&
+    !(
+      verb === 'ask' ||
+      verb === 'result' ||
+      (format === 'json' && (verb === 'list' || verb === 'ls'))
+    )
+  )
+    throw new Error('use --raw or --json with ask --wait or result, or --json with list')
+  return { args, format }
+}
+
+const HELP = `usage: ws-sessions ask [--wait [--raw | --json]] [--allow-nothing] [--name NAME | --resume NAME]
                        [--path PATH ... | --paths JSON] [--inherit fresh|full]
                        [--fork-from REF] TASK
-       ws-sessions list | ls
-       ws-sessions result | cancel | kill | pin NAME
+       ws-sessions list [--json] | ls [--json]
+       ws-sessions result [--raw | --json] NAME
+       ws-sessions cancel | kill | pin NAME
 Quote one task or use - to read stdin. Empty input skips the ask.
 A new delegate starts at your last commit. Finish edits in a separate call first,
 or pipe new content with cat FILE | ws-sessions ask -.
 Repeat --path to narrow its view, or use --paths '[]' for none.
 Use --wait if you need the answer now. Otherwise it comes as a note.
-With --allow-nothing a delegate can report nothing. No note is sent and
---wait prints nothing. Read its reason later with ws-sessions result NAME.
+--raw writes only the reply. --json writes the answer record or job list.
+With --allow-nothing a quiet reply sends no note. --wait or --raw prints
+nothing. --json includes status "nothing" and the reason in text.
+Only answered and nothing succeed. Failures leave --raw stdout empty.
 Treat answers as evidence. Inspect work with ws-git diff NAME.
 `
 
-function parse(argv: readonly string[], input: () => string): SessionsArgs | null {
+function parse(argv: readonly string[], input: () => string, format: Format): SessionsArgs | null {
   const [verb, ...args] = argv
   const action = verb === 'ls' ? 'list' : verb === 'kill' ? 'cancel' : verb
   if (action === 'list' && args.length === 0) return { action }
@@ -89,6 +172,7 @@ function parse(argv: readonly string[], input: () => string): SessionsArgs | nul
       }
     }
   }
+  if (format !== 'human' && !options.wait) throw new Error('ask needs --wait with --raw or --json')
   if (options.name && options.resume) throw new Error('choose --name or --resume')
   if (words.length !== 1) throw new Error('ask needs one quoted task or - for stdin')
   const task = words[0] === '-' ? input() : (words[0] as string)
@@ -111,8 +195,11 @@ export function sessionsCommand(helper: Sessions, opts: ActionOptions): CommandF
           return { exitCode: 0, stderr: '' }
         }
         let parsed: SessionsArgs | null
+        let format: Format
         try {
-          parsed = parse(args, () => stdin.text())
+          const output = parseOutput(args)
+          format = output.format
+          parsed = parse(output.args, () => stdin.text(), format)
         } catch (error) {
           return { exitCode: 2, stderr: error instanceof Error ? error.message : String(error) }
         }
@@ -130,15 +217,21 @@ export function sessionsCommand(helper: Sessions, opts: ActionOptions): CommandF
           { ws },
         )
         if (result.isError) return { exitCode: 1, stderr: result.text }
-        if (result.text) stdout.write(`${result.text}\n`)
-        return {
-          exitCode: 0,
-          stderr: warning ? 'delegate sees the last commit, excluding pending edits\n' : '',
+        const pending = warning ? 'delegate sees the last commit, excluding pending edits\n' : ''
+        if (result.answer) {
+          const out = answerOutput(result.answer, format, parsed.action === 'ask')
+          if (out.stdout) stdout.write(out.stdout)
+          return { exitCode: out.exitCode, stderr: pending + out.stderr }
         }
+        if (result.jobs && format === 'json')
+          stdout.write(`${JSON.stringify(listing(result.jobs))}\n`)
+        else if (format !== 'human') return { exitCode: 1, stderr: pending + result.text }
+        else if (result.text) stdout.write(`${result.text}\n`)
+        return { exitCode: 0, stderr: pending }
       },
     {
       description:
-        "Delegate with ws-sessions ask [--wait] [--name NAME | --resume NAME] 'task' or pipe a task into ws-sessions ask -. A delegate sees your last commit. Its answer arrives as a note unless you wait for it. See ws-sessions --help.",
+        "Delegate with ws-sessions ask [--wait [--raw | --json]] [--name NAME | --resume NAME] 'task' or pipe a task into ws-sessions ask -. A delegate sees your last commit. Its answer arrives as a note unless you wait for it. See ws-sessions --help.",
     },
   )
 }

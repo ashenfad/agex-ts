@@ -2487,9 +2487,10 @@ export async function act(
   args: SessionsArgs,
   opts: ActionOptions,
   terminal?: HostCall,
-): Promise<{ text: string; isError: boolean }> {
+): Promise<{ text: string; isError: boolean; answer?: Answer; jobs?: Job[] }> {
   const ok = (text: string) => ({ text, isError: false })
   const refused = (text: string) => ({ text, isError: true })
+  const reply = (answer: Answer) => (terminal ? { ...ok(''), answer } : ok(renderAnswer(answer)))
   let action = String(args.action ?? '')
   let name = String(args.name ?? '')
   let resume = String(args.resume ?? '')
@@ -2529,9 +2530,7 @@ export async function act(
         ...(opts.runner !== undefined && { runner: opts.runner }),
         ...(opts.signal !== undefined && !stoppable && { signal: opts.signal }),
       })
-      const waited = (answer: Answer) =>
-        ok(terminal && answer.status === 'nothing' ? '' : renderAnswer(answer))
-      if (!('task' in out)) return waited(out)
+      if (!('task' in out)) return reply(out)
       const wakes = opts.wakes === true
       if (stoppable && opts.until !== undefined) {
         const stop = opts.until(opts.signal)
@@ -2543,7 +2542,7 @@ export async function act(
             return why !== null
           },
         })
-        if (answer !== null) return waited(answer)
+        if (answer !== null) return reply(answer)
         if (args.allow_nothing)
           return ok(
             `Stopped waiting for ${out.name} ${ended.why}. A quiet answer sends no note. Use ws-sessions result ${out.name} to check.`,
@@ -2562,14 +2561,19 @@ export async function act(
       }
       return ok(resume !== '' ? renderSent(out, task, { wakes }) : renderJob(out, { wakes }))
     }
-    if (action === 'list')
-      return ok(renderJobs(await sessions.list(), terminal ? 'ws-sessions' : 'sessions'))
+    if (action === 'list') {
+      const jobs = await sessions.list()
+      return {
+        ...ok(renderJobs(jobs, terminal ? 'ws-sessions' : 'sessions')),
+        ...(terminal && { jobs }),
+      }
+    }
     if (action === 'result' || action === 'cancel' || action === 'pin') {
       if (name.trim() === '') {
         return refused(`sessions ${action} needs a name (\`sessions list\` has them).`)
       }
       // read here, the answer's pending note would only say it again
-      if (action === 'result') return ok(renderAnswer(await sessions.collect(name)))
+      if (action === 'result') return reply(await sessions.collect(name))
       // The job's own name in what follows: ws-git knows no short one.
       if (action === 'cancel') {
         const [job, stops] = await internals(sessions).cancel(name)
@@ -2589,7 +2593,7 @@ export async function act(
       `unknown action ${repr(action)} — sessions takes ask, list, result, cancel or pin. A delegate you already have gets its next task with action="ask", resume="<name>".`,
     )
   } catch (e) {
-    if (e instanceof JobRunningError) return ok(e.message)
+    if (e instanceof JobRunningError) return terminal ? refused(e.message) : ok(e.message)
     if (e instanceof ScopeClosedError)
       return refused(`sessions ${action} was not run: ${e.message}`)
     if (e instanceof WorldError) return refused(`sessions ${action} failed: ${e.message}`)

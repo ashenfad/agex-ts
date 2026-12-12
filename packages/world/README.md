@@ -784,6 +784,36 @@ print only actionable output. Empty input to `ws-wake -` sends no note.
   to enforce it at dispatch. Scheduled shells and delegates can inspect
   definitions and history but cannot edit or test through these verbs.
 
+### Reading schedule status
+
+Use `scheduleStatuses` to inspect the committed schedules in a workspace.
+Pass the same `hold` policy as the clock. The optional `now` is in Unix seconds.
+
+```ts
+import { scheduleStatuses } from '@agex-ts/world'
+
+const { commit, schedules, errors } = await scheduleStatuses(ws, { hold })
+for (const [name, job] of schedules) {
+  console.log(name, job.spec.home, job.state, job.hold, job.nextDue)
+  console.log(job.running?.id, job.last?.summary, job.last?.error)
+}
+for (const error of errors.values()) console.warn(commit, error.path, error.message)
+```
+
+The snapshot includes the same `specs` and `errors` maps as `store.schedules`.
+It reads the session's call rows once and batches output reads, retrying
+if the branch moves. It never ticks the clock or recovers expired leases.
+A job can be `active`, `running`, `paused`, `held`, `not enabled here` or
+`done`. `nextDue` is null when no run is scheduled. A live occurrence
+remains visible in `running` even while a host hold is taking effect.
+
+Like `ws-cron log`, `history` covers retained outcomes for the name, newest
+first. `last` is the first entry or null. `counts` groups retained outcomes
+due today (UTC) by state. Each entry includes the nominal `due`, actual
+`started` and `finished` times in Unix seconds, and the stored `outputTail`.
+Skipped and missed occurrences have no start time. After trimming, a
+one-shot can still be `done` with no retained history.
+
 ### Ticking schedules from a host
 
 Give `Scheduler` the open workspaces it may serve, all from one `Store`.

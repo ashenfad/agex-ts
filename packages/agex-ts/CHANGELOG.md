@@ -1,5 +1,15 @@
 # agex-ts
 
+## 0.14.1
+
+### Patch Changes
+
+- f7fd3c4: Run TypeScript in ordinary terminal pipelines with `run-ts`. Agent sessions with the built-in `run_ts` enable it by default. Workspace and toolset callers can opt in with `runTs: true`.
+- Updated dependencies [8dff0ff]
+- Updated dependencies [ec7ce31]
+- Updated dependencies [f7fd3c4]
+  - @agex-ts/world@0.9.1
+
 ## 0.14.0
 
 ### Minor Changes

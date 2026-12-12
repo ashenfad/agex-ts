@@ -1,5 +1,13 @@
 # @agex-ts/world
 
+## 0.9.1
+
+### Patch Changes
+
+- 8dff0ff: Add `scheduleStatuses(ws, { hold, now })` for a batched view of committed schedules, definition errors, holds, next due times, live runs and retained outcomes with actual start and finish times.
+- ec7ce31: Recheck host holds after claiming a scheduled run so a concurrent pause can stop it before execution. A held one-shot stays eligible through its late window.
+- f7fd3c4: Run TypeScript in ordinary terminal pipelines with `run-ts`. Agent sessions with the built-in `run_ts` enable it by default. Workspace and toolset callers can opt in with `runTs: true`.
+
 ## 0.9.0
 
 ### Minor Changes

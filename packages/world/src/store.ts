@@ -4,6 +4,7 @@ import {
   Repo,
   TagExistsError,
   type TagInfo,
+  UnknownBranchError,
   UnknownTagError,
 } from '@agex-ts/kvgit'
 import { CallTable, type CallTableOptions, KvCallStore, dropCalls } from './calltable'
@@ -20,6 +21,7 @@ import {
   normalizeRoot,
 } from './names'
 import { checkProfile } from './profile'
+import { type ScheduleSnapshot, readSchedules } from './schedules/read'
 import type { TraceSource } from './traces'
 import {
   type ForkOptions,
@@ -200,6 +202,30 @@ export class Store {
       inbox,
       store: this,
     })
+  }
+
+  /**
+   * Read immediate cron/*.cron files at one commit without opening a
+   * workspace. Pass the session's root when it differs from /workspace.
+   * The default is the branch head, or null with empty maps if absent.
+   * An explicit commit must identify a commit on the session's own
+   * first-parent line, by full hash or unique prefix of at least 7 digits.
+   */
+  async schedules(
+    session: string,
+    opts: { root?: string; commit?: string } = {},
+  ): Promise<ScheduleSnapshot> {
+    checkSessionName(session)
+    const root = normalizeRoot(opts.root ?? '/workspace')
+    let head: string
+    try {
+      head = await this.repo.branches.get(session)
+    } catch (error) {
+      if (!(error instanceof UnknownBranchError)) throw error
+      if (opts.commit !== undefined) throw new UnknownSessionError(session)
+      return { commit: null, specs: new Map(), errors: new Map() }
+    }
+    return readSchedules(this.repo, session, root, head, opts.commit)
   }
 
   /** Every session's id, sorted. */

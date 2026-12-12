@@ -6,7 +6,9 @@ import { FILE_PREFIX, META_PREFIX, fileKey, metaKey } from '../layout'
 import { checkSessionName } from '../names'
 import { joinPath } from '../path'
 import { type Profile, commandFactory, makeCommands } from '../profile'
+import { type SessionRunner, Sessions } from '../sessions'
 import type { Workspace } from '../workspace'
+import { sessionsCommand } from '../ws-sessions'
 import { type ScheduleHold, type ScheduleSpec, expired } from './definitions'
 import {
   type FireRecord,
@@ -23,7 +25,16 @@ import {
 } from './fire-records'
 import { DAY } from './zone'
 
+/** Resolve the host's delegation grant for this occurrence. Return null
+ * to leave ws-sessions unavailable. Runners must honor cancellation. */
+export type ScheduledRunner = (
+  home: Workspace,
+  spec: ScheduleSpec,
+  id: string,
+) => SessionRunner | null
+
 export interface FireOptions extends RecoveryOptions {
+  readonly scheduledRunner?: ScheduledRunner
   /** Evaluate host policy on the revision used to run this command. */
   readonly hold?: ScheduleHold
   /** Nominal Unix seconds. Defaults to the latest due occurrence. */
@@ -201,6 +212,52 @@ export async function testSchedule(
   }
 }
 
+/** Keep delegate answers private until the fire's draft is accepted.
+ * A preview takes a separate path and never obtains this grant. */
+async function delegatedShell(
+  home: Workspace,
+  scratch: Workspace,
+  table: CallTable,
+  live: LiveCall,
+  command: string,
+  runner: SessionRunner,
+  notes: string[],
+) {
+  const { signal, id } = live
+  const fire = {
+    id,
+    signal,
+    replies: new Map<string, import('../sessions').Answer>(),
+    collected: new Set<string>(),
+  }
+  const helper = new Sessions(
+    home,
+    {
+      async run(name, task, opts) {
+        const combined = AbortSignal.any([opts.signal, signal])
+        combined.throwIfAborted()
+        return runner.run(name, task, { ...opts, signal: combined })
+      },
+    },
+    { inbox: table.inbox ?? home.inbox(), calls: table, fire },
+  )
+  try {
+    return await scratch.terminal(command, {
+      scheduled: true,
+      cwd: home.root,
+      signal,
+      commands: { 'ws-sessions': sessionsCommand(helper, { signal }) },
+    })
+  } finally {
+    await helper.close()
+    if (!signal.aborted)
+      for (const [row, answer] of fire.replies) {
+        if (answer.status === 'nothing' || fire.collected.has(row)) continue
+        notes.push(`Delegate ${answer.branch} (${answer.status})\n${answer.text}`)
+      }
+  }
+}
+
 async function execute(
   ws: Workspace,
   table: CallTable,
@@ -211,6 +268,7 @@ async function execute(
   started: number,
   now: number,
   clock: () => number,
+  scheduledRunner?: ScheduledRunner,
 ) {
   const { id } = live
   const { base, missed, name } = fire
@@ -267,11 +325,11 @@ async function execute(
     const start = clock()
     if (!fire.manual && (expired(spec, start) || expired(current, start)))
       return outcome('skipped', 'schedule has expired', missed, base)
-    const out = await scratch.terminal(fire.command, {
-      scheduled: true,
-      cwd: ws.root,
-      signal: live.signal,
-    })
+    const runner = scheduledRunner?.(ws, spec, id)
+    const opts = { scheduled: true, cwd: ws.root, signal: live.signal }
+    const out = runner
+      ? await delegatedShell(ws, scratch, table, live, fire.command, runner, notes)
+      : await scratch.terminal(fire.command, opts)
     if (live.killed || left() <= 0) return interrupted()
     const tail = [out.stdout.trimEnd(), out.stderr.trimEnd()]
       .filter(Boolean)
@@ -462,7 +520,18 @@ export async function runFire(
       const result =
         reason !== null
           ? outcome('skipped', reason, missed)
-          : await execute(ws, table, live, fire, spec, claimed.last, started, now, clock)
+          : await execute(
+              ws,
+              table,
+              live,
+              fire,
+              spec,
+              claimed.last,
+              started,
+              now,
+              clock,
+              options.scheduledRunner,
+            )
       const row = await finish(table, id, result, live.fork)
       if (!row?.fire.result)
         return { ...outcome('lost', 'fire lease lapsed', missed, fire.base), wake }

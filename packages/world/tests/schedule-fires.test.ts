@@ -2,11 +2,15 @@ import { afterEach, expect, it, vi } from 'vitest'
 import {
   type FireAlert,
   type Profile,
+  type SessionRunner,
+  Sessions,
   Store,
+  Toolset,
   type Workspace,
   fireId,
   recoverFires,
   runFire,
+  scheduleCommands,
 } from '../src/index'
 import { newKV } from './backends'
 import recoveryCases from './schedules-corpus/crash-recovery.json'
@@ -30,6 +34,186 @@ async function setup(command: string, profile: Profile = {}) {
 afterEach(async () => {
   vi.restoreAllMocks()
   for (const ws of opened.splice(0)) await ws.close()
+})
+
+it('grants only real occurrences and delegates from their current checkpoint', async () => {
+  const { ws, store } = await setup(
+    'echo update > data && echo check | ws-sessions ask --name scout --wait - && ws-sessions pin scout',
+    { commands: scheduleCommands({ timezone: 'UTC' }) },
+  )
+  const preview = await ws.terminal('ws-cron run build')
+  expect(preview.stderr).toContain('command not found')
+  expect((await runFire(ws, 'build', { now: due, alert: async () => true })).exit).toBe(127)
+  const alert = vi.fn(async () => true)
+  const runner: SessionRunner = {
+    async run(name, task) {
+      const child = await store.open(name)
+      try {
+        await child.files.write('private', 'child only')
+        return `${task.trim()} ${await child.files.readText('data')}`
+      } finally {
+        await child.close()
+      }
+    },
+  }
+  const result = await runFire(ws, 'build', {
+    now: due + 3600,
+    scheduledRunner: () => runner,
+    alert,
+  })
+  expect(result.outputTail).toContain('check update')
+  expect(result.state).toBe('ok')
+  expect(alert).not.toHaveBeenCalled()
+  expect(await ws.files.exists('private')).toBe(false)
+  const calls = store.calls(ws.session)
+  const helper = new Sessions(ws, runner, { inbox: ws.inbox(), calls })
+  try {
+    expect((await calls.children()).get('home.scout')).toMatchObject({
+      fire: fireId('build', due + 3600),
+      pinned: true,
+    })
+    const terminal = new Toolset(ws, {
+      sessions: helper,
+      sessionsInterface: 'terminal',
+    }).tools.find((t) => t.name === 'terminal')
+    expect((await terminal?.call({ command: 'ws-sessions list' }))?.text).not.toContain(
+      'home.scout',
+    )
+    expect((await terminal?.call({ command: 'ws-sessions list -a' }))?.text).toContain('home.scout')
+    expect(
+      JSON.parse((await terminal?.call({ command: 'ws-sessions list --json' }))?.text ?? ''),
+    ).toEqual([])
+    expect(
+      JSON.parse((await terminal?.call({ command: 'ws-sessions list --json -a' }))?.text ?? '')[0]
+        .name,
+    ).toBe('home.scout')
+    await expect(helper.ask('again', { resume: 'scout' })).rejects.toThrow(/originating/)
+    await ws.files.write(path, line('ws-sessions result scout'))
+    expect(
+      (await runFire(ws, 'build', { now: due + 7200, scheduledRunner: () => runner })).outputTail,
+    ).toContain('only manage its own')
+  } finally {
+    await helper.close()
+    calls.close()
+  }
+})
+
+it.each(['quiet', 'report', 'fail'])('pipes a %s reply through ws-wake', async (mode) => {
+  const { ws } = await setup('ws-sessions ask --wait --allow-nothing --raw check | ws-wake -')
+  const notes: string[] = []
+  const result = await runFire(ws, 'build', {
+    now: due,
+    scheduledRunner: () => ({
+      run: () => {
+        if (mode === 'fail') throw new Error('check failed')
+        return mode === 'quiet' ? 'NOTHING\nNo findings' : 'anomaly'
+      },
+    }),
+    alert: async (note) => {
+      notes.push(note.text)
+      return true
+    },
+  })
+  expect(result.state).toBe(mode === 'fail' ? 'failed' : 'ok')
+  if (mode === 'fail') {
+    expect(result.outputTail).toContain('check failed')
+    expect(notes).toHaveLength(1)
+  } else expect(notes).toEqual(mode === 'quiet' ? [] : ['anomaly'])
+})
+
+it('persists structured quiet reasons without delivering another alert', async () => {
+  const { ws } = await setup('ws-sessions ask --wait --json --allow-nothing check | cat > report')
+  const result = await runFire(ws, 'build', {
+    now: due,
+    scheduledRunner: () => ({ run: () => 'NOTHING\nNo anomalies' }),
+  })
+  expect(result.state, result.outputTail).toBe('ok')
+  expect(JSON.parse(await ws.files.readText('report'))).toMatchObject({
+    status: 'nothing',
+    text: 'No anomalies',
+  })
+  expect(result.wake).toBe(false)
+})
+
+it('limits a manual occurrence to its own snapshot and completed delegates', async () => {
+  const { ws } = await setup(
+    'ws-sessions ask --name scout --wait first && ws-sessions ask --wait --resume scout second && ws-sessions ask --fork-from home third',
+  )
+  const tasks: string[] = []
+  const result = await runFire(ws, 'build', {
+    now: due,
+    manual: true,
+    scheduledRunner: () => ({
+      run: (_, task) => {
+        tasks.push(task)
+        return 'reviewed'
+      },
+    }),
+  })
+  expect(result.outputTail).toContain('current snapshot')
+  expect(tasks).toEqual(['first', 'second'])
+})
+
+it('combines uncollected reports with the fire note, including on a frozen snapshot', async () => {
+  const { ws } = await setup('true')
+  await ws.files.write(
+    path,
+    line(
+      'ws-sessions ask --name scout check && ws-sessions ask --name silent --allow-nothing check && ws-wake summary',
+      '',
+      '*/5 * * * *',
+    ),
+  )
+  const notes: string[] = []
+  const result = await runFire(ws, 'build', {
+    now: due,
+    scheduledRunner: () => ({
+      run: (name) => (name.endsWith('silent') ? 'NOTHING\nquiet' : 'found it'),
+    }),
+    alert: async (note) => {
+      notes.push(note.text)
+      return true
+    },
+  })
+  expect(result.state, result.outputTail).toBe('ok')
+  expect(notes).toHaveLength(1)
+  expect(notes[0]).toContain('found it')
+  expect(notes[0]).toContain('summary')
+  expect(notes[0]).not.toContain('quiet')
+  expect(await ws.inbox().pending()).toEqual([])
+})
+
+it('kills an outstanding scheduled delegate and drops edits and reports on timeout', async () => {
+  const { ws } = await setup('true')
+  await ws.files.write(
+    path,
+    line('echo staged > stage && ws-wake report && ws-sessions ask work', 'timeout=1s'),
+  )
+  const alert = vi.fn(async () => true)
+  let cancelled = false
+  const runner: SessionRunner = {
+    run: (_name, _task, { signal }) =>
+      new Promise<string>((resolve) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            cancelled = true
+            resolve('late')
+          },
+          { once: true },
+        )
+      }),
+  }
+  expect(
+    (await runFire(ws, 'build', { now: due, scheduledRunner: () => runner, alert })).state,
+  ).toBe('failed')
+  expect(cancelled).toBe(true)
+  expect(alert).toHaveBeenCalledTimes(1)
+  expect(alert).toHaveBeenCalledWith(
+    expect.objectContaining({ text: 'Schedule build failed. fire timed out' }),
+  )
+  expect(await ws.files.exists('stage')).toBe(false)
+  expect(await ws.inbox().pending()).toEqual([])
 })
 
 it('admits one owner, skips an overlap, and keeps a compact receipt after trimming', async () => {

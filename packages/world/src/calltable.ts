@@ -244,6 +244,8 @@ export const NOT_A_RUN = {
  *  it. Plain data, which `Sessions` gives meaning to. Times are
  *  milliseconds since the epoch. */
 export interface Child {
+  /** The occurrence that alone may resume this child. */
+  readonly fire?: string
   /** The child session: `parent.sleepy-otter`. */
   readonly name: string
   /** The commit the child was forked from: the merge base for its work. */
@@ -451,6 +453,7 @@ function decodeChild(c: Record<string, unknown>): Child {
   const origin = Array.isArray(c.origin) ? [String(c.origin[0]), String(c.origin[1])] : null
   return {
     name: c.name,
+    ...(typeof c.fire === 'string' && { fire: c.fire }),
     base: str(c.base),
     source: str(c.source),
     origin: origin as readonly [string, string] | null,

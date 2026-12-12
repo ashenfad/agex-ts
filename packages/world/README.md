@@ -945,7 +945,32 @@ await clock.close()
 ### Running one occurrence
 
 The host calls `runFire` with an open workspace and a schedule name.
-It runs the committed command in a scheduled terminal with no model.
+It runs the committed command in a scheduled terminal. By default the
+shell has no `ws-sessions`. For either `Scheduler` or `runFire`, a host
+can grant delegation for one occurrence at a time.
+
+```ts
+const clock = new Scheduler([ws], {
+  scheduledRunner: (home, spec, id) =>
+    approved(home.session, spec.name, spec.revision) ? runnerFor(id) : null,
+})
+```
+
+The host supplies `approved` and `runnerFor`. Return a `SessionRunner`
+that honors its abort signal and gives unattended work only the tools
+it needs. A run can ask multiple times and incur model costs. Set the
+host's policy accordingly. A preview (`ws-cron run`) never asks for this
+grant.
+
+A new delegate sees the command's current snapshot, including earlier
+writes in the same command. Its own edits stay on its branch. Omit
+`--name` on recurring asks so each gets a fresh name. Within a run,
+only that run's delegates can be managed. The shell can use `--wait` or
+`result` to collect an answer. The occurrence waits for the remaining
+delegates and includes uncollected reports with any `ws-wake` text in
+one alert. A quiet answer with `--allow-nothing` adds nothing. Cancelled
+runs discard staged reports. Use `ws-sessions list -a` back in the chat
+to see scheduled delegates too.
 The host can recover outstanding work at startup without opening a
 workspace. Both `due` and `now` use Unix seconds.
 

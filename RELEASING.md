@@ -1,6 +1,8 @@
 # Releasing
 
-This monorepo uses [Changesets](https://github.com/changesets/changesets) to manage versioning and per-package CHANGELOGs across its 5 published packages (`agex-ts`, `@agex-ts/world`, `@agex-ts/kvgit`, `@agex-ts/kvsql`, `@agex-ts/termish`), and publishes from GitHub Actions with npm OIDC provenance (see `.github/workflows/release.yml`). Each user-visible change ships with a markdown file in `.changeset/` describing what changed and how to bump the affected packages' versions.
+This repository publishes `agex-ts`, `@agex-ts/world` and `@agex-ts/kvsql` from [GitHub Actions](.github/workflows/release.yml) with npm OIDC provenance. Each user-visible change includes a [changeset](https://github.com/changesets/changesets) describing the change and version bump.
+
+[`@agex-ts/termish`](https://github.com/ashenfad/termish) and [`@agex-ts/kvgit`](https://github.com/ashenfad/kvgit) publish from their own repositories. To adopt a new release, update the dependency range and lockfile here and add a changeset for the consuming package.
 
 ## Day-to-day: adding a changeset to a PR
 
@@ -58,7 +60,7 @@ Releases publish from CI. The local sequence is:
    # Tags are MONOTONIC REPO-LEVEL RELEASE COUNTERS, not any one package's
    # version: bump the last tag's patch (or minor, for a notable release)
    # even when the flagship `agex-ts` package didn't change — e.g. a
-   # kvgit-only release after v0.4.0 tags as v0.4.1 although agex-ts
+   # world-only release after v0.4.0 tags as v0.4.1 although agex-ts
    # stays 0.4.0. Per-package CHANGELOGs are the version truth; the tag
    # just triggers CI, which publishes whichever packages have versions
    # not yet on npm, regardless of the tag's name.
@@ -84,8 +86,8 @@ Changesets drives dependent bumps off "does the new version escape the
 written range," and a bare workspace range never goes out of range — so
 the `updateInternalDependencies: "patch"` ripple does **not** fire here.
 Consumers still get the new dep automatically through semver resolution
-(e.g. the published `agex-ts@0.4.0` carries `@agex-ts/kvgit: ^0.1.0`,
-which resolves to `0.1.1` the moment it ships).
+(e.g. a published `agex-ts` with `@agex-ts/world: ^0.8.0`,
+which allows `0.8.1` as soon as it ships).
 
 When a dependent genuinely needs to re-publish (it re-exports changed
 behavior, or you want its lockfile-pinned consumers to move), list it
@@ -98,7 +100,7 @@ On `v*` tag push (or manual dispatch from the Actions UI):
 1. Checks out the tagged commit on a clean Ubuntu runner.
 2. Runs `pnpm install --frozen-lockfile`, `pnpm build`, `pnpm check:dist`, `pnpm lint`, `pnpm typecheck`, `pnpm test`. Any failure aborts before publishing.
 3. Runs `pnpm publish -r --provenance --no-git-checks`. The `--provenance` flag triggers the OIDC handshake: GitHub Actions issues a short-lived JWT, npm verifies it against each package's Trusted Publisher config, and the published tarball is attested via Sigstore.
-4. pnpm publishes in topological order (`@agex-ts/kvgit` → `@agex-ts/termish` and `@agex-ts/kvsql` → `@agex-ts/world` → `agex-ts`) and skips any package whose current version is already on the registry — so partial-publish recovery is safe (re-running the workflow only ships what's actually new).
+4. pnpm publishes in topological order (`@agex-ts/world` before `agex-ts`, with `@agex-ts/kvsql` independent) and skips any package whose current version is already on the registry — so partial-publish recovery is safe (re-running the workflow only ships what's actually new).
 
 ### A new package's first publish
 

@@ -32,7 +32,7 @@ jobs:
 
       # Build first so cross-package type imports resolve via the
       # `dist/*.d.ts` paths declared in each package's `exports` map
-      # (e.g. `world` importing `termish-ts`).
+      # (e.g. `agex-ts` importing `@agex-ts/world`).
       - name: Build
         run: pnpm build
 

@@ -92,39 +92,14 @@ importers:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@22.19.17)(@vitest/browser@2.1.9)(msw@2.14.2(@types/node@22.19.17)(typescript@5.9.3))
 
-  packages/termish-ts:
-    dependencies:
-      fflate:
-        specifier: ^0.8.2
-        version: 0.8.2
-      superjson:
-        specifier: ^2.2.6
-        version: 2.2.6
-    devDependencies:
-      '@agex-ts/kvgit':
-        specifier: ^0.5.0
-        version: 0.5.0
-      '@types/node':
-        specifier: ^22.10.0
-        version: 22.19.17
-      tsup:
-        specifier: ^8.3.5
-        version: 8.5.1(postcss@8.5.13)(typescript@5.9.3)
-      typescript:
-        specifier: ^5.7.2
-        version: 5.9.3
-      vitest:
-        specifier: ^2.1.8
-        version: 2.1.9(@types/node@22.19.17)(@vitest/browser@2.1.9)(msw@2.14.2(@types/node@22.19.17)(typescript@5.9.3))
-
   packages/world:
     dependencies:
       '@agex-ts/kvgit':
         specifier: ^0.5.0
         version: 0.5.0
       '@agex-ts/termish':
-        specifier: workspace:^
-        version: link:../termish-ts
+        specifier: ^0.5.0
+        version: 0.5.0
       '@standard-schema/spec':
         specifier: ^1.1.0
         version: 1.1.0
@@ -155,6 +130,10 @@ packages:
 
   '@agex-ts/kvgit@0.5.0':
     resolution: {integrity: sha512-CunGhasVitAWQx1qfSV5Jcb2sjcRA8oyhUSsu7K7F3hkajUMtkvdPclrp7fBrOWuqrXfceArJjV9h0LaW78idg==}
+    engines: {node: '>=22'}
+
+  '@agex-ts/termish@0.5.0':
+    resolution: {integrity: sha512-2Bko0AQAe0oxzUpL9DFfaAhEj8ers87qQR6l+9h1rBv35LbuaqslOL00ndr5yknRSLWUaZ6dKB/jOGw4GxaRAA==}
     engines: {node: '>=22'}
 
   '@ai-sdk/anthropic@4.0.79':
@@ -1856,6 +1835,11 @@ snapshots:
   '@agex-ts/kvgit@0.5.0':
     dependencies:
       cbor-x: 1.6.6
+
+  '@agex-ts/termish@0.5.0':
+    dependencies:
+      fflate: 0.8.2
+      superjson: 2.2.6
 
   '@ai-sdk/anthropic@4.0.79(zod@4.6.5)':
     dependencies:

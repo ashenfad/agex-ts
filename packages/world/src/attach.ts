@@ -117,6 +117,13 @@ export class AttachFS implements FileSystem {
   readonly #standBase: (abs: string) => void
   /** Mount point → its filesystem, longest first. */
   #mounts: [string, FileSystem][] = []
+  /** A scheduled call's private temporary directory. Only this mount accepts writes. */
+  #temporary: FileSystem | null = null
+
+  temporary(at: string, fs: FileSystem): void {
+    this.#temporary = fs
+    this.attach(at, fs)
+  }
   /** The working directory while it is inside an attachment. */
   #cwd: string | null = null
 
@@ -174,6 +181,7 @@ export class AttachFS implements FileSystem {
   /** Drop every mount, moving nothing: for a session that is closing. */
   clear(): void {
     this.#mounts = []
+    this.#temporary = null
     this.#cwd = null
   }
 
@@ -423,31 +431,32 @@ export class AttachFS implements FileSystem {
 
   async write(path: string, content: Uint8Array, mode?: 'w' | 'a'): Promise<void> {
     const r = this.#to(path)
-    if (r.at !== null) throw this.#readOnly(path, r.at)
-    return this.#base.write(r.path, content, mode)
+    if (r.at !== null && r.fs !== this.#temporary) throw this.#readOnly(path, r.at)
+    return r.fs.write(r.path, content, mode)
   }
 
   async mkdir(path: string, opts?: { parents?: boolean; existOk?: boolean }): Promise<void> {
     const r = this.#to(path)
-    if (r.at !== null) throw this.#readOnly(path, r.at)
-    return this.#base.mkdir(r.path, opts)
+    if (r.at !== null && r.fs !== this.#temporary) throw this.#readOnly(path, r.at)
+    return r.fs.mkdir(r.path, opts)
   }
 
   async remove(path: string): Promise<void> {
     const r = this.#to(path)
-    if (r.at !== null) throw this.#readOnly(path, r.at)
-    return this.#base.remove(r.path)
+    if (r.at !== null && r.fs !== this.#temporary) throw this.#readOnly(path, r.at)
+    return r.fs.remove(r.path)
   }
 
   async rmdir(path: string): Promise<void> {
     const r = this.#to(path)
-    if (r.at !== null) throw this.#readOnly(path, r.at)
-    return this.#base.rmdir(r.path)
+    if (r.at !== null && r.fs !== this.#temporary) throw this.#readOnly(path, r.at)
+    return r.fs.rmdir(r.path)
   }
 
   async rename(src: string, dst: string): Promise<void> {
     const a = this.#to(src)
     const b = this.#to(dst)
+    if (a.fs === this.#temporary && a.fs === b.fs) return a.fs.rename(a.path, b.path)
     if (a.at !== null) throw this.#readOnly(src, a.at)
     if (b.at !== null) throw this.#readOnly(dst, b.at)
     return this.#base.rename(a.path, b.path)

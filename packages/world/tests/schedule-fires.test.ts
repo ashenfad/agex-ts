@@ -9,6 +9,7 @@ import {
   runFire,
 } from '../src/index'
 import { newKV } from './backends'
+import recoveryCases from './schedules-corpus/crash-recovery.json'
 
 const due = 1767225600
 const id = fireId('build', due)
@@ -79,9 +80,9 @@ async function lapse(store: Store, occurrence = id) {
   table.close()
 }
 
-it.each(['before_land', 'after_land', 'after_take'])(
-  'recovers %s with a foreground edit and a single alert',
-  async (point) => {
+it.each(recoveryCases)(
+  'recovers $point with a foreground edit and a single alert',
+  async ({ point, note: expected, definition_stays: before, state }) => {
     const started = vi.fn(async () => {
       await ws.files.write('foreground', 'edit')
     })
@@ -116,16 +117,15 @@ it.each(['before_land', 'after_land', 'after_take'])(
       recoverFires(other, 'home', opts),
       recoverFires(ws.store, 'home', opts),
     ])
-    expect(waking.filter(Boolean)).toHaveLength(point === 'after_take' ? 0 : 1)
+    expect(waking.filter(Boolean)).toHaveLength(expected === null ? 0 : 1)
     expect(await recoverFires(other, 'home', opts)).toBe(false)
     expect((await runFire(ws, 'build', { ...opts, due })).state).toBe('duplicate')
     expect(started).toHaveBeenCalledTimes(1)
     expect(delivered.size).toBe(1)
-    const before = point === 'before_land'
     const note = [...delivered.values()][0]
-    expect(note?.text).toContain(before ? 'stopped renewing' : 'build passed')
+    expect(note?.text).toContain(expected ?? 'build passed')
     expect(note?.final).toBe(!before)
-    expect((await other.calls('home').get(id)).fire?.result?.state).toBe(before ? 'lost' : 'ok')
+    expect((await other.calls('home').get(id)).fire?.result?.state).toBe(state)
     expect(await other.calls('home').output(id)).toBe(before ? '' : 'report')
     expect(await ws.files.fs.exists(path)).toBe(before)
     expect(await ws.files.fs.exists('build.txt')).toBe(!before)

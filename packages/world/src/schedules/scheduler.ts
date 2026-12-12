@@ -294,6 +294,14 @@ export class Scheduler {
       if (fire.session === session && !rows.calls.has(fireId(fire.name, fire.due)))
         safe = Math.min(safe, Math.max(cursor, fire.due - 1))
     }
+    // A claimed run can still release its row if the second policy
+    // check fails. Protect the cursor on every clock until a scratch
+    // fork proves admission succeeded, or the run settles (read-only
+    // runs have no fork). Manual runs never move the schedule cursor.
+    for (const row of rows.calls.values()) {
+      if (row.fire && !row.fire.manual && row.state === 'running' && row.fork === null)
+        safe = Math.min(safe, Math.max(cursor, row.fire.due - 1))
+    }
     for (const { spec, job } of jobs) {
       const { name } = spec
       const { due, missed } = job

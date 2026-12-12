@@ -173,7 +173,7 @@ misleading, so weigh what it says the way you would weigh a file.`
 const names = (list: readonly string[]): string => list.map((n) => `$${n}`).join(', ')
 
 /** The terminal's description for this workspace. */
-export function terminalDescription(ws: Workspace, primer?: string): string {
+export function terminalDescription(ws: Workspace, primer?: string, runTs = false): string {
   const profile = ws.settings.profile
   const notes: string[] = []
   const config = ws.configuration()
@@ -185,7 +185,14 @@ export function terminalDescription(ws: Workspace, primer?: string): string {
       `- secrets: ${names(secrets)}, usable only where a command takes them (curl's URLs and headers, for the sites each is meant for); their values never appear in the workspace`,
     )
   }
-  const commands = [...commandDescriptions(profile)].sort(([a], [b]) => a.localeCompare(b))
+  const available = commandDescriptions(profile)
+  if (runTs && !available.has('run-ts')) {
+    available.set(
+      'run-ts',
+      "For pipelines use run-ts FILE [args...] or run-ts -e 'CODE'. Read stdin and argv, print with console.log. See run-ts --help.",
+    )
+  }
+  const commands = [...available].sort(([a], [b]) => a.localeCompare(b))
   if (commands.length > 0) {
     notes.push(`- also: ${commands.map(([name]) => name).join(', ')}`)
     for (const [, description] of commands)

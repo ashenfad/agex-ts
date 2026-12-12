@@ -103,6 +103,10 @@ chat.cancel('stopped by the user') // the turn ends cancelled, its work kept
   built-in replaces it). With vision on, the images a note carries go
   to the model in the notes message, after the text naming them, and
   `media` keeps them by reference as it does a tool's.
+- **TypeScript in pipelines.** With the built-in `run_ts`, the terminal
+  also offers `run-ts`, e.g. `cat data.txt | run-ts filter.ts > out.txt`.
+  Set `toolOptions: { runTs: false }` to disable the built-in command.
+  If you replace `run_ts`, the command requires an explicit `runTs: true`.
 - **Calls are recorded:** a session over a workspace with no call
   table attached attaches its own (and detaches it on `close()`),
   shared with its `sessions` helper. Every `terminal` and `run_ts`

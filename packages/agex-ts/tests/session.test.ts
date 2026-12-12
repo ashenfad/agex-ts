@@ -817,9 +817,44 @@ describe('what the model is told of the tools', () => {
     }
     await new Agent({ model: provider }).session(live).say('go')
     expect(told).toHaveLength(2)
+    expect(told[0]).toContain('run-ts FILE')
     expect(told[0]).not.toContain('$LIVE')
     expect(told[1]).toContain('$LIVE')
   })
+})
+
+describe('TypeScript in the terminal', () => {
+  it('runs workspace scripts on a fork and lands the output', async () => {
+    const live = await store.open('scripts', {
+      profile: { code: { worker: { target: 'node', url: WORKER } } },
+    })
+    await live.files.write('filter.ts', 'console.log(stdin.trim().toUpperCase())')
+    const session = agent([
+      calls('terminal', { command: 'echo hi | run-ts filter.ts > out' }),
+      says('done'),
+    ]).session(live, { toolOptions: { calls: 'fork' } })
+    await session.say('go')
+    expect(await live.files.readText('out')).toBe('HI\n')
+    await session.close()
+  })
+
+  const replacement: Tool = {
+    name: 'run_ts',
+    description: 'custom runner',
+    parameters: { type: 'object', properties: {} },
+    call: async () => ({ text: 'custom', images: [], isError: false }),
+  }
+  it.each([{ toolOptions: { runTs: false } }, { tools: [replacement] }])(
+    'respects opt-out and replacement (%#)',
+    async (opts) => {
+      const session = agent([
+        calls('terminal', { command: 'run-ts --help || echo unavailable' }),
+        says('done'),
+      ]).session(ws, opts)
+      expect(ended((await session.say('go')).events)[0]?.result).toContain('unavailable')
+      await session.close()
+    },
+  )
 })
 
 describe("a session's calls", () => {

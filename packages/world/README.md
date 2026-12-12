@@ -79,7 +79,16 @@ await ws.close() // stops its code worker: a Node process waits on it
   `CommitConflictError` only when the two changed the same thing in
   ways no merge rule settles.
 
-## Scheduled terminal scripts
+## TypeScript in the terminal
+
+An agex-ts agent with the built-in `run_ts` can also run TypeScript in
+ordinary pipelines. To enable it directly, use
+`ws.terminal('echo hello | run-ts greet.ts', { runTs: true })`
+or `worldTools(ws, { runTs: true })`. The last command still sets the
+pipeline status. A profile command named `run-ts` takes precedence.
+
+For scheduled work, use `scheduled: true` to enable both `run-ts` and
+termish's `pipefail`. The rightmost failing command sets the status.
 
 ```ts
 await ws.files.write('check.ts', `
@@ -94,11 +103,6 @@ const result = await ws.terminal('echo blue | run-ts check.ts red 2>&1 | cat', {
 // result.exitCode === 7, result.stdout === "missing red\n"
 ```
 
-`scheduled: true` runs one terminal call now. It enables termish's
-`pipefail` (the rightmost failing command sets the pipeline status) and
-adds `run-ts` unless the profile already defines that command. Ordinary
-calls keep their existing commands and pipeline behavior.
-
 - `run-ts FILE [args...]` and `run-ts -e CODE [args...]` receive UTF-8
   `stdin` with trailing newlines intact and an array `argv` of just the
   arguments. `run-ts` or `run-ts - [args...]` consumes stdin as source,
@@ -112,7 +116,7 @@ calls keep their existing commands and pipeline behavior.
   filesystem, cache, host objects, variables and import policy. It uses
   the kernel timeout and output limits even inside a pipe. The terminal
   owns the commit. UI artifacts and images are outside this text bridge.
-  `ws.interrupt()` or aborting the scheduled call's signal stops a
+  `ws.interrupt()` or aborting the call's signal stops a
   running script with status 130.
 
 Enable this only where you would allow `runCode`. The entry script

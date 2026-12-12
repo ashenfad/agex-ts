@@ -90,7 +90,7 @@ import {
 } from './profile'
 import { Queue } from './queue'
 import { repr } from './repr'
-import { runTs } from './schedules/run-ts'
+import { runTs } from './run-ts'
 import { Secrets } from './secrets'
 import { skillFS, skillName, skillsRoot } from './skills'
 import type { Store } from './store'
@@ -217,7 +217,12 @@ export interface ExecOptions extends CallMark {
   readonly cwd?: string
 }
 
-type TerminalOptions = ExecOptions & { readonly scheduled?: boolean }
+export interface TerminalOptions extends ExecOptions {
+  /** Enable run-ts with the same capabilities as runCode for this call. */
+  readonly runTs?: boolean
+  /** Enable both run-ts and pipefail for a schedule. */
+  readonly scheduled?: boolean
+}
 
 export interface CodeResult {
   /** What `console.log` and `console.info` printed, a line per call. */
@@ -1005,8 +1010,8 @@ export class Workspace {
    * that isn't a directory fails the call (exit code 1) without running
    * it.
    *
-   * `scheduled` enables pipefail and the run-ts command (the same
-   * worker capabilities as runCode) for this call alone.
+   * `runTs` adds run-ts for this call alone. `scheduled` enables both
+   * run-ts and pipefail. A profile command of that name takes precedence.
    * `call` is the script's row in the call table, as for `runCode`.
    */
   async terminal(command: string, opts: TerminalOptions = {}): Promise<TerminalResult> {
@@ -1018,7 +1023,7 @@ export class Workspace {
 
   async #terminal(
     command: string,
-    { cwd, scheduled = false, signal }: TerminalOptions,
+    { cwd, scheduled = false, runTs: scripts = false, signal }: TerminalOptions,
   ): Promise<TerminalResult> {
     this.#checkOpen()
     const entered = await this.#enterCwd(cwd)
@@ -1035,7 +1040,7 @@ export class Workspace {
     let exitCode = 0
     let truncated = false
     let commands = this.#commands
-    if (scheduled && !commands.has('run-ts')) {
+    if ((scheduled || scripts) && !commands.has('run-ts')) {
       commands = new Map(commands)
       commands.set(
         'run-ts',
@@ -1058,7 +1063,9 @@ export class Workspace {
         pipefail: scheduled,
         env: shellEnv(this.configuration(), this.root),
         signal:
-          scheduled && signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
+          (scheduled || scripts) && signal
+            ? AbortSignal.any([controller.signal, signal])
+            : controller.signal,
       })
     } catch (e) {
       if (e instanceof ParseError) {

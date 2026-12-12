@@ -355,6 +355,7 @@ export class Session {
     }
     this.#toolset = new Toolset(ws, {
       ...opts.toolOptions,
+      runTs: opts.toolOptions?.runTs ?? !this.#embedded.has('run_ts'),
       vision: this.#vision,
       inbox: this.inbox,
       ...(this.#helper !== null && { sessions: this.#helper }),

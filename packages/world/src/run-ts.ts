@@ -1,14 +1,22 @@
 import type { CommandHandler } from '@agex-ts/termish'
-import type { KernelOutput, ScriptInput } from '../kernel/kernel'
-import { dirname, resolve } from '../path'
+import type { KernelOutput, ScriptInput } from './kernel/kernel'
+import { dirname, resolve } from './path'
 
-/** Only installed for this scheduled shell. Source travels separately
+/** Source travels separately
  * from both the arguments and the input the program reads. */
 export function runTs(
   evaluate: (code: string, cwd: string, script: ScriptInput) => Promise<KernelOutput>,
 ): CommandHandler {
   return async ({ args, stdin, stdout, fs, signal }) => {
     const [source, ...rest] = args
+    if (source === '--help') {
+      stdout.write(`run-ts FILE [args...] | run-ts -e CODE [args...] | run-ts - [args...]
+With - or no arguments, read TypeScript source from stdin.
+Read input as stdin (a string) and arguments as argv. Use console.log for
+stdout and console.error for stderr. Return an exit code (0-255, default 0).
+`)
+      return { exitCode: 0, stderr: '' }
+    }
     const cwd = fs.getcwd()
     let base = cwd
     let code: string

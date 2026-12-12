@@ -91,6 +91,7 @@ export {
   type ForkOptions,
   type Inherit,
   type ExecOptions,
+  type TerminalOptions,
   type LandOptions,
   type RemoveOutcome,
   WS_GIT_REFUSAL,

@@ -26,6 +26,15 @@ describe('scheduled terminal', () => {
     expect((await ws.terminal('run-ts -e "return 0"')).exitCode).toBe(127)
   })
 
+  it('can enable run-ts alone without changing ordinary pipeline status', async () => {
+    const { ws } = await open()
+    const opts = { runTs: true }
+    expect((await ws.terminal('run-ts --help', opts)).stdout).toContain('run-ts FILE')
+    const command = `echo hello | run-ts -e 'console.log(stdin.trim(), argv[0]); return 7' world | cat`
+    expect(await ws.terminal(command, opts)).toMatchObject({ exitCode: 0, stdout: 'hello world\n' })
+    expect((await ws.terminal('run-ts --help')).exitCode).toBe(127)
+  })
+
   it('respects a profile override and pipes into host commands', async () => {
     const { ws } = await open({
       commands: {
@@ -39,6 +48,10 @@ describe('scheduled terminal', () => {
     expect(await ws.terminal('run-ts | wrap', scheduled)).toMatchObject({
       exitCode: 7,
       stdout: '[override]',
+    })
+    expect(await ws.terminal('run-ts', { runTs: true })).toMatchObject({
+      exitCode: 7,
+      stdout: 'override',
     })
     expect(await ws.terminal('run-ts | wrap')).toMatchObject({ exitCode: 0, stdout: '[override]' })
   })

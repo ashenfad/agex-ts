@@ -957,6 +957,7 @@ export class Inbox {
     const lost = this.store.shared ? await this.#lostOwners(await this.store.rows()) : null
     const reader = opening?.scheduleOrigins ?? this.scheduleOrigins
     let origins: ReadonlySet<string> | undefined
+    let beforeRead: Set<string> | undefined
     // Read the schedule snapshot outside the inbox transaction, and only
     // if a non-final held note actually needs it.
     const needOrigins = Symbol('schedule snapshot needed')
@@ -978,6 +979,15 @@ export class Inbox {
             (ids === null || ids.has(row.id)),
         )
         const bodies = await read(pending.map((row) => row.id))
+        // Another writer can add a group or fold a new fire into an old
+        // group while we read the head. That snapshot cannot withdraw it.
+        const changed = new Set<string>()
+        if (beforeRead) {
+          for (const row of rows) {
+            if (row.id.startsWith(RECEIPT) && !beforeRead.has(row.id))
+              changed.add(receiptGroup(row.id))
+          }
+        }
         const now = this.#now()
         const out: Note[] = []
         for (const row of pending) {
@@ -986,8 +996,12 @@ export class Inbox {
           if (note.hold) {
             if (!opening) continue
             if (!note.final && note.origin != null && reader) {
-              if (!origins) throw needOrigins
+              if (!origins) {
+                beforeRead = new Set(rows.map((r) => r.id))
+                throw needOrigins
+              }
               if (!origins.has(note.origin)) {
+                if (!beforeRead?.has(row.id) || changed.has(row.id)) continue
                 Object.assign(row, { state: 'withdrawn', at: now })
                 continue
               }

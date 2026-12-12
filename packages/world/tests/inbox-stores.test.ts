@@ -912,6 +912,28 @@ describe('web locks', () => {
 })
 
 describe.each(STORES)('schedule delivery on %s', (_name, open) => {
+  it('never withdraws fires arriving during the opening schedule read', async () => {
+    const make = await open()
+    const writer = make()
+    await writer.putSchedule('previous', { origin: 'watch', fire: '1' })
+    const reader = make({
+      scheduleOrigins: async () => {
+        // The snapshot saw neither schedule. Both now exist and have fired.
+        await writer.putSchedule('again', { origin: 'watch', fire: '2' })
+        await writer.putSchedule('new', { origin: 'another', fire: '3' })
+        return new Set<string>()
+      },
+    })
+    expect(await reader.drainOpening()).toEqual([])
+    const notes = await writer.drainOpening({
+      scheduleOrigins: () => new Set(['watch', 'another']),
+    })
+    expect(notes.map((n) => n.text)).toEqual(['previous\n\nagain', 'new'])
+    await writer.settle()
+    writer.close()
+    reader.close()
+  })
+
   it('deduplicates concurrent puts until the group has been settled for the full TTL', async () => {
     const make = await open()
     let now = 0

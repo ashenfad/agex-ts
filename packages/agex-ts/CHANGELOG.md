@@ -1,5 +1,21 @@
 # agex-ts
 
+## 0.15.0
+
+### Minor Changes
+
+- 8ffbaf0: Choose `toolOptions.sessionsInterface: 'terminal'` with sessions enabled to delegate through `ws-sessions`. Use `--allow-nothing` for quiet checks, `--raw` for pipelines and `--json` for answer or job records. Only answered and quiet results exit successfully. The separate tool remains the default. Host commands provided in `terminalCommands` stay local to the toolset.
+
+### Patch Changes
+
+- Updated dependencies [748a898]
+- Updated dependencies [be9a702]
+- Updated dependencies [fbaba11]
+- Updated dependencies [50cac60]
+- Updated dependencies [8ffbaf0]
+- Updated dependencies [c9dcac0]
+  - @agex-ts/world@0.10.0
+
 ## 0.14.1
 
 ### Patch Changes

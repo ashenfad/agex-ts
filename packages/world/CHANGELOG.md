@@ -1,5 +1,19 @@
 # @agex-ts/world
 
+## 0.10.0
+
+### Minor Changes
+
+- 50cac60: Hosts can opt into scheduled delegation with `scheduledRunner`. Reports are delivered with the schedule note. Previews receive no grant.
+- 8ffbaf0: Choose `toolOptions.sessionsInterface: 'terminal'` with sessions enabled to delegate through `ws-sessions`. Use `--allow-nothing` for quiet checks, `--raw` for pipelines and `--json` for answer or job records. Only answered and quiet results exit successfully. The separate tool remains the default. Host commands provided in `terminalCommands` stay local to the toolset.
+
+### Patch Changes
+
+- 748a898: Support an exclusive `--until` time on recurring workspace schedules. Check it when previewing, dispatching and catching up, while allowing a running command to finish.
+- be9a702: Keep complete delegate replies for collection and later reads. Inbox and ws-ps previews remain bounded.
+- fbaba11: Add `ws-cron next NAME [-n N]` to preview calendar times without running a command. Hide unavailable next runs in listings, order retained history by due time, and show logs in the working schedule's time zone with UTC fallback.
+- c9dcac0: Explain the `run-ts` script body, standard input, arguments and exit status in the terminal description and add a runnable pipeline to `run-ts --help`.
+
 ## 0.9.1
 
 ### Patch Changes

@@ -1,0 +1,310 @@
+{
+  "commit": "b0ad2edad8e69726ab330f6a3a28910e1a246670",
+  "session": "main",
+  "cases": [
+    {
+      "name": "unowned",
+      "raw": "# hand written\n@daily  echo 'a # b'\n",
+      "spec": {
+        "path": "cron/unowned.cron",
+        "home": null,
+        "since": null,
+        "when": "@daily",
+        "command": "echo 'a # b'",
+        "tz": "UTC",
+        "notify": "fail",
+        "overlap": "skip",
+        "timeout": 77760,
+        "writes": false,
+        "paused": false,
+        "late": 3600,
+        "at": null,
+        "revision": "b1f767cf8db1bea25d9273d5365a2a43807c70bcb9e6a6eac99d79674fc6f760",
+        "state": "not enabled here",
+        "shortestGapSeconds": 86400.0,
+        "canWrite": true
+      }
+    },
+    {
+      "name": "owned",
+      "raw": "# home=main since=2026-01-01T00:00Z\n*/5 * * * * run-ts check.ts",
+      "spec": {
+        "path": "cron/owned.cron",
+        "home": "main",
+        "since": 1767225600.0,
+        "when": "*/5 * * * *",
+        "command": "run-ts check.ts",
+        "tz": "UTC",
+        "notify": "fail",
+        "overlap": "skip",
+        "timeout": 270,
+        "writes": false,
+        "paused": false,
+        "late": 3600,
+        "at": null,
+        "revision": "a2fd9ac81e6d158badb08d48e56435b68d3ea216c0645be45b01b8efc8d33fb0",
+        "state": "active",
+        "shortestGapSeconds": 300.0,
+        "canWrite": false
+      }
+    },
+    {
+      "name": "outside",
+      "raw": "# home=other since=2026-01-01T03:00+03:00 paused=true\n@weekly date",
+      "spec": {
+        "path": "cron/outside.cron",
+        "home": "other",
+        "since": 1767225600.0,
+        "when": "@weekly",
+        "command": "date",
+        "tz": "UTC",
+        "notify": "fail",
+        "overlap": "skip",
+        "timeout": 544320,
+        "writes": false,
+        "paused": true,
+        "late": 3600,
+        "at": null,
+        "revision": "ff6e0d4ec0d972b7d2847c418b1453c2c73b94e1d431cc75853847f493e2eb72",
+        "state": "not enabled here",
+        "shortestGapSeconds": 604800.0,
+        "canWrite": true
+      }
+    },
+    {
+      "name": "paused",
+      "raw": "# home=main since=2026-01-01T00:00Z paused=true notify=none\n@hourly check",
+      "spec": {
+        "path": "cron/paused.cron",
+        "home": "main",
+        "since": 1767225600.0,
+        "when": "@hourly",
+        "command": "check",
+        "tz": "UTC",
+        "notify": "none",
+        "overlap": "skip",
+        "timeout": 3240,
+        "writes": false,
+        "paused": true,
+        "late": 3600,
+        "at": null,
+        "revision": "9e2e1bf21ada9ec7461b883c7a5f0f53ffed1a19ec0896acd469010529c4eef1",
+        "state": "paused",
+        "shortestGapSeconds": 3600.0,
+        "canWrite": true
+      }
+    },
+    {
+      "name": "explicit",
+      "raw": "# home=main since=2026-01-01T00:00Z writes=true timeout=1h30m\r\n# keep this\r\n* * * * *  a | b\r\n",
+      "spec": {
+        "path": "cron/explicit.cron",
+        "home": "main",
+        "since": 1767225600.0,
+        "when": "* * * * *",
+        "command": "a | b",
+        "tz": "UTC",
+        "notify": "fail",
+        "overlap": "skip",
+        "timeout": 5400,
+        "writes": true,
+        "paused": false,
+        "late": 3600,
+        "at": null,
+        "revision": "907bcbbf866dcb904b030242c126ad8e3dc041c6cc66958f0e0d3fedb36dd73e",
+        "state": "active",
+        "shortestGapSeconds": 60.0,
+        "canWrite": true
+      }
+    },
+    {
+      "name": "one-shot",
+      "raw": "# home=main since=2026-01-01T00:00Z late=1d tz=Europe/Berlin\n@at 2026-12-11T09:00:17 echo café",
+      "spec": {
+        "path": "cron/one-shot.cron",
+        "home": "main",
+        "since": 1767225600.0,
+        "when": "@at 2026-12-11T09:00:17",
+        "command": "echo café",
+        "tz": "Europe/Berlin",
+        "notify": "fail",
+        "overlap": "skip",
+        "timeout": 3600,
+        "writes": false,
+        "paused": false,
+        "late": 86400,
+        "at": 1796976017.0,
+        "revision": "460c4c3d204a6df2e6b77c79417d9bce5481320d1988450f72baebdaf2d06c3e",
+        "state": "active",
+        "shortestGapSeconds": null,
+        "canWrite": true
+      }
+    },
+    {
+      "name": "dst",
+      "raw": "# home=main since=2026-01-01T00:00Z tz=America/New_York\n30 * * * * check",
+      "spec": {
+        "path": "cron/dst.cron",
+        "home": "main",
+        "since": 1767225600.0,
+        "when": "30 * * * *",
+        "command": "check",
+        "tz": "America/New_York",
+        "notify": "fail",
+        "overlap": "skip",
+        "timeout": 1620,
+        "writes": false,
+        "paused": false,
+        "late": 3600,
+        "at": null,
+        "revision": "763e69b3652abe11ff37c423aebaffcf1ff3ab652115f3d0c650499cf13400c4",
+        "state": "active",
+        "shortestGapSeconds": 1800.0,
+        "canWrite": false
+      }
+    },
+    {
+      "name": "named",
+      "raw": "# home=main since=2026-01-01T00:00Z\n5,35   6-8/2  13 JAN-MAR SUN echo  a  b",
+      "spec": {
+        "path": "cron/named.cron",
+        "home": "main",
+        "since": 1767225600.0,
+        "when": "5,35 6-8/2 13 JAN-MAR SUN",
+        "command": "echo  a  b",
+        "tz": "UTC",
+        "notify": "fail",
+        "overlap": "skip",
+        "timeout": 1620,
+        "writes": false,
+        "paused": false,
+        "late": 3600,
+        "at": null,
+        "revision": "1683aa0d1bac20dd6daae1f42fdf969c836f17a6351716633d99e3dd2e06e642",
+        "state": "active",
+        "shortestGapSeconds": 1800.0,
+        "canWrite": false
+      }
+    },
+    {
+      "name": "no-since",
+      "raw": "# home=main\n@daily run",
+      "error": "a schedule with home needs since; use ws-cron resume to adopt a file without home"
+    },
+    {
+      "name": "bad-home",
+      "raw": "# home=../main\n@daily run",
+      "error": "Invalid session id '../main': must match ^[A-Za-z0-9_-][A-Za-z0-9_.-]*$ (no leading dot, no path separators)"
+    },
+    {
+      "name": "bad-time",
+      "raw": "# since=tomorrow\n@daily run",
+      "error": "invalid time 'tomorrow'; use YYYY-MM-DDTHH:MM[:SS]"
+    },
+    {
+      "name": "timezone",
+      "raw": "# tz=Local\n@daily run",
+      "error": "unknown time zone 'Local'; use an IANA zone such as UTC"
+    },
+    {
+      "name": "bom",
+      "raw": "﻿# home=main since=2026-01-01T00:00Z\n@hourly run",
+      "error": "expected one schedule line"
+    },
+    {
+      "name": "form-feed",
+      "raw": "@daily run\f@weekly run",
+      "error": "expected one schedule line"
+    },
+    {
+      "name": "impossible",
+      "raw": "0 9 30 FEB * run",
+      "error": "cron expression never occurs"
+    },
+    {
+      "name": "missing-time",
+      "raw": "@at run",
+      "error": "expected WHEN followed by a command"
+    },
+    {
+      "name": "unknown-macro",
+      "raw": "@reboot run",
+      "error": "unknown cron macro '@reboot'"
+    },
+    {
+      "name": "empty-option",
+      "raw": "# writes=\n@daily run",
+      "error": "cron option 'writes' needs a value"
+    },
+    {
+      "name": "multiple",
+      "raw": "@daily run\n@weekly run",
+      "error": "expected one schedule line"
+    },
+    {
+      "name": "missing",
+      "raw": "@hourly",
+      "error": "expected WHEN followed by a command"
+    },
+    {
+      "name": "duplicate",
+      "raw": "# writes=true\n# writes=false\n@daily run",
+      "error": "duplicate cron option 'writes'"
+    },
+    {
+      "name": "jitter",
+      "raw": "# jitter=10s\n@daily run",
+      "error": "jitter is not supported yet"
+    },
+    {
+      "name": "unknown",
+      "raw": "# retries=3\n@daily run",
+      "error": "unknown cron option 'retries'"
+    },
+    {
+      "name": "boolean",
+      "raw": "# paused=no\n@daily run",
+      "error": "paused needs true or false"
+    },
+    {
+      "name": "notify",
+      "raw": "# notify=change\n@daily run",
+      "error": "notify=change is not supported yet"
+    },
+    {
+      "name": "overlap",
+      "raw": "# overlap=replace\n@daily run",
+      "error": "overlap=replace is not supported yet"
+    },
+    {
+      "name": "timeout",
+      "raw": "# timeout=0s\n@daily run",
+      "error": "timeout must be positive"
+    },
+    {
+      "name": "duration",
+      "raw": "# timeout=2m1h\n@daily run",
+      "error": "invalid duration '2m1h'; use a duration like 30s, 5m or 1h30m"
+    },
+    {
+      "name": "recurring-late",
+      "raw": "# late=30m\n@daily run",
+      "error": "late applies only to @at"
+    },
+    {
+      "name": "too-late",
+      "raw": "# late=1d1s\n@at 2026-01-02T12:00 run",
+      "error": "late cannot exceed 1d"
+    },
+    {
+      "name": ".hidden",
+      "raw": "@daily run",
+      "error": "invalid schedule name '.hidden'; use letters, digits, '_', '-' or '.'"
+    },
+    {
+      "name": "nul",
+      "raw": "@daily echo \u0000",
+      "error": "cron files cannot contain NUL bytes"
+    }
+  ]
+}

@@ -616,6 +616,54 @@ from), the harness's record, and a body per run, read back with
 `ws.conversation`. So a checkout rewinds it with the files, a full fork
 carries it (as the child's), and a fresh fork starts without it.
 
+## Schedule definitions
+
+Read the immediate `cron/*.cron` files at one committed snapshot. This
+opens no workspace, ignores staged edits and runs no commands.
+
+```ts
+const { commit, specs, errors } = await store.schedules('main')
+for (const error of errors.values()) console.warn(error.path, error.message)
+const check = specs.get('check')
+if (check?.state === 'active') {
+  console.log(commit, check.command, check.nextAfter(Date.now() / 1000))
+}
+```
+
+- Pass `{ root: '/data' }` for a workspace rooted there. The default is
+  `/workspace`. A missing session returns a null commit and empty maps.
+- Pass `{ commit }` for a historical read. The full hash or unique prefix
+  of at least seven hex digits must belong to the session's first-parent
+  history. An explicit lookup rejects a missing session or unknown commit.
+- Both maps use the filename without `.cron`. Each entry has a relative
+  path and a revision, the SHA-256 of the exact bytes, including comments.
+  A file in place of the directory yields an error keyed by `cron/`.
+
+A UTF-8 file such as `cron/check.cron` holds one command. Comments that
+start with `key=value` set options.
+
+```text
+# home=main since=2026-01-01T00:00Z tz=America/New_York
+# Check the morning report
+0 9 * * MON-FRI cat report.txt
+```
+
+Use five cron fields, `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`
+or a one-shot such as `@at 2026-12-11T09:00:17`. The default zone is UTC.
+Times and durations on a spec are in seconds. A recurring timeout defaults
+to 90% of the shortest gap. A gap under an hour requires `writes=true`
+for `canWrite`. One-shots allow writes and default to a one-hour timeout
+and a one-hour late window.
+
+`await parseSchedule(name, contents, session)` validates text or bytes
+and returns a spec with `previousAt`, `nextAfter` and `matches`. A file
+without a home or inherited from another session is `not enabled here`.
+In its home it is `active` unless `paused=true`. A home requires `since`.
+To adopt a validated file, commit the text returned by
+`adoptSchedule(text, newSession, Date.now() / 1000)`. This resets the
+home and start time, clears the pause and keeps ordinary comments and
+the command. The host decides when to run work.
+
 ## The call table
 
 A session's calls, as every tab on the store sees them: one row per

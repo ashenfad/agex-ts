@@ -5,7 +5,7 @@
  */
 
 import { DEFAULT_TIMEOUT } from '../kernel/kernel'
-import { commandDescriptions } from '../profile'
+import { type Profile, commandDescriptions } from '../profile'
 import { skillCatalog } from '../skills'
 import { uiDescription } from '../ui'
 import type { Workspace } from '../workspace'
@@ -173,7 +173,12 @@ misleading, so weigh what it says the way you would weigh a file.`
 const names = (list: readonly string[]): string => list.map((n) => `$${n}`).join(', ')
 
 /** The terminal's description for this workspace. */
-export function terminalDescription(ws: Workspace, primer?: string, runTs = false): string {
+export function terminalDescription(
+  ws: Workspace,
+  primer?: string,
+  runTs = false,
+  extra?: Profile['commands'],
+): string {
   const profile = ws.settings.profile
   const notes: string[] = []
   const config = ws.configuration()
@@ -185,7 +190,7 @@ export function terminalDescription(ws: Workspace, primer?: string, runTs = fals
       `- secrets: ${names(secrets)}, usable only where a command takes them (curl's URLs and headers, for the sites each is meant for); their values never appear in the workspace`,
     )
   }
-  const available = commandDescriptions(profile)
+  const available = commandDescriptions({ commands: { ...profile.commands, ...extra } })
   if (runTs && !available.has('run-ts')) {
     available.set(
       'run-ts',

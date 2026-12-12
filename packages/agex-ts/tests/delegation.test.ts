@@ -122,6 +122,22 @@ async function until(check: () => Promise<boolean>): Promise<void> {
 }
 
 describe('delegation', () => {
+  it('offers ws-sessions recursively with sessions: true', async () => {
+    const { agent } = routed({
+      LEAD: [shell('ws-sessions ask --wait --name scout SCOUT'), says('done')],
+      SCOUT: [shell('ws-sessions ask --wait --name check CHECK'), says('checked')],
+      CHECK: [says('found it')],
+    })
+    const chat = agent.session(ws, {
+      sessions: true,
+      toolOptions: { sessionsInterface: 'terminal' },
+    })
+    open.push(chat)
+    expect((await chat.say('LEAD')).status).toBe('completed')
+    expect((await helperOf(chat).result('scout')).text).toBe('checked')
+    expect(await store.sessions()).toContain('lead.scout.check')
+  })
+
   it('a delegate does the work, and its answer comes back', async () => {
     const { agent } = routed({
       LEAD: [ask('scout', 'SCOUT write s.txt', { wait: true }), says('the scout wrote it')],

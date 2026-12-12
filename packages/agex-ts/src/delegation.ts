@@ -84,12 +84,18 @@ export class Runner implements SessionRunner {
   readonly settings: WorkspaceSettings
   readonly maxWakes: number
   readonly #ws: Workspace
+  readonly #terminalSessions: boolean
 
-  constructor(agent: Agent, ws: Workspace, opts: { maxWakes?: number } = {}) {
+  constructor(
+    agent: Agent,
+    ws: Workspace,
+    opts: { maxWakes?: number; terminalSessions?: boolean } = {},
+  ) {
     this.agent = agent
     this.#ws = ws
     this.settings = ws.settings
     this.maxWakes = opts.maxWakes ?? MAX_WAKES
+    this.#terminalSessions = opts.terminalSessions ?? false
   }
 
   toString(): string {
@@ -104,9 +110,16 @@ export class Runner implements SessionRunner {
       // what the parent asks while this run works reaches it at its
       // next tool result
       const inbox = child.inbox()
-      const runner = new Runner(this.agent, child, { maxWakes: this.maxWakes })
+      const runner = new Runner(this.agent, child, {
+        maxWakes: this.maxWakes,
+        terminalSessions: this.#terminalSessions,
+      })
       const helper = new Sessions(child, runner, { inbox })
-      const delegate = this.agent.session(child, { sessions: helper, inbox })
+      const delegate = this.agent.session(child, {
+        sessions: helper,
+        inbox,
+        toolOptions: { sessionsInterface: this.#terminalSessions ? 'terminal' : 'tool' },
+      })
       // stopped: its turn stops, and its own delegates with it, rather
       // than be waited for by a run nobody is waiting for; a closed
       // helper ends the wait for them

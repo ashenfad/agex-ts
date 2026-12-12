@@ -267,7 +267,8 @@ export interface SessionOptions {
    */
   readonly media?: MediaOptions
   /**
-   * Let the agent delegate, through the `sessions` tool. `true` asks
+   * Let the agent delegate through the `sessions` tool or, with
+   * `toolOptions.sessionsInterface: 'terminal'`, ws-sessions. `true` asks
    * through the workspace's helper (the open one `Sessions.of(ws)`
    * finds, or a new one), and each ask runs its delegate as a session
    * of this agent ({@link Runner}): a new agent for the next turn finds
@@ -323,6 +324,7 @@ export class Session {
   readonly #mediaStore: MediaStore
   /** What each ask runs on, for `sessions: true`. */
   readonly #runner: Runner | null = null
+  readonly #terminalSessions: boolean
   /** The names of the embedder's own tools, which no tool replaces. */
   readonly #embedded: ReadonlySet<string>
   /** The call table this session attached to its workspace, which had
@@ -344,7 +346,9 @@ export class Session {
     this.#media = opts.media ?? null
     this.#mediaStore = opts.media?.store ?? ws.store.media
     this.#hooks = opts.hooks ?? {}
-    if (opts.sessions === true) this.#runner = new Runner(agent, ws)
+    this.#terminalSessions = opts.toolOptions?.sessionsInterface === 'terminal'
+    if (opts.sessions === true)
+      this.#runner = new Runner(agent, ws, { terminalSessions: this.#terminalSessions })
     else if (opts.sessions instanceof Sessions) this.#helper = opts.sessions
     this.#embedded = new Set((opts.tools ?? []).map((t) => t.name))
     if (ws.calls === null && !ws.frozen && !ws.closed) {
@@ -417,7 +421,9 @@ export class Session {
           inbox: this.inbox,
           ...(calls && { calls: this.#ownTable as CallTable }),
         })
-      if (!this.#embedded.has('sessions')) {
+      if (this.#terminalSessions) {
+        this.#toolset.bindTerminalSessions(this.#helper, this.#runner)
+      } else if (!this.#embedded.has('sessions')) {
         this.#tools.set(
           'sessions',
           this.#toolset.sessionsTool(this.#helper, { runner: this.#runner }),

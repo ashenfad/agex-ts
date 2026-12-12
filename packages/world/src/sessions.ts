@@ -305,6 +305,8 @@ export interface AskOptions {
    *  `withCall`: the fork then runs as part of that call, rather than
    *  queueing behind it. */
   readonly call?: HostCall
+  /** @internal A terminal ask takes the last commit, excluding pending edits. */
+  readonly committedOnly?: boolean
 }
 
 /** How long one look of a wait lasts at most, in milliseconds: a run in
@@ -702,7 +704,7 @@ export class Sessions {
       ;[name, base] = await this.#fork(opts.name, {
         paths: opts.paths,
         inherit,
-        at: origin?.[1],
+        at: origin?.[1] ?? (opts.committedOnly ? this.#ws.head : undefined),
         call: opts.call,
       })
       // The runner reopens the branch, possibly in a different process.
@@ -2353,9 +2355,9 @@ export function renderUnwaited(
 }
 
 /** Every job, one per line. */
-export function renderJobs(jobs: readonly Job[]): string {
+export function renderJobs(jobs: readonly Job[], command = 'sessions'): string {
   if (jobs.length === 0) {
-    return 'no delegated jobs yet. `sessions ask` with a task forks this session and puts an agent on it.'
+    return `no delegated jobs yet. \`${command} ask\` with a task forks this session and puts an agent on it.`
   }
   const lines = [`${jobs.length} job(s):`]
   for (const job of jobs) {
@@ -2363,12 +2365,12 @@ export function renderJobs(jobs: readonly Job[]): string {
     if (job.asks.length > 0) line += ` [+${job.asks.length} follow-up(s)]`
     if (job.status === 'running') line += '  (no answer yet)'
     else if (job.status === 'killed') line += '  (answer discarded)'
-    else if (job.status === 'expired') line += '  (branch swept; sessions ask to run it again)'
+    else if (job.status === 'expired') line += `  (branch swept; ${command} ask to run it again)`
     else if (job.status === 'lost')
-      line += `  (its run stopped; sessions resume ${job.name} to go on)`
+      line += `  (its run stopped; ${command === 'sessions' ? 'sessions resume' : 'ws-sessions ask --resume'} ${job.name} to go on)`
     else {
       const paths = job.changed.seed.length + job.changed.elsewhere.length
-      line += `  (${paths} path(s); sessions result ${job.name})`
+      line += `  (${paths} path(s); ${command} result ${job.name})`
       if (job.uncommitted) line += ' [left work uncommitted]'
     }
     if (job.origin !== null) line += ` [from ${job.origin[0]}]`
@@ -2431,10 +2433,11 @@ export async function runAction(
 
 /** {@link runAction}, saying whether the call was refused. A job with
  *  no answer yet isn't a refusal: it says when to ask again. */
-async function act(
+export async function act(
   sessions: Sessions,
   args: SessionsArgs,
   opts: ActionOptions,
+  terminal?: HostCall,
 ): Promise<{ text: string; isError: boolean }> {
   const ok = (text: string) => ({ text, isError: false })
   const refused = (text: string) => ({ text, isError: true })
@@ -2466,6 +2469,7 @@ async function act(
       const paths = coercePaths(args.paths)
       const stoppable = args.wait === true && opts.until !== undefined
       const out = await sessions.ask(task, {
+        ...(terminal && { call: terminal, committedOnly: true }),
         ...(name !== '' && { name }),
         ...(paths !== null && { paths }),
         ...(inherit !== '' && { inherit: inherit as Inherit }),
@@ -2490,9 +2494,16 @@ async function act(
         if (answer !== null) return ok(renderAnswer(answer))
         return ok(renderUnwaited(out, task, ended.why, { sent: resume !== '', wakes }))
       }
+      if (terminal) {
+        const head = (resume ? renderSent(out, task) : renderJob(out)).split('\n')[0]
+        return ok(
+          `${head}\nThe answer arrives as a note. Use ws-sessions result ${out.name} to collect it.${wake(wakes)}`,
+        )
+      }
       return ok(resume !== '' ? renderSent(out, task, { wakes }) : renderJob(out, { wakes }))
     }
-    if (action === 'list') return ok(renderJobs(await sessions.list()))
+    if (action === 'list')
+      return ok(renderJobs(await sessions.list(), terminal ? 'ws-sessions' : 'sessions'))
     if (action === 'result' || action === 'cancel' || action === 'pin') {
       if (name.trim() === '') {
         return refused(`sessions ${action} needs a name (\`sessions list\` has them).`)

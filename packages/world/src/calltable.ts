@@ -520,15 +520,21 @@ function decodeCall(c: Record<string, unknown>): Call {
   }
 }
 
-/** A delegate's answer as its run's row output: the whole answer, as
- *  JSON, its text cut to keep it within {@link MAX_OUTPUT}. */
-export function encodeAnswer(answer: Answer): string {
+/** Encode a preview by default, or the full body stored separately from the rows. */
+export function encodeAnswer(answer: Answer, options: { full?: boolean } = {}): string {
   const text = JSON.stringify(answer)
+  if (options.full) return text
   const over = text.length - MAX_OUTPUT
   if (over <= 0) return text
-  const marker = `\n[... the rest of the answer, ${over} characters, was not kept]`
+  const marker = `\n[Preview shortened. Read the full reply with result for ${answer.branch ?? 'the delegate'}.]`
   const keep = Math.max(0, answer.text.length - over - marker.length - 64)
-  return JSON.stringify({ ...answer, text: answer.text.slice(0, keep) + marker })
+  const prefix = answer.text.slice(0, keep).replace(/[\uD800-\uDBFF]$/, '')
+  const preview = JSON.stringify({ ...answer, text: prefix + marker })
+  return preview.length < text.length ? preview : text
+}
+
+function preview(output: string): string {
+  return output.length > MAX_OUTPUT ? encodeAnswer(decodeAnswer(output)) : output
 }
 
 /** The answer {@link encodeAnswer} kept. */
@@ -1241,8 +1247,9 @@ export class CallTable {
    *  while it runs, and for a call that never returned one.
    *  @throws UnknownCallError for a call not kept. */
   async output(id: string): Promise<string | null> {
-    await this.get(id)
-    return (await this.#records.outputs([id])).get(id) ?? null
+    const row = await this.get(id)
+    const body = (await this.#records.outputs([id])).get(id) ?? null
+    return row.child && body ? preview(body) : body
   }
 
   /** Every delegate's child the table records, by name. A read. */
@@ -1963,7 +1970,7 @@ export function noteParts(
   if (call.child === null) return { text: noteText(call), label: CALLS_LABEL, answer: null }
   const answer =
     call.state === 'done' && output !== null
-      ? decodeAnswer(output)
+      ? decodeAnswer(preview(output))
       : call.state === 'lost'
         ? lostAnswer(call)
         : killedAnswer(call)

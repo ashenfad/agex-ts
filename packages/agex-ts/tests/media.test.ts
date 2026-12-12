@@ -345,6 +345,23 @@ describe('the images notes carry', () => {
     expect(await mediaInUse(ws, { runs: 0 })).toEqual(new Set([SHA]))
   })
 
+  it('opens a prompted turn with only the held images before the prompt', async () => {
+    const { provider, session: s } = session([says('done')])
+    await s.inbox.put('wait for a tool')
+    await s.inbox.putSchedule('report', {
+      origin: 'build',
+      fire: '1',
+      final: true,
+      images: [{ png: FULL }],
+    })
+    await s.say('read the report')
+    const messages = provider.seen[0] ?? []
+    expect(noteImagesIn(messages)).toHaveLength(1)
+    expect(messageText(messages.at(-2) as Message)).toContain('report')
+    expect(messageText(messages.at(-1) as Message)).toBe('read the report')
+    expect((await s.inbox.pending()).map((n) => n.text)).toEqual(['wait for a tool'])
+  })
+
   it('open a woken turn with the text naming them', async () => {
     const { provider, session: s } = session([says('I see it')])
     await s.inbox.put('see', { images: [{ png: FULL }] })

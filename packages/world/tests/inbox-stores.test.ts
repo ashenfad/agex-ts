@@ -16,6 +16,7 @@ import {
   MemoryInboxStore,
   ReadOnlyError,
   Store,
+  Wake,
   webLocks,
 } from '../src/index'
 import { newKV } from './backends'
@@ -907,5 +908,144 @@ describe('web locks', () => {
     live.release(owner)
     await new Promise((r) => setTimeout(r, 0))
     expect(await live.alive([owner])).toEqual(new Set())
+  })
+})
+
+describe.each(STORES)('schedule delivery on %s', (_name, open) => {
+  it('deduplicates concurrent puts until the group has been settled for the full TTL', async () => {
+    const make = await open()
+    let now = 0
+    const opts = { now: () => now, doneTtl: 10 }
+    const a = make(opts)
+    const b = make(opts)
+    const fire = { origin: 'status', fire: 'same/id' }
+    const results = await Promise.all([a.putSchedule('ok', fire), b.putSchedule('ok', fire)])
+    expect(results.filter(Boolean)).toHaveLength(1)
+    now = 100
+    expect(await b.putSchedule('retry', fire)).toBeNull()
+    expect(await a.pending({ includeHeld: false })).toEqual([])
+    expect(await a.drain()).toEqual([])
+    expect(await a.drainOpening()).toMatchObject([{ hold: true, origin: 'status', text: 'ok' }])
+    now += 100
+    expect(await b.putSchedule('retry', fire)).toBeNull()
+    await a.settle()
+    a.close()
+    b.close()
+    const reopened = make(opts)
+    now += 9
+    expect(await reopened.putSchedule('retry', fire)).toBeNull()
+    now++
+    expect(await reopened.putSchedule('new', fire)).toMatchObject({ text: 'new' })
+    for (const id of ['_schedule/x', '_schedule-receipt/y'])
+      await expect(reopened.put('spoof', { id })).rejects.toThrow(/reserved/)
+    reopened.close()
+  })
+
+  it('keeps four distinct texts, latest images, repeat counts and command provenance', async () => {
+    const make = await open()
+    const a = make()
+    for (const [i, text] of ['old', 'build', 'ok', 'fail', 'ok', 'done'].entries()) {
+      await a.putSchedule(text, {
+        origin: 'daily',
+        fire: String(i),
+        images: [{ png: png(i) }],
+        label: i === 5 ? 'ws-cron' : 'ws-wake',
+        command: `check ${i}`,
+        final: i === 0,
+      })
+    }
+    const b = make({ scheduleOrigins: () => new Set() })
+    const notes = await b.drainOpening()
+    expect(notes).toMatchObject([
+      { final: true, text: 'build\n\nfail\n\nok\n(and 1 earlier fire said the same)\n\ndone' },
+    ])
+    expect(notes[0]?.images.map((i) => i.png)).toEqual([1, 3, 4, 5].map((i) => png(i)))
+    const text = b.render(notes)
+    expect(text).toContain('check 4')
+    expect(text).not.toContain('check 2')
+    expect(text).toContain('ws-cron')
+    expect(text).toContain('ws-wake')
+    await b.settle()
+    expect(await b.putSchedule('old', { origin: 'daily', fire: '0' })).toBeNull()
+    b.close()
+  })
+
+  it('reads origins only for an opening and preserves final notes and ordinary tool deliveries', async () => {
+    const origins = vi.fn(() => new Set(['exists']))
+    const a = (await open())({ scheduleOrigins: origins })
+    await a.putSchedule('gone', { origin: 'gone', fire: '1' })
+    await a.putSchedule('still here', { origin: 'exists', fire: '2' })
+    await a.putSchedule('last', { origin: 'removed', fire: '3', final: true })
+    await a.put('ordinary')
+    expect((await a.drain()).map((n) => n.text)).toEqual(['ordinary'])
+    expect(origins).not.toHaveBeenCalled()
+    expect((await a.drainOpening()).map((n) => n.text)).toEqual(['still here', 'last'])
+    expect(origins).toHaveBeenCalledOnce()
+    await a.settle()
+    expect(await a.pending()).toEqual([])
+    a.close()
+  })
+
+  it('rejoins a failed delivery and a newer group, including both receipts', async () => {
+    const make = await open()
+    const a = make()
+    const b = make()
+    const put = (fire: string) => b.putSchedule(fire, { origin: 'daily', fire })
+    await put('one')
+    const wake = new Wake()
+    await wake.take(a, await wake.next(a))
+    await put('two')
+    expect((await a.delivered()).map((n) => n.text)).toEqual(['one'])
+    await wake.ended('failed', { toolCalls: 1 })
+    const notes = await b.drainOpening()
+    expect(notes.map((n) => n.text)).toEqual(['one\n\ntwo'])
+    expect(b.render(notes)).toContain('failed after 1 tool call.')
+    await b.settle()
+    expect(await put('one')).toBeNull()
+    expect(await put('two')).toBeNull()
+    a.close()
+    b.close()
+  })
+})
+
+it('recovers an abandoned wake into a newer group on the first drain after restart', async () => {
+  const kv = await newKV()
+  let now = 0
+  const make = () =>
+    new Inbox({
+      store: new KvInboxStore(kv, 's'),
+      liveness: null,
+      now: () => now,
+      beatEvery: 10,
+      orphanAfter: 20,
+    })
+  const a = make()
+  const wake = new Wake()
+  await a.putSchedule('before', { origin: 'watch', fire: '1' })
+  await wake.take(a, await wake.next(a))
+  a.close()
+  const b = make()
+  await b.putSchedule('after', { origin: 'watch', fire: '2' })
+  now = 21
+  expect((await b.drainOpening()).map((n) => n.text)).toEqual(['before\n\nafter'])
+  await b.settle()
+  for (const fire of ['1', '2'])
+    expect(await b.putSchedule('retry', { origin: 'watch', fire })).toBeNull()
+  b.close()
+})
+
+describe.each(STORES)('concurrent schedule puts on %s', (_name, open) => {
+  it('queues one group and remembers every competing writer', async () => {
+    const make = await open()
+    const ids = Array.from({ length: 16 }, (_, i) => String(i))
+    const put = (fire: string) => make().putSchedule('failed', { origin: 'jobs', fire })
+    expect((await Promise.all([...ids, ...ids].map(put))).filter(Boolean)).toHaveLength(16)
+    const inbox = make()
+    expect((await inbox.drainOpening()).map((n) => n.text)).toEqual([
+      'failed\n(and 15 earlier fires said the same)',
+    ])
+    await inbox.settle()
+    expect((await Promise.all(ids.map(put))).filter(Boolean)).toHaveLength(0)
+    inbox.close()
   })
 })

@@ -11,16 +11,11 @@
  *   (or, for a delegate, the parent) said something the agent has not
  *   read; it is the next turn's message, and saying it refills the wake
  *   budget.
- * - **Answers and events alone wake the agent, within a budget.** A
- *   woken turn can delegate again, and that delegate's answer wakes it
- *   again, with nobody in the loop; `budget` bounds how many such turns
- *   run before the principal speaks. Running out is said once.
- * - **A turn that was stopped stays stopped.** After a turn ends
- *   without completing (cancelled, failed, interrupted) nothing starts
- *   another on the principal's behalf, queued messages included, until
- *   the principal speaks again. The host says so with {@link Wake.heard}:
- *   it is the one that knows a person typed something, while a note
- *   in the inbox may have been queued before the stop.
+ * - Answers and events can wake the agent. A host may limit the
+ *   number of woken turns and regain a wake at a fixed interval.
+ * - Failed woken turns retry with backoff. A cancellation, interruption,
+ *   failure of a principal turn or three consecutive wake failures
+ *   stop waking until the host calls {@link Wake.heard}.
  *
  * {@link Wake} holds that state and {@link Wake.next} reads the inbox
  * and says what comes next. It starts nothing: the embedder runs the
@@ -33,9 +28,17 @@
 import { type Inbox, type Note, imagesLine } from './inbox'
 import type { RunStatus } from './turns'
 
-/** How many turns answers and events may start before the principal
- *  speaks again, unless the policy is told otherwise. */
-export const WAKE_BUDGET = 10
+/** Unbounded by default. Pass 10 for the previous limit. */
+export const WAKE_BUDGET = null
+const RETRY_DELAYS = [60_000, 300_000]
+
+export interface WakeOptions {
+  readonly refill?: boolean
+  /** Milliseconds per wake regained, capped at the original budget. */
+  readonly regainEvery?: number | null
+  /** Epoch milliseconds. */
+  readonly now?: () => number
+}
 
 /**
  * What {@link Wake.next} says comes next:
@@ -49,15 +52,20 @@ export const WAKE_BUDGET = 10
  *   turn's first tool result does not deliver them again.
  * - `woken`: only answers and events are waiting, so start a woken turn
  *   for them, one of the budget's.
- * - `spent`: answers or events are waiting and the budget is spent, so
- *   they wait for the principal. `say` is true the first time since the
- *   budget was last refilled, so the embedder says so once.
+ * - `notYet`: retry at `at` (epoch milliseconds).
+ * - `spent`: budget depleted or three failures. Announce when `say`.
  */
 export type WakeDecision =
   | { readonly kind: 'idle' }
   | { readonly kind: 'message'; readonly notes: readonly Note[]; readonly text: string }
   | { readonly kind: 'woken'; readonly notes: readonly Note[] }
-  | { readonly kind: 'spent'; readonly notes: readonly Note[]; readonly say: boolean }
+  | { readonly kind: 'notYet'; readonly at: number }
+  | {
+      readonly kind: 'spent'
+      readonly reason: 'failed' | 'budget'
+      readonly notes: readonly Note[]
+      readonly say: boolean
+    }
 
 const IDLE: WakeDecision = { kind: 'idle' }
 
@@ -72,9 +80,8 @@ function words(notes: readonly Note[]): string {
 /**
  * The wake policy for one session; see the module's comment.
  *
- * `budget` is how many turns answers and events may start before the
- * principal speaks again; 0 turns waking off, so they always wait for
- * the principal. `refill: false` is for a loop whose principal is not a
+ * A null budget (default) is unbounded. Zero turns waking off.
+ * A finite budget and `refill: false` are for a loop whose principal is not a
  * person (a delegate's, whose principal is its parent): a principal note
  * does not refill the budget, and the turn it starts is one of the
  * budget's too, so nothing that keeps leaving notes can keep the loop
@@ -82,28 +89,40 @@ function words(notes: readonly Note[]): string {
  * loop makes here between them.
  */
 export class Wake {
-  readonly budget: number
+  readonly budget: number | null
   readonly refill: boolean
-  #left: number
+  readonly regainEvery: number | null
+  readonly #now: () => number
+  #left: number | null
   #on = true
   #said = false
+  #lastGain: number
+  #failures = 0
+  #retryAt = 0
+  #woken = false
+  #taken: { inbox: Inbox; attempt: string } | null = null
 
-  constructor(budget = WAKE_BUDGET, opts: { readonly refill?: boolean } = {}) {
-    if (!(Number.isInteger(budget) && budget >= 0)) {
+  constructor(budget: number | null = WAKE_BUDGET, opts: WakeOptions = {}) {
+    if (budget !== null && !(Number.isSafeInteger(budget) && budget >= 0)) {
       throw new RangeError(`a wake budget is a whole number, 0 or more: ${budget}`)
     }
+    this.regainEvery = opts.regainEvery ?? null
+    if (this.regainEvery !== null && !(Number.isFinite(this.regainEvery) && this.regainEvery > 0)) {
+      throw new RangeError('regainEvery must be finite and positive')
+    }
+    this.#now = opts.now ?? Date.now
+    this.#lastGain = this.#now()
     this.budget = budget
     this.refill = opts.refill ?? true
     this.#left = budget
   }
 
   /** How many woken turns are left before the principal speaks again. */
-  get left(): number {
+  get left(): number | null {
     return this.#left
   }
 
-  /** Whether waking is on: off from a turn that did not complete until
-   *  {@link heard}. */
+  /** Whether waking is on. A stopped policy waits for {@link heard}. */
   get on(): boolean {
     return this.#on
   }
@@ -116,56 +135,104 @@ export class Wake {
     this.#on = true
     this.#left = this.budget
     this.#said = false
+    this.#lastGain = this.#now()
+    this.#woken = false
+    this.#failures = 0
+    this.#retryAt = 0
   }
 
-  /** A turn ended with `status`. One that did not complete (cancelled,
-   *  failed, or interrupted and waiting to be resumed) turns waking off
-   *  until the principal speaks: a stopped session must stay stopped, an
-   *  answer arriving must not take the stop back, and a run to resume is
-   *  not one to start afresh. */
-  ended(status: RunStatus): void {
-    if (status !== 'completed') this.#on = false
+  /** Finish any attempt held by take. Await this before deciding again.
+   * A failed wake gives back its notes and warns about prior tool calls. */
+  async ended(
+    status: RunStatus,
+    opts: { readonly toolCalls?: number; readonly woken?: boolean } = {},
+  ): Promise<void> {
+    const failedWake = (opts.woken ?? this.#woken) && status === 'failed'
+    if (this.#taken) {
+      const { inbox, attempt } = this.#taken
+      if (failedWake) await inbox._requeue({ attempt, toolCalls: opts.toolCalls ?? 0 })
+      else await inbox.settle({ attempt })
+      this.#taken = null
+    }
+    this.#woken = false
+    if (failedWake) {
+      const delay = RETRY_DELAYS[this.#failures++]
+      if (delay === undefined) {
+        this.#on = false
+        this.#said = false
+      } else this.#retryAt = this.#now() + delay
+    } else {
+      this.#failures = 0
+      this.#retryAt = 0
+      if (status !== 'completed') this.#on = false
+    }
   }
 
   /**
-   * What comes next, read off what `inbox` holds pending. While waking
-   * is off it reads nothing and says `idle`, principal notes included.
+   * Read pending notes. A stopped policy reports repeated failures
+   * once, then returns `idle` until the principal speaks.
    *
    * A `message` refills the budget, as the principal speaking does (with
    * `refill: false` it spends one instead); a `woken` spends one.
    * Nothing is delivered here: the turn that follows does that.
    */
   async next(inbox: Inbox | null): Promise<WakeDecision> {
-    if (!this.#on) return IDLE
+    if (this.#taken) throw new Error('await wake.ended(status) before deciding again')
+    if (!this.#on && (this.#failures <= RETRY_DELAYS.length || this.#said)) return IDLE
     const pending = inbox === null ? [] : await inbox.pending()
     const principal = pending.filter((n) => n.kind === 'principal')
     const waiting = [...pending.filter((n) => n.kind !== 'principal'), ...principal]
+    if (!this.#on) {
+      this.#said = true
+      return { kind: 'spent', reason: 'failed', say: true, notes: waiting }
+    }
     if (principal.length > 0 && this.refill) {
       this.heard()
       return { kind: 'message', notes: waiting, text: words(waiting) }
     }
     if (waiting.length === 0) return IDLE
-    if (this.#left > 0) {
-      this.#left -= 1
-      return principal.length > 0
-        ? { kind: 'message', notes: waiting, text: words(waiting) }
-        : { kind: 'woken', notes: waiting }
-    }
-    // waking is off by setting, not by a budget run out
     if (this.budget === 0 && this.refill) return IDLE
-    const say = !this.#said
-    this.#said = true
-    return { kind: 'spent', notes: waiting, say }
+    const now = this.#now()
+    const interval = this.regainEvery
+    if (
+      interval !== null &&
+      this.budget !== null &&
+      this.#left !== null &&
+      this.#left < this.budget
+    ) {
+      const earned = Math.floor((now - this.#lastGain) / interval)
+      if (earned > 0) {
+        this.#left = Math.min(this.budget, this.#left + earned)
+        this.#lastGain += earned * interval
+      }
+    }
+    let at = this.#retryAt
+    if (this.#left === 0) {
+      if (interval === null || this.budget === 0) {
+        const say = !this.#said
+        this.#said = true
+        return { kind: 'spent', reason: 'budget', notes: waiting, say }
+      }
+      at = Math.max(at, this.#lastGain + interval)
+    }
+    if (at > now) return { kind: 'notYet', at }
+    if (this.#left !== null) {
+      if (this.#left === this.budget) this.#lastGain = now
+      this.#left--
+    }
+    this.#woken = principal.length === 0
+    return this.#woken
+      ? { kind: 'woken', notes: waiting }
+      : { kind: 'message', notes: waiting, text: words(waiting) }
   }
 
   /**
    * Take what is waiting for a turn that sends it as its own message;
    * the message's text and the notes taken.
    *
-   * For `message` and `woken`. What is pending now is drained and
-   * settled at once: the notes are the run's own message, which a retry
-   * of the run keeps, so no tool result delivers them and no
-   * `inbox.begin()` puts them back. The text is the answers and events
+   * Principal messages settle at once. A woken turn's notes stay in
+   * their own attempt until `await wake.ended(status)`, across tool
+   * results and `inbox.begin()`. The text is the answers and events
    * rendered and framed as `inbox.render` does, then the principal's
    * words as plain text: answers come first, and the message is the
    * instruction. A `woken` turn's text is its rendered notes alone,
@@ -179,7 +246,7 @@ export class Wake {
    * embedder records the message it sends.
    *
    * `['', []]` when nothing is left, when `inbox` is null, and for
-   * `idle` and `spent`, which start nothing. Notes that cannot be
+   * `idle`, `notYet` and `spent`, which start nothing. Notes that cannot be
    * rendered (a frame that throws) go back in the queue, where they
    * stood, and the error goes on.
    *
@@ -195,6 +262,7 @@ export class Wake {
     if (inbox === null || (decision.kind !== 'message' && decision.kind !== 'woken')) {
       return ['', []]
     }
+    if (this.#taken) throw new Error('await wake.ended(status) before taking again')
     const vision = opts.vision ?? true
     const [attempt, notes] = await inbox._claim()
     if (notes.length === 0) return ['', []]
@@ -207,8 +275,10 @@ export class Wake {
       await inbox._requeue({ attempt })
       throw e
     }
-    await inbox.settle({ attempt })
     if (principal.length > 0 && this.refill) this.heard()
+    this.#woken = decision.kind === 'woken' && principal.length === 0
+    if (this.#woken) this.#taken = { inbox, attempt }
+    else await inbox.settle({ attempt })
     const said = principal
       .map((n) => [n.text, imagesLine(n, vision)].filter((part) => part !== '').join('\n'))
       .join('\n\n')

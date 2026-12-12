@@ -1096,7 +1096,8 @@ export class Sessions {
    *  when closed, or an answer's note is pending. */
   async #awaitNews(ms: number): Promise<void> {
     if (this.#closed) return
-    if ((await this.#inbox.pending()).some((note) => note.answer !== null)) return
+    if ((await this.#inbox.pending({ includeHeld: false })).some((note) => note.answer !== null))
+      return
     await this.#news(this.#table.shared ? Math.min(ms, POLL) : ms)
   }
 

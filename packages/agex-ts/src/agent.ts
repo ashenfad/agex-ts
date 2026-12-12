@@ -719,16 +719,18 @@ export class Session {
     }
     try {
       push({ kind: 'RunStarted', runId })
-      if (opts.wake === true) {
-        const opening = await turn.opening({ vision: this.#vision })
-        messages.push({
-          id: newId(),
-          role: 'user',
-          parts: [
-            { kind: 'text', text: opening?.text ?? WOKEN },
-            ...(opening === null ? [] : await this.#noteImages(opening.notes)),
-          ],
-        })
+      if (opts.resume !== true) {
+        const woken = opts.wake === true
+        const opening = await turn.opening({ vision: this.#vision, woken })
+        if (woken || opening)
+          messages.unshift({
+            id: newId(),
+            role: 'user',
+            parts: [
+              { kind: 'text', text: opening?.text ?? WOKEN },
+              ...(opening === null ? [] : await this.#noteImages(opening.notes)),
+            ],
+          })
       }
       // every model call counts against maxSteps, summaries too; a
       // resumed run's replies and summaries were calls of this run, made

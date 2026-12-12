@@ -42,7 +42,7 @@ import type { CommitInfo, Worktree } from '@agex-ts/kvgit'
 import type { CallTable } from './calltable'
 import { readIndex, storeRun } from './conversation'
 import { WorldError } from './errors'
-import { type Inbox, type Note, type NoteKind, warn } from './inbox'
+import { type Inbox, type Note, type NoteKind, type ScheduleOrigins, warn } from './inbox'
 import type { Answer } from './sessions'
 
 export const RUN_STATUSES = ['completed', 'cancelled', 'interrupted', 'failed'] as const
@@ -93,6 +93,7 @@ export interface TurnHost {
   commitPending(info: CommitInfo): Promise<string | null>
   /** The turn is over: another may open. */
   release(turn: Turn): void
+  scheduleOrigins?: ScheduleOrigins
   /** The call table attached to the workspace, if one is. */
   calls(): CallTable | null
 }
@@ -127,6 +128,8 @@ export class Turn {
     this.inbox = opts.inbox ?? null
   }
 
+  /** Opening attempts and whether each was woken. */
+  readonly #openings = new Map<string, boolean>()
   /** The person's notes delivered and not yet sent. */
   readonly #unsent = new Set<string>()
 
@@ -169,6 +172,7 @@ export class Turn {
     const inbox = this.inbox
     if (inbox === null) return []
     const notes = await inbox.drain()
+    for (const attempt of this.#openings.keys()) inbox._progress(attempt)
     for (const note of notes) if (note.kind === 'principal') this.#unsent.add(note.id)
     return notes
   }
@@ -192,7 +196,7 @@ export class Turn {
    * queued does.
    */
   async deliver(opts: DeliverOptions = {}): Promise<{ text: string; notes: Note[] }> {
-    const [rendered, notes] = await this.#render(false, opts.vision ?? true)
+    const [rendered, notes] = await this.#render(opts.vision ?? true)
     if (rendered === null) return { text: '', notes: [] }
     await this.inbox?.announce(notes)
     return { text: rendered, notes }
@@ -218,21 +222,40 @@ export class Turn {
    * What a WOKEN turn opens with, and the notes in it: a turn started
    * for what is waiting (its delegates' answers, a queued note) rather
    * than by a prompt sends `text` as its first message, with the notes'
-   * images (`noteImages(notes)`). The notes are delivered as `deliver`
-   * delivers them. Null when nothing is waiting.
+   * images (`noteImages(notes)`). For a prompted turn, pass `woken:false`
+   * to claim only held notes. A failed wake returns its opening notes to
+   * the queue. Null when nothing is waiting.
    */
-  async opening(opts: DeliverOptions = {}): Promise<{ text: string; notes: Note[] } | null> {
-    const [rendered, notes] = await this.#render(true, opts.vision ?? true)
-    if (rendered === null) return null
+  async opening(
+    opts: DeliverOptions & { readonly woken?: boolean } = {},
+  ): Promise<{ text: string; notes: Note[] } | null> {
+    if (!this.inbox) return null
+    const woken = opts.woken ?? true
+    const scheduleOrigins = this.inbox.scheduleOrigins ?? this.#host.scheduleOrigins
+    const [attempt, notes] = await this.inbox._claim(undefined, {
+      heldOnly: !woken,
+      ...(scheduleOrigins && { scheduleOrigins }),
+    })
+    if (notes.length === 0) return null
+    let rendered: string
+    try {
+      rendered = this.inbox.render(notes, { vision: opts.vision ?? true })
+    } catch (error) {
+      await this.inbox._requeue({ attempt })
+      warn('opening notes could not be rendered', error)
+      return null
+    }
+    this.#openings.set(attempt, woken)
+    for (const note of notes) if (note.kind === 'principal') this.#unsent.add(note.id)
     await this.inbox?.announce(notes)
     return { text: rendered, notes }
   }
 
-  async #render(marked: boolean, vision: boolean): Promise<[string | null, Note[]]> {
+  async #render(vision: boolean): Promise<[string | null, Note[]]> {
     const notes = await this.collect()
     if (notes.length === 0 || this.inbox === null) return [null, []]
     try {
-      return [this.inbox.render(notes, { marked, vision }), notes]
+      return [this.inbox.render(notes, { marked: false, vision }), notes]
     } catch (e) {
       warn(`${notes.length} note(s) could not be rendered; they wait for the next delivery`, e)
       await this.inbox.restore(notes)
@@ -298,12 +321,14 @@ export class Turn {
             await this.inbox
               ?._requeue()
               .catch((r) => warn('requeueing what the turn delivered failed', r))
+            await this.#finishOpening(status, false)
             throw e
           }
         }
         // A settle that fails leaves the notes delivered under an attempt
         // nobody renews any more: they lapse and are delivered again.
         await this.inbox?.settle().catch((e) => warn('settling what the turn delivered failed', e))
+        await this.#finishOpening(status, true)
         const runId = this.#runId
         const info: CommitInfo = {
           tool: 'turn',
@@ -317,6 +342,27 @@ export class Turn {
       this.status = status
       this.#ending = false
       this.#host.release(this)
+    }
+  }
+
+  async #finishOpening(status: RunStatus, stored: boolean): Promise<void> {
+    if (!this.inbox || !this.#openings.size) return
+    let toolCalls = 0
+    if (status === 'failed' && [...this.#openings.values()].includes(true)) {
+      const calls = await this.#host
+        .calls()
+        ?.calls()
+        .catch((e) => warn('counting calls for a failed turn failed', e))
+      if (calls) toolCalls = calls.filter((c) => c.scope === this.scope).length
+    }
+    for (const [attempt, woken] of this.#openings) {
+      try {
+        if (!stored || (status === 'failed' && woken)) {
+          await this.inbox._requeue({ attempt, ...(woken && status === 'failed' && { toolCalls }) })
+        } else await this.inbox.settle({ attempt })
+      } catch (error) {
+        warn('finishing opening notes failed', error)
+      }
     }
   }
 

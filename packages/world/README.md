@@ -781,7 +781,10 @@ print only actionable output. Empty input to `ws-wake -` sends no note.
 - Pass `hold(session, spec)` in the options to return a host hold reason
   or `null`, synchronously or asynchronously. Adds and listings show holds.
   Resume cannot release one. Pass the same policy to `Scheduler` or `runFire`
-  to enforce it at dispatch. Scheduled shells and delegates can inspect
+  to enforce it at dispatch. `runFire` checks before and after claiming a
+  run. To stop work already in progress, set the hold first, then call
+  `table.kill(id)` for matching live fires. Cancellation is too late once
+  landing starts. Scheduled shells and delegates can inspect
   definitions and history but cannot edit or test through these verbs.
 
 ### Reading schedule status

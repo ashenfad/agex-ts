@@ -65,7 +65,13 @@ export {
 export { SESSION_ID_RE } from './names'
 export { Queue } from './queue'
 export { scheduleCommands, type ScheduleCommandOptions } from './schedules/commands'
-export { type ScheduleSpec, adoptSchedule, parseSchedule } from './schedules/definitions'
+export { Scheduler, type SchedulerOptions, type ScheduledFire } from './schedules/scheduler'
+export {
+  type ScheduleHold,
+  type ScheduleSpec,
+  adoptSchedule,
+  parseSchedule,
+} from './schedules/definitions'
 export type { ScheduleError, ScheduleSnapshot } from './schedules/read'
 export { DEFAULT_MIN_AGE, Store, type StoreOptions, StoreTags } from './store'
 export {

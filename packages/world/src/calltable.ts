@@ -285,6 +285,8 @@ export interface CallRows {
   delegate?: boolean
   /** Occurrence ids retained after trimming, with their expiry in Unix seconds. */
   fireClaims?: Map<string, number>
+  /** Last safe scheduler cursor (Unix seconds), shared across clock restarts. */
+  scheduleHeartbeat?: number
   /** Last successful due time by schedule (Unix seconds). */
   lastSuccess?: Map<string, number>
   next: number
@@ -332,6 +334,7 @@ const copyRows = (rows: CallRows): CallRows => ({
   next: rows.next,
   ...(rows.delegate && { delegate: true }),
   ...(rows.fireClaims && { fireClaims: new Map(rows.fireClaims) }),
+  ...(rows.scheduleHeartbeat !== undefined && { scheduleHeartbeat: rows.scheduleHeartbeat }),
   ...(rows.lastSuccess && { lastSuccess: new Map(rows.lastSuccess) }),
   calls: new Map(rows.calls),
   closed: new Map(rows.closed),
@@ -396,6 +399,7 @@ function encodeRows(rows: CallRows): Uint8Array {
     next: rows.next,
     ...(rows.delegate && { delegate: true }),
     ...(rows.fireClaims?.size && { fireClaims: [...rows.fireClaims] }),
+    scheduleHeartbeat: rows.scheduleHeartbeat,
     ...(rows.lastSuccess?.size && { lastSuccess: [...rows.lastSuccess] }),
     calls: [...rows.calls.values()].map(encodeCall),
     closed: Object.fromEntries(rows.closed),
@@ -408,6 +412,7 @@ function decodeRows(raw: Uint8Array): CallRows {
     next: number
     delegate?: boolean
     fireClaims?: [string, number][]
+    scheduleHeartbeat?: number
     lastSuccess?: [string, number][]
     calls: Record<string, unknown>[]
     closed?: Record<string, unknown>
@@ -431,6 +436,9 @@ function decodeRows(raw: Uint8Array): CallRows {
     closed,
     children,
     ...(data.fireClaims && { fireClaims: new Map(data.fireClaims) }),
+    ...(typeof data.scheduleHeartbeat === 'number' && {
+      scheduleHeartbeat: data.scheduleHeartbeat,
+    }),
     ...(data.lastSuccess && { lastSuccess: new Map(data.lastSuccess) }),
   }
 }

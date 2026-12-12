@@ -335,7 +335,7 @@ export async function recover(
               wake: false,
             }
           : waiting
-            ? outcome('missed', 'one-shot expired while paused', missed)
+            ? outcome('missed', 'one-shot expired while paused or held', missed)
             : outcome('lost', 'fire owner stopped renewing its lease', missed, base)
       const note = commit ? row.fire.note : alertFor(row, result)
       const ended = await table.records.change((rows) => {

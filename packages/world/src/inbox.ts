@@ -947,14 +947,20 @@ export class Inbox {
     return this.#take(opts.attempt ?? this.#attempt, null, opts)
   }
 
+  /** @internal Apply the same race-safe origin check as a turn opening,
+   * without taking any notes or spending a wake. */
+  async _withdrawGoneSchedules(): Promise<void> {
+    await this.#take(null, null, { heldOnly: true })
+  }
+
   /** Move the pending notes `ids` (every pending one for null) to
    *  delivered under `to`; those it moved, in queue order. */
   async #take(
-    to: string,
+    to: string | null,
     ids: ReadonlySet<string> | null,
     opening?: OpeningOptions,
   ): Promise<Note[]> {
-    const owner = await this.#ownerToWrite()
+    const owner = to === null ? null : await this.#ownerToWrite()
     const lost = this.store.shared ? await this.#lostOwners(await this.store.rows()) : null
     const reader = opening?.scheduleOrigins ?? this.scheduleOrigins
     let origins: ReadonlySet<string> | undefined
@@ -1008,6 +1014,7 @@ export class Inbox {
               }
             }
           }
+          if (to === null) continue
           Object.assign(row, { state: 'delivered', attempt: to, owner, at: now })
           out.push(note)
         }
@@ -1023,7 +1030,7 @@ export class Inbox {
     }
     // progress for the attempt, even with nothing to deliver: a turn
     // drains at every tool result it gets
-    if (taken.length > 0 || this.#held.has(to)) this.#hold(to)
+    if (to !== null && (taken.length > 0 || this.#held.has(to))) this.#hold(to)
     if (to === this.#attempt && this.#wakeAttempt !== null) this._progress(this.#wakeAttempt)
     return taken
   }

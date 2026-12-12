@@ -131,12 +131,16 @@ async function statuses(
     const hold = (await policy?.(ws._scheduleHome, spec)) ?? null
     const live = running.get(name) ?? null
     const counts = new Map<string, number>()
-    const runs = (history.get(name) ?? []).reverse().map((row) => {
-      const item = run(row, outputs.get(row.id))
-      if (Math.floor(item.due / DAY) === Math.floor(now / DAY))
-        counts.set(item.state, (counts.get(item.state) ?? 0) + 1)
-      return item
-    })
+    // Catch-up can record the latest run before older misses.
+    const runs = (history.get(name) ?? [])
+      .reverse()
+      .sort((a, b) => b.fire.due - a.fire.due)
+      .map((row) => {
+        const item = run(row, outputs.get(row.id))
+        if (Math.floor(item.due / DAY) === Math.floor(now / DAY))
+          counts.set(item.state, (counts.get(item.state) ?? 0) + 1)
+        return item
+      })
     schedules.set(name, {
       spec,
       ...effective(spec, rows, now, delegated, hold, live),

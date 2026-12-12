@@ -90,6 +90,16 @@ it('reads one set of call rows and batches retained outputs across committed sch
   expect(check?.last?.finished).toBeLessThanOrEqual(end)
 })
 
+it('orders catch-up history by due time even when the latest occurrence was recorded first', async () => {
+  const ws = await setup()
+  await ws.files.write('cron/check.cron', `${header}\n@hourly echo latest`)
+  await runFire(ws, 'check', { now })
+  await runFire(ws, 'check', { now, due: now - 3600 })
+  const check = (await scheduleStatuses(ws, { now })).schedules.get('check')
+  expect(check?.history.map((row) => row.due)).toEqual([now, now - 3600])
+  expect(check?.last).toMatchObject({ due: now, state: 'ok' })
+})
+
 it('shows live runs separately from settled skips and respects delegates', async () => {
   let live: ScheduleStatus | undefined
   const inspect = async () => {

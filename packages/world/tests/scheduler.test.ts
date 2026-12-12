@@ -125,6 +125,46 @@ it('retries a poll and a failed dispatch before claim, even across a restart', a
   await next.close()
 })
 
+it('keeps a recurrence eligible across a tick during a failing post-claim hold check', async () => {
+  const { ws, store } = await setup()
+  await write(ws, 'check', 'echo retry', '@hourly')
+  const entered = gate()
+  const blocked = gate()
+  const table = store.calls(ws.session)
+  let fail = true
+  const clock = new Scheduler([ws], {
+    hold: async () => {
+      if (fail && (await table.records.rows()).calls.has(fireId('check', due))) {
+        entered.release()
+        await blocked.pending
+        throw Error('policy unavailable')
+      }
+      return null
+    },
+  })
+  await clock.tick(due - 60)
+  const [first] = await clock.tick(due)
+  try {
+    await entered.pending
+    expect(await clock.tick(due + 1)).toEqual([])
+  } finally {
+    blocked.release()
+    table.close()
+  }
+  await expect(first?.result).rejects.toThrow('policy unavailable')
+  fail = false
+  const ledger = store.calls(ws.session)
+  expect((await ledger.records.rows()).scheduleHeartbeat).toBeLessThan(due)
+  ledger.close()
+  const [retry] = await clock.tick(due + 2)
+  expect(retry?.due).toBe(due)
+  expect(await retry?.result).toMatchObject({ state: 'ok', summary: 'retry' })
+  await clock.close()
+  const restarted = new Scheduler([ws])
+  expect(await restarted.tick(due + 3)).toEqual([])
+  await restarted.close()
+})
+
 it('serves only live eligible sessions and checks policy on the actual dispatch revision', async () => {
   const { store, ws } = await setup()
   const child = await open(store, 'child')

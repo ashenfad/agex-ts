@@ -57,7 +57,7 @@ import {
   UnknownSessionError,
   WorldError,
 } from './errors'
-import { type KeyReader, WorldFS, writeWithParents } from './fs'
+import { type KeyReader, type KeyWriter, WorldFS, writeWithParents } from './fs'
 import { Patterns, whyIgnored } from './ignore'
 import type { Inbox } from './inbox'
 import { DEFAULT_MAX_OBSERVATION, Kernel, type ScriptInput } from './kernel/kernel'
@@ -1764,6 +1764,22 @@ export class Workspace {
     if (scratch.#commands.has('ws-git')) scratch.#commands.set('ws-git', refuseWsGit)
     scratch.attachCalls(this.#calls)
     return scratch
+  }
+
+  /** @internal A fire gets private temporary storage even on a frozen view. */
+  _fireTemp(at: string): void {
+    const values = new Map<string, unknown>()
+    const writer: KeyWriter = {
+      get: async (key) => values.get(key),
+      getMany: async (keys) =>
+        new Map([...keys].filter((key) => values.has(key)).map((key) => [key, values.get(key)])),
+      keys: async () => [...values.keys()],
+      set: (key, value) => {
+        values.set(key, value)
+      },
+      delete: async (key) => values.delete(key),
+    }
+    this.#top.temporary(at, new WorldFS(writer, { writable: () => !this.closed }))
   }
 
   /** @internal Close a scratch session a call ran on, keeping its kernel

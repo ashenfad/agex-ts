@@ -740,6 +740,60 @@ To adopt a validated file, commit the text returned by
 home and start time, clears the pause and keeps ordinary comments and
 the command. The host decides when to run work.
 
+### Running one occurrence
+
+The host calls `runFire` with an open workspace and a schedule name.
+It runs the committed command in a scheduled terminal with no model.
+The host can recover outstanding work at startup without opening a
+workspace. Both `due` and `now` use Unix seconds.
+
+```ts
+import { type FireAlert, runFire, recoverFires } from '@agex-ts/world'
+
+const ws = await store.open('home')
+await ws.files.write('cron/build.cron', [
+  '# home=home since=2026-01-01T00:00Z',
+  '@hourly echo report > build.txt && rm cron/build.cron && ws-wake "build passed"',
+].join('\n'))
+
+// In-memory example for one session. In production persist this map
+// across restarts and insert by id atomically.
+const alerts = new Map<string, FireAlert>()
+const alert = async (note: FireAlert) => {
+  if (alerts.has(note.id)) return false
+  alerts.set(note.id, note)
+  return true
+}
+const due = Date.parse('2026-01-01T00:00Z') / 1000
+await recoverFires(store, 'home', { alert, now: due })
+const result = await runFire(ws, 'build', { due, now: due + 5, alert })
+console.log(result.state, result.commit, result.wake, [...alerts.values()])
+await ws.close()
+```
+
+- A shared call row keyed by `fireId(name, due)` claims the occurrence.
+  A retry returns `duplicate`. A different occurrence of a running schedule
+  is skipped. A paused one-shot can resume during its late window.
+  Omit `due` to select the latest occurrence. Use `manual: true` to request
+  a distinct occurrence at `now`, even while the definition is paused.
+- The command gets `CRON_ID`, `CRON_DUE`, `CRON_FIRE`, `CRON_MISSED`,
+  `CRON_LAST` (last successful due time) and a private `TMPDIR`.
+  Checks more frequent than hourly run on a frozen view unless granted
+  writes. A writable scratch may only remove its own file under `cron/`.
+  A normal nonzero exit still lands permitted changes. Kills and
+  timeouts discard them. The latest conflicting fork stays for inspection.
+  To stop a running fire, call `store.calls(session).kill(fireId(name, due))`.
+- `ws-wake TEXT` or `ws-wake -` buffers text for successful settlement.
+  Failures and losses report separately unless the file sets `notify=none`.
+  The sink receives a stable per-session id, origin, command, fire id,
+  label, text and a final flag for a self-removal. Return true for a fresh
+  alert and false for an existing receipt. Throwing or omitting the sink
+  leaves delivery pending. Keep receipts even after consuming the alert.
+- After a lease lapses, recovery checks the session's first-parent history
+  for the landing commit before releasing a buffered success. Without a
+  matching commit, it records a loss. It never reruns a claimed command.
+  `recoverFires` returns whether the sink accepted a fresh alert.
+
 ## The call table
 
 A session's calls, as every tab on the store sees them: one row per

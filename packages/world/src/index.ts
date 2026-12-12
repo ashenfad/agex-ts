@@ -383,3 +383,12 @@ export {
   skillName,
   skillsRoot,
 } from './skills'
+export { type FireOptions, fireId, runFire } from './schedules/fires'
+export {
+  type FireAlert,
+  type FireAlertSink,
+  type FireResult,
+  type FireRecord,
+  type RecoveryOptions,
+  recoverFires,
+} from './schedules/fire-records'

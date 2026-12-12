@@ -1,0 +1,372 @@
+/** Run one nominal occurrence. The host decides when to call this. */
+import { landCall } from '../calls'
+import { type CallTable, type LiveCall, summarize } from '../calltable'
+import { CallLostError, HeadMovedError, WorldError } from '../errors'
+import { FILE_PREFIX, META_PREFIX, fileKey, metaKey } from '../layout'
+import { checkSessionName } from '../names'
+import { joinPath } from '../path'
+import { type Profile, commandFactory, makeCommands } from '../profile'
+import type { Workspace } from '../workspace'
+import type { ScheduleSpec } from './definitions'
+import {
+  type FireRecord,
+  type FireResult,
+  type RecoveryOptions,
+  claim,
+  deliver,
+  discardOlderHolds,
+  draft,
+  finish,
+  outcome,
+  recover,
+} from './fire-records'
+import { DAY } from './zone'
+
+export interface FireOptions extends RecoveryOptions {
+  /** Nominal Unix seconds. Defaults to the latest due occurrence. */
+  readonly due?: number
+  readonly missed?: number
+  /** A separate occurrence at now, allowed even for a paused schedule. */
+  readonly manual?: boolean
+}
+
+export function fireId(name: string, due: number, manual = false): string {
+  checkSessionName(name)
+  if (!Number.isSafeInteger(Math.round(due * 1000)))
+    throw new RangeError('due must be a finite timestamp')
+  return `${(manual ? 'manual:' : '') + name}.${Math.round(due * 1000)}`
+}
+
+function admission(
+  session: string,
+  spec: ScheduleSpec | undefined,
+  invalid: string | undefined,
+  fire: FireRecord,
+  now: number,
+) {
+  const { due, manual, missed, deadline } = fire
+  const skip = (why: string) => outcome('skipped', why, missed)
+  const miss = (why: string) => outcome('missed', why, missed)
+  if (!spec)
+    return invalid
+      ? skip(`invalid schedule: ${invalid}`)
+      : outcome('gone', 'schedule file is gone', missed)
+  if (!manual) {
+    if ((spec.at === null && spec.since !== null && due < spec.since) || !spec.matches(due))
+      return skip('stale schedule time')
+    if (spec.at !== null && now > spec.at + spec.late)
+      return miss('one-shot is past its late window')
+    if (spec.at === null && now >= due + DAY)
+      return miss('scheduled occurrence is more than a day late')
+    if (deadline - now < spec.timeout / 2 - 0.001)
+      return miss('less than half the timeout remained')
+    if (spec.paused) return skip('schedule paused')
+  }
+  if (spec.home !== session) return skip('not enabled here')
+  return null
+}
+
+// A delegate can itself have dots in the parent or child name.
+async function delegate(ws: Workspace) {
+  const name = ws.session
+  for (let i = name.indexOf('.'); i >= 0; i = name.indexOf('.', i + 1)) {
+    const table = ws.store.calls(name.slice(0, i))
+    try {
+      if ((await table.children()).has(name)) return true
+    } finally {
+      table.close()
+    }
+  }
+  return false
+}
+
+function tempPath(ws: Workspace) {
+  return ws.root === '/tmp' || ws.root.startsWith('/tmp/') ? '/var/tmp' : '/tmp'
+}
+
+function fireProfile(
+  ws: Workspace,
+  id: string,
+  fire: FireRecord,
+  last: number | null,
+  notes: string[],
+): Profile {
+  const profile = ws.settings.profile
+  const { variables } = profile
+  const iso = (seconds: number) => new Date(seconds * 1000).toISOString().replace('.000Z', 'Z')
+  const env = {
+    TMPDIR: tempPath(ws),
+    CRON_ID: fire.name,
+    CRON_DUE: iso(fire.due),
+    CRON_LAST: last === null ? '' : iso(last),
+    CRON_FIRE: `${ws.session}/${id}`,
+    CRON_MISSED: String(fire.missed),
+  }
+  const git = profile.commands?.['ws-git']
+  return {
+    ...profile,
+    variables: () => ({ ...(typeof variables === 'function' ? variables() : variables), ...env }),
+    commands: {
+      ...profile.commands,
+      ...(git && {
+        'ws-git': commandFactory((world) => {
+          const read = makeCommands({ commands: { 'ws-git': git } }, world).get('ws-git')
+          return async (ctx) => {
+            if (!['log', 'diff', 'show'].includes(ctx.args[0] ?? ''))
+              return { exitCode: 1, stderr: 'fires can only use ws-git log, diff, and show' }
+            return read?.(ctx)
+          }
+        }),
+      }),
+      'ws-wake': async ({ args, stdin }) => {
+        const words = args[0] === '--' ? args.slice(1) : args
+        if (words.length !== 1)
+          return { exitCode: 2, stderr: 'usage: ws-wake TEXT (use - to read stdin)' }
+        const text = words[0] === '-' ? stdin.text() : words[0]
+        if (text?.trim()) notes.push(text)
+        return undefined
+      },
+    },
+  }
+}
+
+/** Inspect raw keys so ignored paths and directory replacements cannot bypass the check. */
+async function validate(scratch: Workspace, base: string, spec: ScheduleSpec) {
+  if (scratch.head === base) return false
+  const diff = await scratch.store.repo.diff(base, scratch.head)
+  const cron = joinPath(scratch.root, 'cron')
+  const own = joinPath(scratch.root, spec.path)
+  const final = diff.removed.has(fileKey(own))
+  for (const key of [...diff.added, ...diff.removed, ...diff.modified]) {
+    const prefix = [FILE_PREFIX, META_PREFIX].find((p) => key.startsWith(p))
+    if (!prefix) continue
+    const path = key.slice(prefix.length)
+    if (path === own && final && diff.removed.has(key)) continue
+    if (key === metaKey(cron) && diff.modified.has(key)) continue
+    if (path === cron || path.startsWith(`${cron}/`))
+      throw new WorldError(`a fire can only remove its own schedule file; tried to change ${path}`)
+  }
+  return final
+}
+
+async function execute(
+  ws: Workspace,
+  table: CallTable,
+  live: LiveCall,
+  fire: FireRecord,
+  spec: ScheduleSpec,
+  last: number | null,
+  started: number,
+  now: number,
+) {
+  const { id } = live
+  const { base, missed, name } = fire
+  const notes: string[] = []
+  const options = { ...ws.settings, profile: fireProfile(ws, id, fire, last, notes) }
+  const ref = `${ws.session}@${base}`
+  let scratch: Workspace | undefined
+  let keep = false
+  let landing = false
+  let timedOut = false
+  const left = () => (fire.deadline - now) * 1000 - (performance.now() - started)
+  const timeout = () => {
+    if (live._kill()) timedOut = true
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const arm = () => {
+    const remaining = left()
+    timer = setTimeout(
+      remaining > 2147483647 ? arm : timeout,
+      Math.max(0, Math.min(2147483647, remaining)),
+    )
+  }
+  arm()
+  function interrupted() {
+    if (left() <= 0) timeout()
+    return timedOut
+      ? outcome('failed', 'fire timed out', missed, base)
+      : outcome('killed', 'fire was killed', missed, base)
+  }
+  try {
+    scratch = spec.canWrite
+      ? await ws.store.scratch(ref, `${ws.session}.fire-${crypto.randomUUID()}`, options)
+      : await ws.store.resolve(ref, options)
+    if (spec.canWrite) await live._moved(scratch.session)
+    scratch._fireTemp(tempPath(ws))
+    live._bind(() => scratch?.interrupt())
+    const row = await table.get(id)
+    if (row.state !== 'running' || row.owner !== table.owner)
+      return outcome('lost', 'fire lease lapsed', missed, base)
+    if (live.killed || row.killRequested || left() <= 0) return interrupted()
+    const out = await scratch.terminal(fire.command, {
+      scheduled: true,
+      cwd: ws.root,
+      signal: live.signal,
+    })
+    if (live.killed || left() <= 0) return interrupted()
+    const tail = [out.stdout.trimEnd(), out.stderr.trimEnd()]
+      .filter(Boolean)
+      .join('\n')
+      .slice(-8192)
+    const result: FireResult = {
+      ...outcome(
+        out.exitCode ? 'failed' : 'ok',
+        out.exitCode ? `command exited ${out.exitCode}` : null,
+        missed,
+        base,
+      ),
+      exit: out.exitCode,
+      outputTail: tail,
+      summary: summarize(tail.split('\n').at(-1) ?? ''),
+    }
+    if (scratch.uncommitted) await scratch.commit({ tool: 'ws-cron' })
+    const final = await validate(scratch, base, spec)
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (scratch.head !== base && ws.uncommitted)
+        await ws.commit({ tool: 'land', call: 'ws-cron' })
+      const snapshot = await ws.store.schedules(ws.session, { root: ws.root })
+      const current = snapshot.specs.get(name)
+      if (
+        !snapshot.commit ||
+        !current ||
+        current.home !== ws.session ||
+        (current.paused && !(fire.manual && spec.paused))
+      ) {
+        return outcome('killed', 'schedule was stopped', missed, base)
+      }
+      const text = [...notes]
+      if (notes.length && current.command !== fire.command)
+        text.push(`Ran the earlier line: ${fire.command}`)
+      if (!(await draft(table, id, result, text.join('\n\n'), final)))
+        return outcome('lost', 'fire lease lapsed', missed, base)
+      if (live.killed || left() <= 0) return interrupted()
+      // Claim the draft even without file changes. landCall checks the
+      // owner again inside the workspace queue after resolving both refs.
+      const verdict = await live._decide()
+      if (verdict === 'drop') return interrupted()
+      if (verdict === 'hold') return outcome('lost', 'fire lease lapsed', missed, base)
+      if (scratch.head === base) return result
+      landing = true
+      try {
+        const landed = await landCall(ws, 'ws-cron', `${scratch.session}@${base}`, scratch.ref, {
+          live,
+          expectHead: snapshot.commit,
+          info: { fire: id, owner: table.owner, schedule: name, due: fire.due },
+        })
+        return landed.killed ? interrupted() : { ...result, commit: landed.commit }
+      } catch (error) {
+        if (error instanceof HeadMovedError) continue
+        if (error instanceof CallLostError)
+          return outcome('lost', 'fire lease lapsed', missed, base)
+        keep = true
+        if (!(error instanceof WorldError)) throw error
+        return { ...result, state: 'failed' as const, error: error.message }
+      }
+    }
+    keep = true
+    return { ...result, state: 'failed' as const, error: 'session kept moving during land' }
+  } catch (error) {
+    // An ambiguous write must be resolved from history by recovery.
+    if (landing) throw error
+    if (live.killed) return interrupted()
+    return outcome('failed', error instanceof Error ? error.message : String(error), missed, base)
+  } finally {
+    clearTimeout(timer)
+    if (scratch) {
+      await scratch.close()
+      if (!scratch.frozen && !keep) await ws.store._dropScratch(scratch.session)
+      if (!keep) live.fork = null
+    }
+  }
+}
+
+/** Atomically claim and run one occurrence on its committed definition.
+ * A duplicate may retry an alert, but never executes the command again. */
+export async function runFire(
+  ws: Workspace,
+  name: string,
+  options: FireOptions = {},
+): Promise<FireResult> {
+  const started = performance.now()
+  const now = options.now ?? Date.now() / 1000
+  const manual = options.manual ?? false
+  const missed = manual ? 0 : (options.missed ?? 0)
+  if (!Number.isSafeInteger(missed) || missed < 0)
+    throw new RangeError('missed must be a nonnegative integer')
+  if (!Number.isFinite(now)) throw new RangeError('now must be a finite timestamp')
+  if (ws.closed || ws.frozen) throw new WorldError('a fire needs an open live workspace')
+  const { store, session } = ws
+  const release = ws._holdClose()
+  const table = store.calls(session, { beatEvery: 10000 })
+  try {
+    const wake = await recover(store, session, table, now, options.alert)
+    const snapshot = await store.schedules(session, { root: ws.root })
+    if (snapshot.commit === null) return outcome('gone', 'session is gone', missed)
+    const spec = snapshot.specs.get(name)
+    const due = manual
+      ? now
+      : (options.due ?? (spec ? spec.previousAt(now) : Math.floor(now / 60) * 60))
+    if (
+      due === null ||
+      (!manual &&
+        options.due === undefined &&
+        spec?.at === null &&
+        spec.since !== null &&
+        due < spec.since)
+    ) {
+      return { ...outcome('skipped', 'schedule has no due occurrence yet', missed), wake }
+    }
+    const id = fireId(name, due, manual)
+    if (due > now) return { ...outcome('skipped', 'occurrence is not yet due', missed), wake }
+    const next = !manual && spec?.at === null ? spec.nextAfter(due) : null
+    const deadline = Math.min(
+      now + (spec?.timeout ?? 3600),
+      next === null ? Number.POSITIVE_INFINITY : next - 0.001,
+    )
+    const fire: FireRecord = {
+      leaseMs: Math.min(90000, (spec?.shortestGapSeconds ?? 180) * 500),
+      name,
+      due,
+      manual,
+      missed,
+      deadline,
+      expires: Math.max(deadline, due + DAY),
+      waitingUntil: null,
+      base: snapshot.commit,
+      revision: spec?.revision ?? null,
+      command: spec?.command ?? '',
+      notify: spec?.notify ?? 'none',
+      draft: null,
+      note: null,
+      result: null,
+    }
+    const refusal = (await delegate(ws))
+      ? outcome('skipped', 'delegate sessions cannot run schedules', missed)
+      : admission(session, spec, snapshot.errors.get(name)?.message, fire, now)
+    const waitingUntil =
+      refusal?.error === 'schedule paused' && spec && spec.home === session && spec.at !== null
+        ? spec.at + spec.late
+        : null
+    const claimed = await claim(table, id, { ...fire, waitingUntil }, refusal, now)
+    if (claimed.result) return { ...claimed.result, wake }
+    if (!spec) throw new WorldError('cannot run a missing schedule')
+    const live = table.adopt(id, () => {})
+    try {
+      const result = await execute(ws, table, live, fire, spec, claimed.last, started, now)
+      const row = await finish(table, id, result, live.fork)
+      if (!row?.fire.result)
+        return { ...outcome('lost', 'fire lease lapsed', missed, fire.base), wake }
+      if (row.state === 'held') await discardOlderHolds(store, table, await table.calls())
+      return {
+        ...result,
+        ...row.fire.result,
+        wake: (await deliver(table, row, options.alert)) || wake,
+      }
+    } finally {
+      live.forget()
+    }
+  } finally {
+    table.close()
+    release()
+  }
+}

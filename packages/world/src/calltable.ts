@@ -77,6 +77,7 @@ import {
   dropPrefixes,
 } from './kvdoc'
 import { BEAT_EVERY, type Liveness, ORPHAN_AFTER, webLocks } from './liveness'
+import type { FireRecord } from './schedules/fire-records'
 
 /** Where a session's shared call table is kept in the store's key-value
  *  store, beside the repository and outside every commit:
@@ -117,6 +118,8 @@ export function noteId(callId: string, owner: string): string {
 /**
  * What became of a call:
  *
+ * - `waiting`: a paused one-shot can still resume;
+ * - `skipped`: a scheduled occurrence did not run;
  * - `running`: it has not ended;
  * - `done`: it ended, and its change (if any) is on the session;
  * - `held`: it ended on a fork, and its change no longer applied to the
@@ -127,11 +130,21 @@ export function noteId(callId: string, owner: string): string {
  * - `lost`: the tab running it ended, or stopped renewing its lease,
  *   before it did.
  */
-export type CallState = 'running' | 'done' | 'held' | 'killed' | 'failed' | 'lost'
+export type CallState =
+  | 'waiting'
+  | 'skipped'
+  | 'running'
+  | 'done'
+  | 'held'
+  | 'killed'
+  | 'failed'
+  | 'lost'
 
 /** One call in a {@link CallTable}: plain data. Times are milliseconds
  *  since the epoch. */
 export interface Call {
+  /** A scheduled occurrence, including any alert still owed. */
+  readonly fire?: FireRecord
   /** `t1`, `t2` and on, unique within the session. */
   readonly id: string
   /** The tool that ran it: `terminal`, `run_ts`, one of a loop's own,
@@ -268,6 +281,10 @@ export interface Child {
  *  {@link CallTable.cancel} and {@link CallTable.unsay} closed, with
  *  when, and every delegate's child by name, kept as long as the table. */
 export interface CallRows {
+  /** Occurrence ids retained after trimming, with their expiry in Unix seconds. */
+  fireClaims?: Map<string, number>
+  /** Last successful due time by schedule (Unix seconds). */
+  lastSuccess?: Map<string, number>
   next: number
   readonly calls: Map<string, Call>
   readonly closed: Map<string, number>
@@ -311,6 +328,8 @@ export interface CallStore {
 
 const copyRows = (rows: CallRows): CallRows => ({
   next: rows.next,
+  ...(rows.fireClaims && { fireClaims: new Map(rows.fireClaims) }),
+  ...(rows.lastSuccess && { lastSuccess: new Map(rows.lastSuccess) }),
   calls: new Map(rows.calls),
   closed: new Map(rows.closed),
   children: new Map(rows.children),
@@ -349,7 +368,16 @@ export class MemoryCallStore implements CallStore {
   }
 }
 
-const STATES: readonly CallState[] = ['running', 'done', 'held', 'killed', 'failed', 'lost']
+const STATES: readonly CallState[] = [
+  'waiting',
+  'skipped',
+  'running',
+  'done',
+  'held',
+  'killed',
+  'failed',
+  'lost',
+]
 
 /** A row as stored: a call that is no delegate's run leaves the
  *  delegate's fields out. */
@@ -363,6 +391,8 @@ function encodeRows(rows: CallRows): Uint8Array {
   return compactJson({
     v: 1,
     next: rows.next,
+    ...(rows.fireClaims?.size && { fireClaims: [...rows.fireClaims] }),
+    ...(rows.lastSuccess?.size && { lastSuccess: [...rows.lastSuccess] }),
     calls: [...rows.calls.values()].map(encodeCall),
     closed: Object.fromEntries(rows.closed),
     children: [...rows.children.values()],
@@ -372,6 +402,8 @@ function encodeRows(rows: CallRows): Uint8Array {
 function decodeRows(raw: Uint8Array): CallRows {
   const data = JSON.parse(new TextDecoder().decode(raw)) as {
     next: number
+    fireClaims?: [string, number][]
+    lastSuccess?: [string, number][]
     calls: Record<string, unknown>[]
     closed?: Record<string, unknown>
     children?: Record<string, unknown>[]
@@ -387,7 +419,14 @@ function decodeRows(raw: Uint8Array): CallRows {
     const child = decodeChild(c)
     children.set(child.name, child)
   }
-  return { next: Number(data.next), calls, closed, children }
+  return {
+    next: Number(data.next),
+    calls,
+    closed,
+    children,
+    ...(data.fireClaims && { fireClaims: new Map(data.fireClaims) }),
+    ...(data.lastSuccess && { lastSuccess: new Map(data.lastSuccess) }),
+  }
 }
 
 function decodeChild(c: Record<string, unknown>): Child {
@@ -433,6 +472,7 @@ function decodeCall(c: Record<string, unknown>): Call {
   }
   return {
     id: c.id,
+    ...(c.fire !== undefined && { fire: c.fire as FireRecord }),
     tool: String(c.tool ?? ''),
     summary: String(c.summary ?? ''),
     state: c.state as CallState,
@@ -1146,6 +1186,7 @@ export class CallTable {
       .filter(
         (c) =>
           c.state !== 'running' &&
+          (!c.fire || (c.fire.result && c.noted)) &&
           c.fork === null &&
           !latest.has(c.id) &&
           !(this.#inbox !== null && (owed(c) || unheard(c))),
@@ -1153,7 +1194,13 @@ export class CallTable {
       // stable: calls that ended together go in the order they started
       .sort((a, b) => (a.finished ?? a.started) - (b.finished ?? b.started))
     const doomed = finished.slice(0, Math.max(0, finished.length - this.#keep))
-    for (const call of doomed) rows.calls.delete(call.id)
+    for (const call of doomed) {
+      if (call.fire) {
+        rows.fireClaims ??= new Map()
+        rows.fireClaims.set(call.id, call.fire.expires)
+      }
+      rows.calls.delete(call.id)
+    }
     return new Set(doomed.map((c) => c.id))
   }
 
@@ -1588,7 +1635,8 @@ export class CallTable {
     return (
       call.state === 'running' &&
       call.owner !== this.#owner &&
-      (now - call.beat >= this.#orphanAfter || (call.locked && lost?.has(call.owner) === true))
+      (now - call.beat >= (call.fire?.leaseMs ?? this.#orphanAfter) ||
+        (call.locked && lost?.has(call.owner) === true))
     )
   }
 
@@ -1875,7 +1923,7 @@ function noChild(name: string): string {
  *  call, a delegate's run that ended, or a detached call that ended,
  *  none of them told of yet nor unsaid. */
 function owed(call: Call): boolean {
-  if (call.noted || call.quiet) return false
+  if (call.fire || call.noted || call.quiet) return false
   if (call.state === 'lost') return true
   if (call.child !== null) return call.state !== 'running'
   return call.detached && call.state !== 'running'
@@ -1884,7 +1932,7 @@ function owed(call: Call): boolean {
 /** Whether `call`'s note went in and may still be queued, so a
  *  {@link CallTable.unsay} of its turn would take it back. */
 function unheard(call: Call): boolean {
-  return call.noted && !call.heard && !call.quiet
+  return !call.fire && call.noted && !call.heard && !call.quiet
 }
 
 /** The note that tells of `call`'s end or loss, given its output: its

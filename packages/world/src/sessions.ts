@@ -1484,7 +1484,14 @@ export class Sessions {
    */
   async #record(name: string, answer: Answer, token: number, carry = true): Promise<Answer> {
     const run = this.#runId(token)
-    const seen = await this.#askStates(name, run)
+    const states = await this.#askStates(name, run)
+    const seen = states ?? new Map<string, NoteState>()
+    // A sender puts its note before it records the ask. A delegate may
+    // already have read it and finished while the sender is between the
+    // two writes. Publish the right status with the answer, even then.
+    // If we cannot verify silence is safe, keep the answer audible.
+    const readFollowUp =
+      states === null || [...seen.values()].some((s) => s === 'delivered' || s === 'settled')
     // reserved now, so no other run takes it while the change is made
     const next = ++this.#token
     const nextRun = this.#runId(next)
@@ -1507,7 +1514,7 @@ export class Sessions {
         const [asks, carried, unanswered] = markAsks(row.asks, seen, run, carry ? nextRun : null)
         let said = answer
         if (unanswered.length > 0) said = { ...said, text: said.text + unansweredText(unanswered) }
-        if (asks.length > 0) {
+        if (asks.length > 0 || readFollowUp) {
           // A follow-up never opted into silence.
           said = {
             ...said,
@@ -1692,17 +1699,17 @@ export class Sessions {
     }
   }
 
-  /** The state of every note sent to run `run` of `name`, by id. Empty
+  /** The state of every note sent to run `run` of `name`, by id. Null
    *  when the inbox can't be read: every ask is then carried, which may
    *  repeat one and never loses one. */
-  async #askStates(name: string, run: string): Promise<Map<string, NoteState>> {
+  async #askStates(name: string, run: string): Promise<Map<string, NoteState> | null> {
     const prefix = askIdPrefix(run)
     try {
       const rows = await this.#childInbox(name).store.rows()
       return new Map(rows.filter((r) => r.id.startsWith(prefix)).map((r) => [r.id, r.state]))
     } catch (e) {
       warn(`sessions: could not read ${name}'s inbox`, e)
-      return new Map()
+      return null
     }
   }
 

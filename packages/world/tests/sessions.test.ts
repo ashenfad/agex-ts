@@ -237,6 +237,38 @@ describe('ws-sessions', () => {
     await sessions.close()
   })
 
+  it('notifies exactly once if a quiet delegate reads a follow-up before its sender records it', async () => {
+    const runner = new Steered()
+    const sessions = helper({
+      async run(name, task, opts) {
+        await runner.run(name, task, opts)
+        return 'NOTHING\nNo changes.'
+      },
+    })
+    await sessions.ask('check', { name: 'check', allowNothing: true })
+    await until(() => runner.runs.length === 1)
+    const put = Inbox.prototype.put
+    vi.spyOn(Inbox.prototype, 'put').mockImplementation(async function (
+      this: Inbox,
+      ...args: Parameters<typeof put>
+    ) {
+      const note = await put.apply(this, args)
+      if (this.name === 'analyst.check') {
+        runner.answer(true)
+        await idle(sessions)
+      }
+      return note
+    })
+    const job = await sessions.ask('also check totals', { resume: 'check' })
+    expect(job.asks[0]?.state).toBe('read')
+    expect((await sessions.result('check')).status).toBe('answered')
+    await sessions.calls.reconcile()
+    expect(await answerNotes(sessions)).toHaveLength(1)
+    expect((await shell(sessions)('ws-sessions result check')).text).toContain('No changes.')
+    expect(await sessions.inbox.pending()).toEqual([])
+    await sessions.close()
+  })
+
   it('rejects malformed asks, skips empty pipelines and never grants the command to other terminals', async () => {
     const sessions = helper(halfDone)
     const run = shell(sessions)

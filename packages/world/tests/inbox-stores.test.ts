@@ -583,7 +583,10 @@ describe('a session’s shared inbox', () => {
   it('keeps images out of the rows and the note bodies', async () => {
     const kv = await newKV()
     const inbox = new Inbox({ store: new KvInboxStore(kv, 's'), liveness: null })
-    const note = await inbox.put('see', { images: [{ png: png(1), label: 'a' }, { png: png(2) }] })
+    const note = await inbox.put('see', {
+      id: 'note-137',
+      images: [{ png: png(1), label: 'a' }, { png: png(2) }],
+    })
     const prefix = `${INBOX_PREFIX}s/`
     expect(await keysUnder(kv, prefix)).toEqual([
       `${prefix}image/${note.id}/0`,
@@ -592,8 +595,16 @@ describe('a session’s shared inbox', () => {
       `${prefix}state`,
     ])
     const body = new TextDecoder().decode((await kv.get(`${prefix}note/${note.id}`)) as Uint8Array)
-    expect(body).not.toContain('137')
-    expect(JSON.parse(body).images).toEqual([{ label: 'a' }, { label: '' }])
+    expect(JSON.parse(body)).toEqual({
+      id: note.id,
+      text: 'see',
+      kind: 'principal',
+      label: '',
+      created: note.created,
+      images: [{ label: 'a' }, { label: '' }],
+    })
+    expect(await kv.get(`${prefix}image/${note.id}/0`)).toEqual(png(1))
+    expect(await kv.get(`${prefix}image/${note.id}/1`)).toEqual(png(2))
   })
 
   it('keeps the images of notes whose ids nest apart', async () => {

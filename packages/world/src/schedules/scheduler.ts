@@ -10,11 +10,13 @@ import type { Store } from '../store'
 import type { Workspace } from '../workspace'
 import { type ScheduleHold, type ScheduleSpec, expired } from './definitions'
 import { type FireResult, claim, inboxAlerts, outcome, recover } from './fire-records'
-import { delegate, fireId, occurrence, runFire } from './fires'
+import { type ScheduledRunner, delegate, fireId, occurrence, runFire } from './fires'
 import type { ScheduleSnapshot } from './read'
 import { DAY } from './zone'
 
 export interface SchedulerOptions {
+  /** Optional per-occurrence host grant for scheduled delegation. */
+  readonly scheduledRunner?: ScheduledRunner
   /** Concurrent commands on this clock, default 8. */
   readonly maxWorkers?: number
   /** Concurrent commands per session on this clock, default 2. */
@@ -333,6 +335,7 @@ export class Scheduler {
         missed,
         alert,
         ...(this.#options.hold && { hold: this.#options.hold }),
+        ...(this.#options.scheduledRunner && { scheduledRunner: this.#options.scheduledRunner }),
       })
       const fire = { session, name, due, result }
       this.#pending.set(key, fire)

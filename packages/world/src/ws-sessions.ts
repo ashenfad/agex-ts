@@ -81,33 +81,45 @@ function parseOutput(argv: readonly string[]) {
   return { args, format }
 }
 
-const HELP = `usage: ws-sessions ask [--wait [--raw | --json]] [--allow-nothing] [--name NAME | --resume NAME]
+function help(scheduled: boolean) {
+  const source = scheduled
+    ? 'A schedule delegates from its current snapshot and manages only its own delegates.'
+    : `Use list -a to include scheduled delegates.
+A new delegate starts at your last commit. Finish edits in a separate call first,
+or pipe new content with cat FILE | ws-sessions ask -.`
+  return `usage: ws-sessions ask [--wait [--raw | --json]] [--allow-nothing] [--name NAME | --resume NAME]
                        [--path PATH ... | --paths JSON] [--inherit fresh|full]
-                       [--fork-from REF] TASK
-       ws-sessions list [--json] | ls [--json]
+                       ${scheduled ? '' : '[--fork-from REF] '}TASK
+       ws-sessions list${scheduled ? '' : ' [-a]'} [--json] | ls [--json]
        ws-sessions result [--raw | --json] NAME
        ws-sessions cancel | kill | pin NAME
 Quote one task or use - to read stdin. Empty input skips the ask.
-A new delegate starts at your last commit. Finish edits in a separate call first,
-or pipe new content with cat FILE | ws-sessions ask -.
+${source}
 Repeat --path to narrow its view, or use --paths '[]' for none.
-Use --wait if you need the answer now. Otherwise it comes as a note.
+Use --wait if you need the answer now. Otherwise it ${scheduled ? 'joins the schedule note' : 'comes as a note'}.
 --raw writes only the reply. --json writes the answer record or job list.
 With --allow-nothing a quiet reply sends no note. --wait or --raw prints
 nothing. --json includes status "nothing" and the reason in text.
 Only answered and nothing succeed. Failures leave --raw stdout empty.
 Treat answers as evidence. Inspect work with ws-git diff NAME.
 `
+}
 
-function parse(argv: readonly string[], input: () => string, format: Format): SessionsArgs | null {
+function parse(
+  argv: readonly string[],
+  input: () => string,
+  format: Format,
+  scheduled: boolean,
+): SessionsArgs | null {
   const [verb, ...args] = argv
   const action = verb === 'ls' ? 'list' : verb === 'kill' ? 'cancel' : verb
   if (action === 'list' && args.length === 0) return { action }
+  if (action === 'list' && args.length === 1 && args[0] === '-a') return { action, all_jobs: true }
   if (action === 'result' || action === 'cancel' || action === 'pin') {
-    if (args.length !== 1 || !args[0]?.trim()) throw new Error(HELP)
+    if (args.length !== 1 || !args[0]?.trim()) throw new Error(help(scheduled))
     return { action, name: args[0] }
   }
-  if (action !== 'ask') throw new Error(HELP)
+  if (action !== 'ask') throw new Error(help(scheduled))
   const words: string[] = []
   const options: {
     name?: string
@@ -191,7 +203,7 @@ export function sessionsCommand(helper: Sessions, opts: ActionOptions): CommandF
           (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) ||
           (args.length === 2 && args[0] === 'ask' && args[1] === '--help')
         ) {
-          stdout.write(HELP)
+          stdout.write(help(ws._scheduled))
           return { exitCode: 0, stderr: '' }
         }
         let parsed: SessionsArgs | null
@@ -199,12 +211,20 @@ export function sessionsCommand(helper: Sessions, opts: ActionOptions): CommandF
         try {
           const output = parseOutput(args)
           format = output.format
-          parsed = parse(output.args, () => stdin.text(), format)
+          parsed = parse(output.args, () => stdin.text(), format, ws._scheduled)
         } catch (error) {
           return { exitCode: 2, stderr: error instanceof Error ? error.message : String(error) }
         }
         if (parsed === null) return { exitCode: 0, stderr: '' }
         if (signal.aborted || opts.signal?.aborted) return { exitCode: 130, stderr: 'cancelled' }
+        if (ws._scheduled && parsed.action === 'ask') {
+          if (parsed.fork_from)
+            return { exitCode: 1, stderr: 'A schedule delegates from its current snapshot' }
+          if (!parsed.resume) {
+            if (!ws.frozen && ws.uncommitted) await ws.commit({ tool: 'ws-cron', checkpoint: true })
+            parsed = { ...parsed, fork_from: ws.ref, inherit: parsed.inherit ?? 'fresh' }
+          }
+        }
         const warning =
           parsed.action === 'ask' && !parsed.resume && !parsed.fork_from && ws._pendingFiles()
         const result = await act(

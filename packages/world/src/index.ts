@@ -398,7 +398,7 @@ export {
   skillName,
   skillsRoot,
 } from './skills'
-export { type FireOptions, fireId, runFire } from './schedules/fires'
+export { type FireOptions, type ScheduledRunner, fireId, runFire } from './schedules/fires'
 export {
   type FireAlert,
   type FireAlertSink,

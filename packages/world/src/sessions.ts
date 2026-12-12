@@ -247,7 +247,17 @@ function mint(): string {
 // The helper
 // ---------------------------------------------------------------------------
 
+/** @internal One occurrence owns these replies until the schedule lands. */
+interface FireScope {
+  readonly id: string
+  readonly signal: AbortSignal
+  readonly replies: Map<string, Answer>
+  readonly collected: Set<string>
+}
+
 export interface SessionsOptions {
+  /** @internal An isolated occurrence, independent of the home turn. */
+  readonly fire?: FireScope
   /** The parent session's inbox, where every answer is put as a note
    *  the moment it lands: `ws.inbox()`, or the inbox the harness hands
    *  its turns. Required: that note is how an answer reaches the
@@ -360,6 +370,7 @@ export class Sessions {
   readonly #runner: SessionRunner
   readonly #inbox: Inbox
   readonly #table: CallTable
+  readonly #fire: FireScope | undefined
   readonly #ownTable: boolean
   readonly #budget: unknown
   readonly #maxWorkers: number
@@ -426,6 +437,8 @@ export class Sessions {
       awaitNews: (ms) => this.#awaitNews(ms),
       cancel: (name) => this.#cancel(name),
     })
+    this.#fire = opts.fire
+    if (this.#fire) return
     const sessions = OPEN.get(ws.store) ?? new Map<string, Sessions[]>()
     OPEN.set(ws.store, sessions)
     sessions.set(ws.session, [...(sessions.get(ws.session) ?? []), this])
@@ -511,8 +524,12 @@ export class Sessions {
    *  a run whose tab closed shows running until something reconciles
    *  the table (an ask, a cancel, a wait, or the host). {@link jobs}
    *  reads the same from a call table alone. */
-  async list(): Promise<Job[]> {
-    return jobsOf(await this.#rows(), false)
+  async list(opts: { scheduled?: boolean } = {}): Promise<Job[]> {
+    const rows = await this.#rows()
+    return jobsOf(rows, false).filter((job) => {
+      const owner = rows.children.get(job.name)?.fire
+      return this.#fire ? owner === this.#fire.id : opts.scheduled !== false || !owner
+    })
   }
 
   /**
@@ -546,6 +563,8 @@ export class Sessions {
    */
   async collect(name: string): Promise<Answer> {
     const [, row, answer] = await this.#answer(name)
+    if (this.#fire) this.#fire.collected.add(row.id)
+    if (row.quiet) return answer
     if (row.state === 'running') await this.#putStopped(row)
     else await this.#post(row.id)
     await this.#withdraw(row)
@@ -656,6 +675,12 @@ export class Sessions {
     // `inherit: 'fresh'` is what every resume is, so only 'full' shapes.
     // A runner says how a run this ask starts would run, and the tool
     // passes its embedder's on every call: the run in flight keeps its own.
+    const rows = await this.#rows()
+    const name = this.#resolve(resume, rows)
+    if (rows.children.get(name)?.fire && !this.#fire)
+      throw new SessionsError('Only the originating schedule run can resume this delegate')
+    if (this.#fire && latestRun(rows, name)?.state === 'running')
+      throw new SessionsError('A schedule can resume only its own completed delegate')
     const shaping: string[] = (['paths', 'inherit', 'forkFrom', 'budget'] as const).filter(
       (key) =>
         opts[key] !== undefined &&
@@ -751,6 +776,7 @@ export class Sessions {
    *  anything is forked or sent. The change that adds the run checks
    *  again, for a stop that comes while the fork is being made. */
   async #checkTurn(): Promise<void> {
+    if (this.#fire) return
     const turn = this.#ws.turnForCall()
     if (turn !== null && (await this.#table.closed(turn.scope))) {
       throw new ScopeClosedError(
@@ -799,7 +825,7 @@ export class Sessions {
     const token = ++this.#token
     this.#busy.set(name, token)
     const run = this.#runId(token)
-    const turn = this.#ws.turnForCall()
+    const turn = this.#fire ? null : this.#ws.turnForCall()
     const scope = turn?.scope ?? null
     const turnRun = turn?.runId ?? null
     let installed: { job: Job; base: string | null; rowId: string }
@@ -807,6 +833,16 @@ export class Sessions {
       const lease = await this.#table._lease()
       const now = this.#now()
       installed = await this.#table.records.change((rows) => {
+        if (this.#fire) {
+          const owner = rows.calls.get(this.#fire.id)
+          if (
+            owner?.state !== 'running' ||
+            owner.owner !== this.#table.owner ||
+            owner.killRequested ||
+            this.#fire.signal.aborted
+          )
+            throw new ScopeClosedError('schedule run has stopped')
+        }
         const askedIn = this.#table.admit(rows, scope, turnRun, 'sessions ask')
         const current = rows.children.get(name)
         const latest = latestRun(rows, name)
@@ -826,6 +862,7 @@ export class Sessions {
           if (record.unsaid) record = { ...record, unsaid: false, run: askedIn, scope }
         } else {
           record = {
+            ...(this.#fire && { fire: this.#fire.id }),
             name,
             base,
             source: opts.source,
@@ -913,7 +950,7 @@ export class Sessions {
     shaping: readonly string[],
   ): Promise<Job | Answer | null> {
     // the turn asking, which the change recording the ask checks again
-    const turn = this.#ws.turnForCall()
+    const turn = this.#fire ? null : this.#ws.turnForCall()
     const scope = turn?.scope ?? null
     const turnRun = turn?.runId ?? null
     let rows = await this.#rows()
@@ -925,6 +962,8 @@ export class Sessions {
         throw new SessionsError(this.#stopping(name))
       }
       if (row.state !== 'running') return null
+      if (this.#fire || rows.children.get(name)?.fire)
+        throw new SessionsError('A scheduled delegate cannot receive follow-ups while running')
       if (shaping.length > 0) {
         throw new SessionsError(
           `${name} is still working, so this ask goes into its current run, and ${shaping.join(', ')} would shape a new run there is none of: leave it out, or ask again once it has answered`,
@@ -1117,7 +1156,7 @@ export class Sessions {
     for (const call of rows.calls.values()) {
       if (call.child === null) continue
       const child = rows.children.get(call.child)
-      if (child === undefined) continue
+      if (child === undefined || child.fire !== this.#fire?.id) continue
       if (call.state === 'running' || unheard(call, child, states)) {
         const first = started.get(call.child)
         started.set(call.child, first === undefined ? call.started : Math.min(first, call.started))
@@ -1503,7 +1542,7 @@ export class Sessions {
         const nothing = { recorded: answer, carried: [] as Ask[], following: null }
         const row = runRow(rows, name, run)
         if (row === null) return { result: { ...nothing, outcome: 'superseded', rowId: null } }
-        if (row.state === 'running' && row.killRequested) {
+        if (row.state === 'running' && (row.killRequested || this.#fire?.signal.aborted)) {
           const [asks] = leaveUnanswered(row.asks, run)
           rows.calls.set(row.id, { ...row, state: 'killed', finished: now, asks })
           return { result: { ...nothing, outcome: 'killed', rowId: row.id } }
@@ -1550,6 +1589,7 @@ export class Sessions {
           removed,
         }
       })
+    if (outcome === 'recorded' && rowId !== null) this.#fire?.replies.set(rowId, recorded)
     let args = { runner: this.#runner, budget: this.#budget }
     if (outcome === 'recorded') {
       // Freed with the answer, before any await: a caller that reads a
@@ -1814,9 +1854,11 @@ export class Sessions {
   /** The job `name` means: itself, or the child scoped under it. */
   #resolve(asked: string, rows: CallRows): string {
     const name = String(asked).trim()
-    if (rows.children.has(name)) return name
     const scoped = `${this.#ws.session}${SEPARATOR}${name}`
-    return rows.children.has(scoped) ? scoped : name
+    const key = !rows.children.has(name) && rows.children.has(scoped) ? scoped : name
+    if (this.#fire && rows.children.get(key)?.fire !== this.#fire.id)
+      throw new SessionsError('A schedule can only manage its own delegates')
+    return key
   }
 
   #unknown(name: string, rows: CallRows): string {
@@ -2136,7 +2178,7 @@ function runCall(
     heard: false,
     scope: where.scope,
     run: where.turnRun,
-    quiet: false,
+    quiet: !!rows.children.get(name)?.fire,
     child: name,
     childRun: run,
     task,
@@ -2439,6 +2481,7 @@ export interface SessionsArgs {
   readonly resume?: string
   readonly wait?: boolean
   readonly allow_nothing?: boolean
+  readonly all_jobs?: boolean
 }
 
 /** How a `sessions` tool call is run, beside its arguments. */
@@ -2519,7 +2562,7 @@ export async function act(
       const paths = coercePaths(args.paths)
       const stoppable = args.wait === true && opts.until !== undefined
       const out = await sessions.ask(task, {
-        ...(terminal && { call: terminal, committedOnly: true }),
+        ...(terminal && !terminal.ws._scheduled && { call: terminal, committedOnly: true }),
         ...(args.allow_nothing && { allowNothing: true }),
         ...(name !== '' && { name }),
         ...(paths !== null && { paths }),
@@ -2549,6 +2592,8 @@ export async function act(
           )
         return ok(renderUnwaited(out, task, ended.why, { sent: resume !== '', wakes }))
       }
+      if (terminal?.ws._scheduled)
+        return ok(`Asked ${out.name}. Uncollected reports go into the schedule note.`)
       if (terminal) {
         if (args.allow_nothing)
           return ok(
@@ -2562,7 +2607,7 @@ export async function act(
       return ok(resume !== '' ? renderSent(out, task, { wakes }) : renderJob(out, { wakes }))
     }
     if (action === 'list') {
-      const jobs = await sessions.list()
+      const jobs = await sessions.list({ scheduled: args.all_jobs === true })
       return {
         ...ok(renderJobs(jobs, terminal ? 'ws-sessions' : 'sessions')),
         ...(terminal && { jobs }),

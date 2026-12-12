@@ -740,6 +740,46 @@ To adopt a validated file, commit the text returned by
 home and start time, clears the pause and keeps ordinary comments and
 the command. The host decides when to run work.
 
+### Managing schedules from the terminal
+
+Install both verbs in a profile. The terminal describes them to the agent.
+The host supplies the clock and decides when to start a turn.
+
+```ts
+import { scheduleCommands } from '@agex-ts/world'
+
+const commands = scheduleCommands({ timezone: 'Europe/Berlin' })
+const ws = await store.open('main', { profile: { commands } })
+await ws.terminal(`ws-at --name remind +20m 'ws-wake "check CI"'`)
+await ws.terminal("ws-cron add --name check --every 5m 'run-ts check.ts | ws-wake -'")
+await ws.terminal('ws-cron ls')
+await ws.terminal('ws-cron log check -n 5 --failed')
+```
+
+Pass options first and quote the time expression and the command
+separately. Single quotes defer variables such as `$CRON_DUE` to the run.
+Check the next times and zone the command prints. The default is UTC.
+Use `--tz` to override it for one definition. Run checks in scripts and
+print only actionable output. Empty input to `ws-wake -` sends no note.
+
+- `ws-at -l` lists one-shots and `ws-at -r NAME` removes one. Adding a
+  definition also removes this session's completed or expired one-shots.
+- `ws-cron pause NAME`, `resume NAME` and `rm NAME` edit the working tree.
+  Resume adopts a copied or handwritten file into the current session.
+  A forked terminal call still writes its caller's home. Edits take effect
+  on commit or landing. Listings include staged changes and invalid files.
+  History and today's UTC counts cover retained shared fire rows.
+- `ws-cron run NAME` tests the working definition with staged files, the
+  scheduled environment, pipefail and the same write restrictions. It
+  discards file changes and notes and records no occurrence. It can test
+  paused and held definitions. **External effects still happen.** Use a
+  test endpoint for commands that contact other services.
+- Pass `hold(session, spec)` in the options to return a host hold reason
+  or `null`, synchronously or asynchronously. Adds and listings show holds.
+  Resume cannot release one. The host must enforce its own hold policy when
+  dispatching real occurrences. Scheduled shells and delegates can inspect
+  definitions and history but cannot edit or test through these verbs.
+
 ### Running one occurrence
 
 The host calls `runFire` with an open workspace and a schedule name.
@@ -748,7 +788,7 @@ The host can recover outstanding work at startup without opening a
 workspace. Both `due` and `now` use Unix seconds.
 
 ```ts
-import { type FireAlert, runFire, recoverFires } from '@agex-ts/world'
+import { inboxAlerts, runFire, recoverFires } from '@agex-ts/world'
 
 const ws = await store.open('home')
 await ws.files.write('cron/build.cron', [
@@ -756,18 +796,13 @@ await ws.files.write('cron/build.cron', [
   '@hourly echo report > build.txt && rm cron/build.cron && ws-wake "build passed"',
 ].join('\n'))
 
-// In-memory example for one session. In production persist this map
-// across restarts and insert by id atomically.
-const alerts = new Map<string, FireAlert>()
-const alert = async (note: FireAlert) => {
-  if (alerts.has(note.id)) return false
-  alerts.set(note.id, note)
-  return true
-}
+// Use this session's inbox on dispatch and recovery. A held note waits
+// for turn opening and its receipt survives delivery and restart.
+const alert = inboxAlerts(ws.inbox())
 const due = Date.parse('2026-01-01T00:00Z') / 1000
 await recoverFires(store, 'home', { alert, now: due })
 const result = await runFire(ws, 'build', { due, now: due + 5, alert })
-console.log(result.state, result.commit, result.wake, [...alerts.values()])
+console.log(result.state, result.commit, result.wake, await ws.inbox().pending())
 await ws.close()
 ```
 

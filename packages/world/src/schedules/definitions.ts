@@ -35,7 +35,7 @@ const keys = new Set([
   'late',
 ])
 
-function duration(value: string): number {
+export function duration(value: string): number {
   const match = /^(?=.)(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(value)
   if (!match) throw new RangeError(`invalid duration '${value}', use e.g. 1h30m`)
   const total = [604800, 86400, 3600, 60, 1].reduce(
@@ -52,14 +52,16 @@ function flag(options: Map<string, string>, key: string): boolean {
   return value === 'true'
 }
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: Python splitlines() includes file, group and record separators.
+export const lineBreak = /\r\n|[\r\n\v\f\u001c-\u001e\u0085\u2028\u2029]/
+
 // Keep the command intact, including quotes, spacing, and literal # characters.
 function parts(contents: string) {
   const options = new Map<string, string>()
   const lines = []
   const commands = []
   if (contents.includes('\0')) throw new RangeError('cron files cannot contain NUL bytes')
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: Python splitlines() includes file, group and record separators.
-  const source = contents.split(/\r\n|[\r\n\v\f\u001c-\u001e\u0085\u2028\u2029]/)
+  const source = contents.split(lineBreak)
   if (source.at(-1) === '') source.pop()
   for (const raw of source) {
     // Python treats U+FEFF as text, while JS trim() would discard it.
@@ -160,6 +162,16 @@ export function adoptSchedule(contents: string, home: string, since: number): st
   if (!(date.getUTCFullYear() >= 1 && date.getUTCFullYear() <= 9999))
     throw new RangeError('since needs a Unix timestamp in years 1 to 9999')
   options.set('since', `${date.toISOString().slice(0, 19)}Z`)
+  return serialize(options, lines)
+}
+
+export function pauseSchedule(contents: string): string {
+  const { options, lines } = parts(contents)
+  options.set('paused', 'true')
+  return serialize(options, lines)
+}
+
+export function serialize(options: Map<string, string>, lines: string[]): string {
   const header = Array.from(options, ([key, value]) => `${key}=${value}`).join(' ')
   return `# ${header}\n${lines.join('\n')}\n`
 }

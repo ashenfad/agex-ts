@@ -1,6 +1,6 @@
 /** Durable occurrence claims, settlement and the alert outbox. */
 import { type Call, type CallRows, type CallTable, NOT_A_RUN, summarize } from '../calltable'
-import { warn } from '../inbox'
+import { type Inbox, warn } from '../inbox'
 import type { Store } from '../store'
 
 export interface FireAlert {
@@ -16,6 +16,13 @@ export interface FireAlert {
 /** Persist by id. Return true for a fresh alert, false for an existing
  * receipt. Throw to leave the alert on the row for a later attempt. */
 export type FireAlertSink = (alert: FireAlert) => Promise<boolean>
+
+/** Pair runFire and recoverFires with the same session's held inbox.
+ * Its durable receipt makes a retry after the turn took the note harmless. */
+export function inboxAlerts(inbox: Inbox): FireAlertSink {
+  return async ({ text, fire, origin, command, label, final }) =>
+    (await inbox.putSchedule(text, { fire, origin, command, label, final })) !== null
+}
 
 export interface FireResult {
   readonly state: 'ok' | 'failed' | 'killed' | 'lost' | 'gone' | 'skipped' | 'duplicate' | 'missed'

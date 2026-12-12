@@ -207,6 +207,22 @@ it('keeps temporary files private on both frozen and writable scratch', async ()
   expect(await ws.files.fs.exists('bad')).toBe(false)
 })
 
+it('records first-seen misses silently even with the default notify=fail', async () => {
+  const { ws, store } = await setup('echo never')
+  const alert = vi.fn(async () => true)
+  await ws.files.write('cron/late.cron', line('echo never', 'late=1m', '@at 2026-01-01T00:00:00Z'))
+  expect(await runFire(ws, 'late', { due, now: due + 61, alert })).toMatchObject({
+    state: 'missed',
+    wake: false,
+  })
+  expect(await runFire(ws, 'build', { due, now: due + 3599, alert })).toMatchObject({
+    state: 'missed',
+    wake: false,
+  })
+  expect(await recoverFires(store, 'home', { now: due + 3600, alert })).toBe(false)
+  expect(alert).not.toHaveBeenCalled()
+})
+
 it('lets a paused one-shot resume within its late window and reports an expired one once', async () => {
   const { ws, store } = await setup('true')
   const at = '@at 2026-01-01T00:00:00Z'

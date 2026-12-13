@@ -131,15 +131,22 @@ describe('ws.terminal', () => {
     await ws.close()
   })
 
+  it('runs bounded loops and conditionals in the workspace terminal', async () => {
+    const ws = await open()
+    const result = await ws.terminal('for f in a b; do if true; then echo "$f"; fi; done')
+    expect(result).toMatchObject({ exitCode: 0, stdout: 'a\nb\n', stderr: '' })
+    await ws.close()
+  })
+
   it('reports failures as results: not found, parse errors, failing commands', async () => {
     const ws = await open()
     expect(await ws.terminal('nope')).toMatchObject({
       exitCode: 127,
       stderr: 'nope: command not found',
     })
-    expect(await ws.terminal('for f in a b; do echo $f; done')).toMatchObject({
+    expect(await ws.terminal('for f in a b; do echo $f')).toMatchObject({
       exitCode: 2,
-      stderr: expect.stringMatching(/^parse error: .*control flow/),
+      stderr: expect.stringMatching(/^parse error: /),
     })
     const r = await ws.terminal('echo before; cat missing.txt')
     expect(r.exitCode).toBe(1)

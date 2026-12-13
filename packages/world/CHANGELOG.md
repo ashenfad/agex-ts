@@ -1,5 +1,11 @@
 # @agex-ts/world
 
+## 0.10.1
+
+### Patch Changes
+
+- Upgrade to `@agex-ts/termish` 0.6.0 for shell conditionals, bounded `for` loops and `find -prune` in workspace terminals.
+
 ## 0.10.0
 
 ### Minor Changes

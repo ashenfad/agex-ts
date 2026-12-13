@@ -1,6 +1,6 @@
 {
   "name": "@agex-ts/world",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "A versioned world for agents: sessions as branches of one kvgit repository, with files, a cache, a working directory, forks, checkouts and tags.",
   "publishConfig": {
     "access": "public"
@@ -45,7 +45,7 @@
   },
   "dependencies": {
     "@agex-ts/kvgit": "^0.5.0",
-    "@agex-ts/termish": "^0.5.0",
+    "@agex-ts/termish": "^0.6.0",
     "@standard-schema/spec": "^1.1.0",
     "ts-blank-space": "^0.6.2"
   },

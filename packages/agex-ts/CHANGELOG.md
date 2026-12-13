@@ -1,5 +1,11 @@
 # agex-ts
 
+## 0.15.1
+
+### Patch Changes
+
+- Use `@agex-ts/world` 0.10.1 to bring Termish 0.6.0 to agent terminals.
+
 ## 0.15.0
 
 ### Minor Changes

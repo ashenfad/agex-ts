@@ -60,6 +60,7 @@ import {
   type Usage,
   addUsage,
   dumpRun,
+  loadRun,
   messageText,
   newId,
   readRuns,
@@ -243,7 +244,24 @@ export class Agent {
   }
 }
 
+/** A JSON snapshot retained by the host outside the session branch.
+ *  The run has null status. Its messages include a result for every
+ *  tool call, including an explicit warning for an unknown outcome. */
+export interface RunCheckpoint {
+  readonly session: string
+  readonly head: string
+  readonly runId: string
+  readonly run: Run
+  /** A call that may have started but has no known result. */
+  readonly pending: readonly Pick<ToolCall, 'callId' | 'name'>[]
+}
+
 export interface SessionOptions {
+  /** Persist the latest snapshot for this admission before the first
+   *  model request, before each tool dispatch and after each round.
+   *  Awaited before proceeding. A rejection stops the turn. Keep the
+   *  snapshot until the turn has durably ended. See Session.recover. */
+  readonly checkpoint?: (snapshot: RunCheckpoint) => Promise<void>
   /** Notes for the running turn, each sent to the model after the next
    *  round's tool results. The session's shared inbox (`ws.inbox()`)
    *  unless one is given, so a note any tab or worker on the store puts
@@ -334,6 +352,7 @@ export class Session {
   readonly #toolset: Toolset
   #helper: Sessions | null = null
   readonly #hooks: Hooks
+  readonly #checkpoint: SessionOptions['checkpoint']
   #turn: TurnState | null = null
   /** The tool call running now, settling when it's done. */
   #calling: Promise<unknown> | null = null
@@ -346,6 +365,7 @@ export class Session {
     this.#media = opts.media ?? null
     this.#mediaStore = opts.media?.store ?? ws.store.media
     this.#hooks = opts.hooks ?? {}
+    this.#checkpoint = opts.checkpoint
     this.#terminalSessions = opts.toolOptions?.sessionsInterface === 'terminal'
     if (opts.sessions === true)
       this.#runner = new Runner(agent, ws, { terminalSessions: this.#terminalSessions })
@@ -567,6 +587,67 @@ export class Session {
     return this.stream(prompt, opts).wait()
   }
 
+  /**
+   * After a crash, record the latest checkpoint as an interrupted turn.
+   * The host must hold exclusive ownership of the workspace and recover
+   * before allowing new turns. A committed ending wins, even if the
+   * host died before acknowledging it. Never calls the model or tools.
+   * Inspect pending effects before deciding to resume or abandon.
+   */
+  async recover(checkpoint: RunCheckpoint): Promise<Run> {
+    const ws = this.ws
+    if (this.running || ws.currentTurn || ws.uncommitted || ws.closed || ws.frozen) {
+      throw new Error('recovery needs a clean, idle, writable workspace')
+    }
+    const { session, runId, head, pending } = checkpoint
+    const saved = loadRun(checkpoint.run)
+    if (
+      session !== ws.session ||
+      runId !== saved.runId ||
+      !runId ||
+      saved.status !== null ||
+      !Array.isArray(pending)
+    ) {
+      throw new Error('checkpoint does not match this session or run')
+    }
+    this.#turn = { abort: new AbortController(), reason: null }
+    try {
+      await this.#ownConversation()
+      const runs = await this.runs()
+      const prior = runs.find((run) => run.runId === runId)
+      const repo = ws.store.repo
+      if ((await repo.branches.get(session)) !== ws.head) {
+        throw new Error('reopen the workspace at its latest head before recovery')
+      }
+      if (prior && prior.status !== 'interrupted') return prior
+
+      // A resumed attempt can share its run id with an older interrupted
+      // record. Only replace that record if no turn ended since the save.
+      // Tool commits between the checkpoint and the crash must survive.
+      let found = false
+      for await (const c of repo.log({ commit: ws.head }, { firstParent: true })) {
+        if (c.hash === head) {
+          found = true
+          break
+        }
+        if (c.info?.tool === 'turn' || c.info?.tool === 'checkout') break
+      }
+      if (!found || (prior && prior !== runs.at(-1))) {
+        if (prior) return prior
+        throw new Error('stale checkpoint for a different workspace history')
+      }
+      const interrupted: Run = { ...saved, status: 'interrupted', endedAt: Date.now() }
+      const turn = await ws.turn(runId, { harness: HARNESS, resume: prior !== undefined })
+      await turn.interrupt(
+        pending.length ? 'process stopped with an uncertain tool outcome' : 'process stopped',
+        { body: dumpRun(interrupted) },
+      )
+      return interrupted
+    } finally {
+      this.#turn = null
+    }
+  }
+
   /** Continue the last turn in place, which an interruption cut short. */
   resume(): Promise<Outcome> {
     return new RunStream(this, { resume: true }).wait()
@@ -722,6 +803,42 @@ export class Session {
       inbox: this.inbox,
       harness: HARNESS,
     })
+    // Keep a provider-valid transcript even mid-round. Already returned
+    // results stand. Only the call about to cross the dispatch boundary
+    // might have run. Later calls in the same reply were never dispatched.
+    const save = async (next?: ToolCall) => {
+      const snapshot = [...messages]
+      if (next) {
+        const missing: ToolResult[] = calls.slice(results.length).map((call) => ({
+          kind: 'tool_result',
+          callId: call.callId,
+          name: call.name,
+          content:
+            call === next
+              ? 'Outcome unknown after a process interruption. Check for external effects before repeating this call.'
+              : unanswered('process stopped'),
+          isError: true,
+        }))
+        snapshot.push({ id: newId(), role: 'tool', parts: [...results, ...missing] })
+        if (held.length) snapshot.push(notesMessage(held))
+      }
+      const run: Run = {
+        format: 1,
+        runId,
+        status: null,
+        messages: snapshot,
+        startedAt: started,
+        compaction,
+        ...(summaries > 0 && { compactionCalls: summaries }),
+      }
+      await this.#checkpoint?.({
+        session: this.ws.session,
+        head: this.ws.head,
+        runId,
+        run: loadRun(dumpRun(run)),
+        pending: next ? [{ callId: next.callId, name: next.name }] : [],
+      })
+    }
     const checkCancel = () => {
       if (signal.aborted) throw new Cancelled()
     }
@@ -740,6 +857,7 @@ export class Session {
             ],
           })
       }
+      if (this.#checkpoint) await save()
       // every model call counts against maxSteps, summaries too; a
       // resumed run's replies and summaries were calls of this run, made
       // before it stopped
@@ -819,6 +937,10 @@ export class Session {
         let done = false
         for (const call of calls) {
           checkCancel()
+          if (this.#checkpoint && (limit === null || spent < limit)) {
+            await save(call)
+            checkCancel()
+          }
           push({
             kind: 'ToolStarted',
             callId: call.callId,
@@ -906,6 +1028,7 @@ export class Session {
           })
           told = true
         }
+        if (this.#checkpoint) await save()
       }
       if (!finished && status === 'completed') {
         status = 'failed'

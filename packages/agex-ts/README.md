@@ -169,6 +169,50 @@ chat.cancel('stopped by the user') // the turn ends cancelled, its work kept
 - **`say` and `stream`** take `{ onEvent }` too; `chat.last` is the
   latest outcome, and `chat.running` whether a turn runs.
 
+### Recovering after a process exit
+
+A host can keep the latest `RunCheckpoint` for an admitted turn in its
+own durable store, outside the versioned workspace. With the option off
+(the default) the agent still records the run only when it ends.
+
+```ts
+const session = agent.session(ws, {
+  checkpoint: async snapshot => {
+    await admissions.saveCheckpoint(requestId, JSON.stringify(snapshot))
+  },
+})
+const outcome = await session.say(prompt)
+await admissions.finish(requestId, outcome)
+```
+
+The host supplies `admissions` and must atomically replace the snapshot
+for that request. The loop waits for the save before the first model
+request, before dispatching each tool and after each full tool round.
+A failed save stops the turn. Keep this private data as carefully as the
+conversation, and retain it until the outcome is durable.
+
+After the old process is gone, reopen the workspace under exclusive
+ownership and recover **before** accepting more work:
+
+```ts
+const saved = JSON.parse(await admissions.readCheckpoint(requestId))
+const recovered = await agent.session(reopened).recover(saved)
+```
+
+Recovery returns an already committed ending or records the saved
+conversation as an interrupted run with the same ID. It preserves landed
+edits and never invokes the model or tools. A crash before the first
+checkpoint needs the host's admission record. Use only the latest snapshot
+for the same repository, session and request. Discard stale snapshots
+on checkout, deletion and replacement.
+
+Show the owner any `saved.pending` calls. A tool may have completed an
+external action before the crash. Its result in the recovered transcript
+says the outcome is unknown, and later undispatched calls are marked
+unrun. Reconcile detached calls and outstanding inbox deliveries before
+explicitly choosing `resume()` or `abandon(reason)`. A new model request
+can propose the same action again.
+
 ## Models
 
 Any AI SDK model on the v4 provider spec is a model: install its

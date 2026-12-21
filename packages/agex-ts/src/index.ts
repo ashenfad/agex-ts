@@ -134,6 +134,7 @@ export {
   HARNESS,
   MAX_STEPS,
   type Outcome,
+  type RunCheckpoint,
   RunStream,
   STOPPED,
   Session,

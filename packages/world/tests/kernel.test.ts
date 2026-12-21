@@ -76,6 +76,24 @@ describe('a host-managed worker', () => {
     expect(stops).toBe(1)
   })
 
+  it('resolves defaults and restarts through the factory after a timeout', async () => {
+    const scripts: string[] = []
+    const factory: WorkerHandleFactory = (url, target) => {
+      scripts.push(String(url))
+      return createWorkerHandle(WORKER, target)
+    }
+    const ws = await open({ code: { worker: { factory }, timeout: 0.5 } })
+    try {
+      const out = await ws.runCode('await new Promise(() => {})')
+      expect(out.error?.name).toBe('TimeoutError')
+      expect((await ws.runCode('return 42')).value).toBe('42')
+      expect(scripts).toHaveLength(2)
+      for (const url of scripts) expect(url).toMatch(/\/worker\.node\.js$/)
+    } finally {
+      await ws.close()
+    }
+  })
+
   it('fails closed on a rejected start and retries the factory on the next run', async () => {
     let attempts = 0
     const factory: WorkerHandleFactory = async () => {

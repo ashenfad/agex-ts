@@ -8,6 +8,7 @@
 import type { CommandHandler } from '@agex-ts/termish'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { InvalidNameError } from './errors'
+import type { WorkerHandleFactory } from './kernel/handle'
 import { type SecretSpec, type SecretSpecs, type Secrets, checkSecrets, secretRef } from './secrets'
 import { type SkillSource, skillName } from './skills'
 import { isSchema } from './values'
@@ -192,7 +193,13 @@ export interface CodeSettings {
   /** Where the kernel's worker runs: a browser Web Worker or Node
    *  `worker_threads` (default: detected), and its script (default:
    *  the package's built worker). */
-  readonly worker?: { readonly target?: 'auto' | 'browser' | 'node'; readonly url?: string | URL }
+  readonly worker?: {
+    readonly target?: 'auto' | 'browser' | 'node'
+    readonly url?: string | URL
+    /** Create the worker on a host-managed transport, with the script
+     *  and target resolved as for the built-in workers. */
+    readonly factory?: WorkerHandleFactory
+  }
 }
 
 /** What a host command made per world knows about it. */

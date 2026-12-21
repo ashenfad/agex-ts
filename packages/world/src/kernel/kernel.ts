@@ -336,7 +336,8 @@ export class Kernel {
       this.#settings.worker?.url ??
       new URL(target === 'node' ? './worker.node.js' : './worker.js', import.meta.url)
     const booting = (async () => {
-      const handle = await createWorkerHandle(url, target)
+      const create = this.#settings.worker?.factory ?? createWorkerHandle
+      const handle = await create(url, target)
       await new Promise<void>((resolve, reject) => {
         const offMessage = handle.addMessageListener((msg) => {
           if (msg?.type !== 'ready') return

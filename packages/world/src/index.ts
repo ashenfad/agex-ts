@@ -142,7 +142,8 @@ export {
   isSchema,
   jsonSchemaOf,
 } from './values'
-export type { Image, SerializedError } from './kernel/messages'
+export type { WorkerHandle, WorkerHandleFactory } from './kernel/handle'
+export type { Host2Worker, Image, SerializedError, Worker2Host } from './kernel/messages'
 export {
   DEFAULT_HOST_TIME,
   DEFAULT_MAX_OBSERVATION,

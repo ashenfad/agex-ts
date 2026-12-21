@@ -37,6 +37,17 @@ export interface WorkerHandle {
   addErrorListener(cb: (err: { message: string }) => void): () => void
 }
 
+/**
+ * A host-supplied transport for the world's worker protocol. Return a
+ * fresh handle per start. Deliver messages (including the initial
+ * `ready`) and fatal errors asynchronously after subscription. Reject
+ * when construction fails. The kernel never falls back to a local worker.
+ */
+export type WorkerHandleFactory = (
+  url: string | URL,
+  target: ResolvedTarget,
+) => WorkerHandle | Promise<WorkerHandle>
+
 /** Auto-detect the worker target. Node's main thread exposes `process`
  *  but no global `Worker`; browsers and Web Workers expose a global
  *  `Worker`. The combined check avoids a false 'node' in exotic setups

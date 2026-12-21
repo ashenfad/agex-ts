@@ -1,5 +1,11 @@
 # @agex-ts/kvsql
 
+## 0.2.1
+
+### Patch Changes
+
+- 796de64: Added `NodeDirectory` in `@agex-ts/kvsql/node` for durable local SQLite WASM files on Node.
+
 ## 0.2.0
 
 ### Minor Changes

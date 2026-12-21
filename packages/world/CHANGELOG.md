@@ -1,5 +1,11 @@
 # @agex-ts/world
 
+## 0.10.2
+
+### Patch Changes
+
+- 8f066cc: Set `profile.code.worker.factory` to run the world's code worker over a host-managed transport. The package exports the handle, factory and message types.
+
 ## 0.10.1
 
 ### Patch Changes

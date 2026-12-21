@@ -1,5 +1,13 @@
 # agex-ts
 
+## 0.15.2
+
+### Patch Changes
+
+- 636dfe0: Add opt-in session checkpoints and explicit recovery of an interrupted run after a process exit.
+- Updated dependencies [8f066cc]
+  - @agex-ts/world@0.10.2
+
 ## 0.15.1
 
 ### Patch Changes

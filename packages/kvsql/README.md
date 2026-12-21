@@ -67,6 +67,24 @@ file.close() // closes the connection and releases the files
 `image()` copies its files out and `new MemoryDirectory(image)` starts
 from a copy.
 
+For a Node host, supply a private directory on local disk. Use Node
+22.13+ or 24+ with `node:sqlite` available.
+
+```ts
+import { NodeDirectory } from '@agex-ts/kvsql/node'
+
+const dir = await NodeDirectory.at('/srv/my-hub/databases/calendar')
+// Pass dir to openDatabase or openLog as above.
+```
+
+The Node adapter runs the same SQLite WASM engine, VFS and changeset
+format. It uses positional file I/O and fsync, and maps logical names
+to opaque filenames so case and path rules cannot alias files. Native
+SQLite only locks empty sidecars, one per file, across workers and
+processes. The OS releases those locks on process death. Do not remove
+the sidecars or let other tools modify the directory. Use a local
+filesystem with SQLite locking and keep the directory private.
+
 - **Crash-safe by itself.** The database runs in PERSIST journal mode
   with a 1 MiB `journal_size_limit`: a rollback journal on a real file,
   which SQLite rolls back from on the next open after a crash.

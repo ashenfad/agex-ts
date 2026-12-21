@@ -14,12 +14,14 @@ import {
   type Profile,
   ReadOnlyError,
   Store,
+  type WorkerHandleFactory,
   type Workspace,
   hostFactory,
   typedHost,
   withCall,
   withStub,
 } from '../src/index'
+import { createWorkerHandle } from '../src/kernel/handle'
 import { BACKENDS, newKV, newStore } from './backends'
 
 const WORKER = new URL('../dist/worker.node.js', import.meta.url)
@@ -42,6 +44,56 @@ async function open(profile: Profile = {}, session = 's'): Promise<Workspace> {
 
 const tools = async (ws: Workspace): Promise<unknown[]> =>
   (await ws.log()).map((c) => c.info?.tool).reverse()
+
+describe('a host-managed worker', () => {
+  it('passes the script and target, reuses the handle and closes it', async () => {
+    const starts: unknown[] = []
+    let stops = 0
+    const factory: WorkerHandleFactory = async (url, target) => {
+      starts.push([url, target])
+      // Stand in for a browser bridge with a real worker running the same protocol.
+      const handle = await createWorkerHandle(WORKER, 'node')
+      return {
+        ...handle,
+        terminate() {
+          stops++
+          handle.terminate()
+        },
+      }
+    }
+    const worker = { target: 'browser' as const, url: '/worker.js', factory }
+    const ws = await open({ code: { worker } })
+    try {
+      const out = await ws.runCode("await fs.write('answer', '42')")
+      expect(out.error).toBeNull()
+      expect(out.commit).toBe(ws.head)
+      expect((await ws.runCode("return await fs.read('answer', 'utf8')")).value).toBe('42')
+      expect(starts).toEqual([['/worker.js', 'browser']])
+      expect(stops).toBe(0)
+    } finally {
+      await ws.close()
+    }
+    expect(stops).toBe(1)
+  })
+
+  it('fails closed on a rejected start and retries the factory on the next run', async () => {
+    let attempts = 0
+    const factory: WorkerHandleFactory = async () => {
+      if (++attempts === 1) throw new Error('bridge unavailable')
+      return createWorkerHandle(WORKER, 'node')
+    }
+    const ws = await open({ code: { worker: { url: WORKER, factory } } })
+    try {
+      const out = await ws.runCode("await fs.write('unexpected', 'fallback')")
+      expect(out.error?.message).toBe('bridge unavailable')
+      expect(await ws.files.exists('unexpected')).toBe(false)
+      expect((await ws.runCode('return 42')).value).toBe('42')
+      expect(attempts).toBe(2)
+    } finally {
+      await ws.close()
+    }
+  })
+})
 
 describe('running code', () => {
   it('captures the console, a returned value, and commits nothing for no change', async () => {

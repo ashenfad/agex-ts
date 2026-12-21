@@ -179,6 +179,15 @@ const result = await ws.runCode(`
   starts through a same-origin `blob:` module that imports it, which
   the browser allows where it refuses the script itself; it needs CORS
   from its host, as a CDN serves it.
+- **A host-managed worker.** Set `profile.code.worker.factory` to a
+  `WorkerHandleFactory` to supply the transport. A Node host running
+  code in a browser can pass `{ target: 'browser', url, factory }`.
+  The factory receives the worker script URL and resolved target and
+  returns a fresh `WorkerHandle` or a promise for one. Forward the
+  `Host2Worker` and `Worker2Host` messages unchanged. Deliver `ready`
+  and errors asynchronously after subscription, buffering early events.
+  The kernel reuses a live handle and terminates it on stop or close.
+  A failed start fails the run. The next run tries the factory again.
 - **`fetch('/path')`** reads the world's files with
   `profile.code.routeFetch`: true for every path (a miss goes to the
   network), a list of prefixes (a miss is a 404), or false (the

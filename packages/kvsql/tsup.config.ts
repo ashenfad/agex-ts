@@ -3,7 +3,7 @@ import { defineConfig } from 'tsup'
 export default defineConfig({
   // The client is the page's entry, and loads neither SQLite nor kvgit;
   // the worker is the default worker's.
-  entry: ['src/index.ts', 'src/client.ts', 'src/worker.ts'],
+  entry: ['src/index.ts', 'src/client.ts', 'src/worker.ts', 'src/node.ts'],
   format: ['esm'],
   dts: true,
   sourcemap: true,

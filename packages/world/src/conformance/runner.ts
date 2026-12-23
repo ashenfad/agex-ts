@@ -361,6 +361,15 @@ export async function runScenario(
       if (table !== null && row?.state === 'running') await table.kill(row.id)
       return ended(event.text)
     }
+    if (event.what === 'schedule_wake' || event.what === 'schedule_failure') {
+      await session.inbox.putSchedule(event.text, {
+        origin: 'check',
+        fire: `check/${event.what}/${event.text}`,
+        label: event.what === 'schedule_failure' ? 'ws-cron' : 'ws-wake',
+        command: 'python check.py | ws-wake -',
+      })
+      return
+    }
     if (delegates !== null) return delegates.fire(event, session, helper as Sessions)
     if (event.what === 'cancel') session.cancel()
     else if (event.what === 'queue_note') await session.inbox.put(event.text)

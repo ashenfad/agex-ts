@@ -29,6 +29,7 @@ describe("nontainer's harness corpus on agex-ts", () => {
       'a-cancel-settles-what-was-delivered',
       'a-note-after-the-last-tool-waits-for-the-next-turn',
       'a-note-rides-the-next-tool-result-once',
+      'fire-notes-open-the-next-turn-with-their-source',
       'a-fold-stays-in-force-without-another-summary',
       'a-request-over-budget-folds-the-earlier-turns',
       'a-second-fold-takes-in-the-first',

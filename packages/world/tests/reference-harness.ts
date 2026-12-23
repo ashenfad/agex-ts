@@ -98,7 +98,12 @@ export class ReferenceSession implements HarnessSession {
 
   async turn(prompt: string): Promise<TurnEvent[]> {
     const turn = await this.#begin()
-    return this.#run(turn, [{ role: 'user', text: prompt }])
+    // held notes (a schedule's) go first, in a message of their own
+    const held = await turn.opening({ woken: false })
+    return this.#run(turn, [
+      ...(held === null ? [] : [{ role: 'user' as const, text: held.text }]),
+      { role: 'user', text: prompt },
+    ])
   }
 
   /** A woken turn: it opens with what is waiting to be delivered. */

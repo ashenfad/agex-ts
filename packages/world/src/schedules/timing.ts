@@ -168,6 +168,41 @@ function shortestGap(cron: Cron, zone: ScheduleZone): number {
   return gap
 }
 
+// UTC year 10000, past what a time here can spell.
+const END = lastDay + DAY
+
+/** Elapsed intervals from `since`: the first is due one period after it.
+ * `resumed` excludes the slots up to it and keeps the grid. A file with
+ * no `since` has no grid, so nothing is due. */
+export function elapsedTiming(
+  seconds: number,
+  since: number | null,
+  resumed: number | null,
+): ScheduleTiming {
+  function slot(instant: number, forward: boolean): number | null {
+    if (since === null) return null
+    // Estimate the index, then compare the slot itself: a difference of
+    // two floats can round a just-early time up.
+    let index = Math.max(0, Math.floor((instant - since) / seconds))
+    if (index > 0 && since + index * seconds > instant) index--
+    else if (since + (index + 1) * seconds <= instant) index++
+    if (forward) index++
+    const due = since + index * seconds
+    return index > 0 && due < END ? due : null
+  }
+  const previousAt = (instant: number) => {
+    const due = slot(instant, false)
+    return due !== null && resumed !== null && due <= resumed ? null : due
+  }
+  return {
+    at: null,
+    shortestGapSeconds: seconds,
+    previousAt,
+    nextAfter: (instant) => slot(Math.max(instant, resumed ?? instant), true),
+    matches: (instant) => previousAt(instant) === instant,
+  }
+}
+
 // Keep the cycle scan off the path of repeated reads of the same definition.
 const gaps = new Map<string, number>()
 

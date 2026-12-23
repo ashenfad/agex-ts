@@ -787,8 +787,10 @@ start with `key=value` set options.
 0 9 * * MON-FRI cat report.txt
 ```
 
-Use five cron fields, `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`
-or a one-shot such as `@at 2026-12-11T09:00:17`. The default zone is UTC.
+Use five cron fields, `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`,
+an elapsed interval such as `@every 7m` (at least `1m`) or a one-shot such
+as `@at 2026-12-11T09:00:17`. The default zone is UTC. An interval counts
+from `since`: the first run is one period later, whatever the calendar says.
 Times and durations on a spec are in seconds. A recurring timeout defaults
 to 90% of the shortest gap. A gap under an hour requires `writes=true`
 for `canWrite`. One-shots allow writes and default to a one-hour timeout
@@ -801,7 +803,8 @@ In its home it is `active` unless `paused=true`. A home requires `since`.
 To adopt a validated file, commit the text returned by
 `adoptSchedule(text, newSession, Date.now() / 1000)`. This resets the
 home and start time, clears the pause and keeps ordinary comments and
-the command. The host decides when to run work.
+the command. An `@every` schedule keeps its `since`, so its runs stay on
+the same grid, and `resumed=` records when to start again. The host decides when to run work.
 
 ### Managing schedules from the terminal
 
@@ -831,6 +834,10 @@ print only actionable output. Empty input to `ws-wake -` sends no note.
   `ws-at` addition removes this session's completed or expired one-shots.
   One-shots and schedules at least an hour apart can write files by
   default. For shorter gaps, pass `--writes` to allow file changes.
+- `--every 7m` runs at elapsed intervals from creation and is stored as
+  `@every 7m`. Added at 09:03, it first runs at 09:10. Editing the interval
+  keeps the starting point, and resuming skips the runs missed while
+  paused. To follow the clock instead, use fields such as `*/5 * * * *`.
 - For a bounded check, use
   `ws-cron add --every 5m --until +2h 'run-ts check.ts | ws-wake -'`.
   `--until` also accepts an absolute `ws-at` time such as
@@ -842,7 +849,7 @@ print only actionable output. Empty input to `ws-wake -` sends no note.
   `done` and keep the file and history. Edit the cutoff to extend a job.
   Pausing and resuming preserve it. Manual runs and previews still work.
 - `ws-cron next NAME` shows the name, zone and state of the working
-  definition, then up to three future calendar times in that zone.
+  definition, then up to three future times in that zone.
   Use `-n N` for 1 to 100 times. Recurring previews start strictly after
   both now and `since`. A one-shot shows only its future time. A dash
   means there are no remaining times. Previewing never runs the command.

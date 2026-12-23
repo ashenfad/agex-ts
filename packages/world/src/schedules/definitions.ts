@@ -1,8 +1,8 @@
 /** One workspace cron file. All times and durations are in seconds. */
 import { sha256Hex } from '../media'
 import { checkSessionName, isSessionName } from '../names'
-import { type ScheduleTiming, parseScheduleTiming } from './timing'
-import { ScheduleZone, parseTime } from './zone'
+import { type ScheduleTiming, elapsedTiming, parseScheduleTiming } from './timing'
+import { DAY, ScheduleZone, parseTime } from './zone'
 
 /** Host policy for the exact committed revision, or null to permit it. */
 export type ScheduleHold = (
@@ -17,6 +17,11 @@ export interface ScheduleSpec extends ScheduleTiming {
   readonly since: number | null
   /** Exclusive cutoff for automatic starts, in Unix seconds. */
   readonly until: number | null
+  /** The period of an `@every` schedule, whose slots count from `since`. */
+  readonly every: number | null
+  /** When an `@every` schedule was last resumed or adopted. Slots up to
+   * then are skipped. */
+  readonly resumed: number | null
   readonly when: string
   readonly command: string
   readonly tz: string
@@ -34,6 +39,7 @@ export interface ScheduleSpec extends ScheduleTiming {
 const keys = new Set([
   'home',
   'since',
+  'resumed',
   'until',
   'tz',
   'notify',
@@ -53,6 +59,17 @@ export function duration(value: string): number {
   )
   if (!Number.isSafeInteger(total)) throw new RangeError('duration exceeds safe integer seconds')
   return total
+}
+
+/** Python's datetime range, in seconds. */
+const LONGEST = 3_652_059 * DAY
+
+/** The period of `@every DURATION`, for both the file and `--every`. */
+export function interval(value: string): number {
+  const seconds = duration(value)
+  if (seconds < 60) throw new RangeError('minimum interval is 1m')
+  if (seconds >= LONGEST) throw new RangeError('interval outside timestamp range')
+  return seconds
 }
 
 function flag(options: Map<string, string>, key: string): boolean {
@@ -92,7 +109,7 @@ function parts(contents: string) {
   }
   const [line] = commands
   if (!line || commands.length !== 1) throw new RangeError('expected one schedule line')
-  const fields = line.match(/^@at(?:\s|$)/) ? 2 : line.startsWith('@') ? 1 : 5
+  const fields = line.match(/^@(?:at|every)(?:\s|$)/) ? 2 : line.startsWith('@') ? 1 : 5
   const words = line.split(/\s+/, fields)
   let offset = 0
   for (const word of words) offset = line.indexOf(word, offset) + word.length
@@ -133,11 +150,16 @@ export async function parseSchedule(
   const tz = options.get('tz') ?? 'UTC'
   if (!when.startsWith('@at ') && options.has('late'))
     throw new RangeError('late applies only to @at')
-  const timing = parseScheduleTiming(when, tz)
+  const zone = new ScheduleZone(tz)
+  const cutoff = options.get('resumed')
+  const resumed = cutoff === undefined ? null : parseTime(cutoff, new ScheduleZone('UTC'))
+  const every = when.startsWith('@every ') ? interval(when.slice('@every '.length)) : null
+  const timing =
+    every === null ? parseScheduleTiming(when, tz) : elapsedTiming(every, since, resumed)
   const end = options.get('until')
   if (end !== undefined && timing.at !== null)
     throw new RangeError('until applies only to recurring schedules')
-  const until = end === undefined ? null : parseTime(end, new ScheduleZone(tz))
+  const until = end === undefined ? null : parseTime(end, zone)
   const gap = timing.shortestGapSeconds
   const limit = options.get('timeout')
   const timeout =
@@ -152,6 +174,8 @@ export async function parseSchedule(
     home,
     since,
     until,
+    every,
+    resumed,
     when,
     command,
     tz,
@@ -177,15 +201,17 @@ export function nextNominal(spec: ScheduleSpec, now: number) {
   return due !== null && expired(spec, due) ? null : due
 }
 
-/** Rewrite a validated schedule for adoption or resume. The caller commits it. */
+/** Rewrite a validated schedule for adoption or resume. The caller commits it.
+ * An `@every` schedule keeps its `since`, so its slots stay on their grid. */
 export function adoptSchedule(contents: string, home: string, since: number): string {
-  const { options, lines } = parts(contents)
+  const { options, when, lines } = parts(contents)
   options.set('paused', 'false')
   options.set('home', checkSessionName(home))
   const date = new Date(since * 1000)
   if (!(date.getUTCFullYear() >= 1 && date.getUTCFullYear() <= 9999))
     throw new RangeError('since needs a Unix timestamp in years 1 to 9999')
-  options.set('since', `${date.toISOString().slice(0, 19)}Z`)
+  const anchored = when.startsWith('@every ') && options.has('since')
+  options.set(anchored ? 'resumed' : 'since', `${date.toISOString().slice(0, 19)}Z`)
   return serialize(options, lines)
 }
 

@@ -3,6 +3,7 @@ import { basename } from '../path'
 import {
   type ScheduleSpec,
   duration,
+  interval,
   lineBreak,
   nextNominal,
   parseSchedule,
@@ -28,16 +29,6 @@ export function localTime(seconds: number, zone = new ScheduleZone('UTC')) {
   const minutes = Math.abs(offset) / 60
   const part = (n: number) => String(Math.floor(n)).padStart(2, '0')
   return `${time}${offset > 0 ? '+' : '-'}${part(minutes / 60)}:${part(minutes % 60)}`
-}
-
-function interval(value: string) {
-  const n = duration(value)
-  if (n === 7 * DAY) return '@weekly'
-  if (n === DAY) return '@daily'
-  if (n === 3600) return '@hourly'
-  if (n > 0 && n % 60 === 0 && 3600 % n === 0) return `*/${n / 60} * * * *`
-  if (n > 3600 && n % 3600 === 0 && DAY % n === 0) return `0 */${n / 3600} * * *`
-  throw new RangeError(`cron cannot express an even interval of '${value}', specify WHEN`)
 }
 
 function scriptName(command: string) {
@@ -84,7 +75,7 @@ function parseAdd(args: string[], once: boolean) {
   const command = raw.trim()
   if (!command || command.startsWith('#') || lineBreak.test(raw))
     throw new Usage('give one nonempty command line in quotes')
-  return { opts, command, when: every ? interval(every) : (args[0] as string) }
+  return { opts, command, when: every ? `@every ${every}` : (args[0] as string) }
 }
 
 function span(total: number) {
@@ -134,7 +125,8 @@ export async function definition(
     when = input.trim().split(/\s+/).join(' ')
     if (when.startsWith('@at')) throw new RangeError('use ws-at for a one-shot')
     // Validate WHEN on its own so an extra field cannot become part of COMMAND.
-    parseScheduleTiming(when, tz)
+    if (when.startsWith('@every ')) when = `@every ${span(interval(when.slice(7)))}`
+    else parseScheduleTiming(when, tz)
     const until = opts.get('until')
     if (until !== undefined) opts.set('until', localTime(future(until, '--until')))
     suggested = scriptName(command)

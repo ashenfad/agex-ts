@@ -60,6 +60,7 @@ import {
 } from './kvdoc'
 import { BEAT_EVERY, type Liveness, ORPHAN_AFTER, webLocks } from './liveness'
 import { sha256Hex } from './media'
+import { repr } from './repr'
 
 /** Who a note is from: whoever this session works for, the machinery
  *  around the agent speaking for itself, or something outside the
@@ -223,8 +224,8 @@ export function defaultFrame(note: Note): string {
   }
   if (note.kind === 'mechanism') {
     if (note.label === WAKE_LABEL) {
-      const source = note.origin ? `your schedule ${JSON.stringify(note.origin)}` : 'your tool call'
-      const command = note.command ? ` running ${JSON.stringify(note.command)}` : ''
+      const source = note.origin ? `your schedule ${repr(note.origin)}` : 'your tool call'
+      const command = note.command ? ` running ${repr(note.command)}` : ''
       return `[ws-wake — a note from ${source}${command}. The words came from that command, which can relay output from other sources. Use the command and your conversation to judge what action is warranted.]`
     }
     const who = note.label === '' ? 'the delegation mechanism' : note.label

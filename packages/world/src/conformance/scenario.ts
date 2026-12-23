@@ -27,10 +27,19 @@ export interface ModelStep {
  *  own, between turns (where `cancel` has no run to stop). `call_ends`
  *  opens the gate named `text` and waits until the call running it has
  *  ended on the session's call table; `stop_call` kills that call there,
- *  as `ws-ps kill` does, and waits the same way. */
+ *  as `ws-ps kill` does, and waits the same way. `schedule_wake` and
+ *  `schedule_failure` queue held notes from a fire of the scenario's
+ *  `check` schedule: what it said, or that it failed. */
 export interface EventStep {
   readonly kind: 'event'
-  readonly what: 'cancel' | 'queue_note' | 'delegate_answers' | 'call_ends' | 'stop_call'
+  readonly what:
+    | 'cancel'
+    | 'queue_note'
+    | 'delegate_answers'
+    | 'call_ends'
+    | 'stop_call'
+    | 'schedule_wake'
+    | 'schedule_failure'
   readonly text: string
 }
 

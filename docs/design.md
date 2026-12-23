@@ -28,7 +28,8 @@ them.
   agex's shape corpus are generated JSON, written so TypeScript could
   run them: the world runs the first, agex-ts the second. kvgit and
   termish take golden fixtures from Python the same way. A Python change
-  that moves them is a TypeScript change too.
+  that moves them is a TypeScript change too. CI warns when nontainer's have
+  moved (`packages/world/scripts/sync-corpus.mjs`).
 - **Parity goes both ways.** Where TypeScript was ahead (sync, the
   GitHub transport, termish's abort signal and output cap) it kept the
   lead.

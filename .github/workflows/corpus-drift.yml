@@ -1,0 +1,40 @@
+name: Corpus drift
+
+# Warns, without failing, when the corpora copied from nontainer are
+# behind its main. On a schedule too: nontainer moves whether or not
+# anything is pushed here.
+on:
+  pull_request:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nontainer:
+    name: Compare with nontainer's main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ashenfad/nontainer
+          ref: main
+          path: nontainer
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # Exit code 3 is a stale copy, reported as a warning annotation. Any
+      # other failure means the check itself is broken, and fails the job.
+      - name: Compare
+        run: node packages/world/scripts/sync-corpus.mjs --check nontainer HEAD || [ $? -eq 3 ]

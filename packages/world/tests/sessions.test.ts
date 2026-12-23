@@ -49,7 +49,7 @@ import {
 } from '../src/index'
 import { answerOutput, listing } from '../src/ws-sessions'
 import { newKV } from './backends'
-import vectors from './sessions-output.json'
+import vectors from './sessions-corpus/output.json'
 
 const WORKER = new URL('../dist/worker.node.js', import.meta.url)
 
@@ -161,7 +161,7 @@ class Held implements SessionRunner {
   }
 }
 
-// Mirrored from nontainer/conformance/sessions/output.json. The CLI uses
+// Synced from nontainer/conformance/sessions/output.json. The CLI uses
 // Unix seconds even though the SDK stores milliseconds.
 describe('ws-sessions', () => {
   it.each(vectors.cases)('shared output contract: $status $text', (test) => {

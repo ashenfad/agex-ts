@@ -15,6 +15,8 @@
       "**/src/conformance/*.schema.json",
       "**/tests/wsgit-corpus/*.json",
       "**/tests/traces-corpus/*.json",
+      "**/tests/schedules-corpus/*.json",
+      "**/tests/sessions-corpus/*.json",
       "**/tests/difflib-golden.json"
     ]
   },

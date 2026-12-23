@@ -1503,8 +1503,18 @@ stand-in, and whether its end was told in a note that opens as
 can be acts between turns, and a woken turn runs through the
 session's `wake`.
 
-The same script syncs nontainer's ws-git scripts and trace cases into
-`tests/`, which the ws-git verb and the trace renderer replay.
+The same script syncs every other corpus nontainer shares into `tests/`:
+its ws-git scripts, trace cases, schedule cases and delegate output.
+`nontainer.commit` records the commit they came from.
+
+```sh
+node scripts/sync-corpus.mjs ../../../nontainer          # its origin/main
+node scripts/sync-corpus.mjs --check ../../../nontainer  # only compare
+```
+
+CI makes the same check every day and on each pull request, and warns when
+nontainer's `main` has moved ahead. Never edit a synced file to make a test
+pass. Skip the case in the test instead, and say why there.
 
 ## Layout
 

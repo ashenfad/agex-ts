@@ -1207,8 +1207,8 @@ await ws.files.attach('analyst', 'an', { trace: true, since: 'analyst@a3f9c2e' }
 ```
 
 The agent's spelling is `ws-git worktree add --trace [--since <ref>] an
-analyst`, and `ws-git show analyst:.trace/index.md` reads one file with
-nothing mounted.
+analyst`. With nothing mounted, `ws-git ls analyst .trace/runs` lists the
+runs and `ws-git show analyst:.trace/index.md` reads one file.
 
 - **The files:** `README.md` (whose conversation, at which commit),
   `index.md` (one line per run: status, time, calls, errors, files,
@@ -1285,10 +1285,22 @@ give it in the profile, and the shell has it.
 import { wsGit } from '@agex-ts/world'
 const ws = await store.open('main', { profile: { commands: { 'ws-git': wsGit } } })
 await ws.terminal('ws-git status')
-// stage/add, unstage, reset, commit, status, diff, log, show, checkout,
-// tag, stash, branch, merge, revert, cherry-pick, worktree,
+// stage/add, unstage, reset, commit, status, diff, log, show, ls,
+// checkout, tag, stash, branch, merge, revert, cherry-pick, worktree,
 // sparse-checkout, help
 ```
+
+To read another session, list its files and then print the one you need.
+The terminal's description teaches both:
+
+```sh
+ws-git ls -r analyst              # every file, at its last commit
+ws-git ls analyst@3c1e9a0 app     # one directory, at one commit
+ws-git show analyst:app/index.html
+```
+
+`ws-git ls-tree` is the same verb, and `<ref>:<dir>` works too. Listing
+reads names only.
 
 It is a port of nontainer's `ws-git`, and prints what it prints, word
 for word: `tests/wsgit-corpus/` holds nontainer's recorded scripts

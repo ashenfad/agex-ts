@@ -2218,7 +2218,8 @@ export class Workspace {
    * asks which runs are new: that walks both histories now. The trace
    * reads every run at that commit, which the source parses (a body it
    * can't read is left out), and the branch's history, for what each
-   * run changed.
+   * run changed. With `namesOnly`, for a listing, the history isn't read,
+   * and `changed.md` wouldn't say what a run changed.
    *
    * @throws WorldError for a conversation written by a harness the
    *   store has no trace source for.
@@ -2227,6 +2228,7 @@ export class Workspace {
     from: { commit: string; label: string },
     root: string,
     since: { commit: string; label: string } | null = null,
+    namesOnly = false,
   ): Promise<{ fs: TraceFS; runs: number; new: number | null } | null> {
     const repo = this.store.repo
     const snapshot = await repo.snapshot({ commit: from.commit })
@@ -2247,7 +2249,7 @@ export class Workspace {
         ? new Set<string>()
         : await this.#newSince(index.runs, walked, since)
     const load = async (): Promise<LoadedTrace> => {
-      const commits = walked ?? (await this.#oldestFirst(from.commit))
+      const commits = namesOnly ? [] : (walked ?? (await this.#oldestFirst(from.commit)))
       const bodies = await readRuns(snapshot, index.runs)
       const runs: TraceRun[] = []
       for (const id of index.runs) {

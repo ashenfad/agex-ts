@@ -32,8 +32,9 @@ const help = {
        ws-cron log NAME [-n N] [--failed]
        ws-cron run NAME | pause NAME | resume NAME | rm NAME
 
-Use five cron fields or a macro like @hourly. Quote WHEN and COMMAND
-separately. Single quotes defer $CRON_DUE and $CRON_FIRE until the run.
+Use five cron fields or a macro like @hourly. Use --every 7m for elapsed
+intervals from creation (minimum 1m, stored as @every 7m). Quote WHEN and
+COMMAND separately. Single quotes defer $CRON_DUE and $CRON_FIRE until the run.
 Options: --name NAME --tz ZONE --notify fail|none --overlap skip --timeout DURATION --writes
 Use --until +2h or --until 2026-12-24T17:00 to stop automatic starts
 at that time, including catch-up. Running commands can finish.
@@ -41,7 +42,7 @@ Runs at least an hour apart may write files by default. More frequent
 runs have read-only files unless you pass --writes.
 ls lists all schedules. ws-at -l lists only one-shots. The next successful
 add with either command removes completed or expired one-shots.
-next previews calendar times (default 3, -n 1..100) even while paused,
+next previews upcoming times (default 3, -n 1..100) even while paused,
 held or copied. It never runs the command. Check the state and zone.
 Use run-ts check.ts | ws-wake - to send a note only when a check prints text.
 run tests the command with pipefail and discards files and notes. External

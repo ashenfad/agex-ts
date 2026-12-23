@@ -53,7 +53,8 @@ it('describes only installed commands and commits the working definitions with t
   expect(commit).toBe(out.commit)
   expect(specs.get('check')).toMatchObject({
     command: 'run-ts scripts/check.ts',
-    when: '*/5 * * * *',
+    when: '@every 5m',
+    every: 300,
     home: 'main',
     timeout: 270,
     canWrite: false,
@@ -70,7 +71,10 @@ it('describes only installed commands and commits the working definitions with t
 it.each([
   ['ws-at +20m echo hello', 'quote the command'],
   ["ws-cron add '0 * * * * *' 'echo hi'", 'five fields'],
-  ["ws-cron add --every 7m 'echo hi'", 'cannot express'],
+  ["ws-cron add --every 59s 'echo hi'", 'minimum interval is 1m'],
+  ["ws-cron add '@every 10s' 'echo hi'", 'minimum interval is 1m'],
+  ["ws-cron add --every 999999w 'echo hi'", 'outside timestamp range'],
+  ["ws-cron add --every soon 'echo hi'", 'invalid duration'],
   ["ws-cron add --name ../outside @daily 'echo hi'", 'invalid schedule name'],
   ['ws-cron rm ../outside', 'invalid schedule name'],
   ["ws-cron add --notify 'fail writes=true' @hourly 'echo hi'", 'single value'],
@@ -88,6 +92,29 @@ it.each([
   expect(out.stderr).toContain(reason)
   expect(await ws.files.exists('cron')).toBe(false)
   expect(ws.head).toBe(head)
+})
+
+it('counts --every from creation and keeps its slots through a pause and an edit', async () => {
+  now += 120 // 08:02, off every calendar boundary
+  const start = now
+  const add = await ws.terminal("ws-cron add --name watch --every 5m 'echo ok'")
+  expect(add.stdout).toContain('2026-12-11T08:07:00Z (in 5m)')
+  expect(await ws.files.readText('cron/watch.cron')).toContain('\n@every 5m  echo ok')
+  await ws.terminal('ws-cron pause watch')
+  now += 321
+  expect((await ws.terminal('ws-cron resume watch')).stdout).toContain('resumed')
+  const resumed = (await snapshot()).specs.get('watch')
+  expect(resumed).toMatchObject({ since: start, resumed: now, state: 'active' })
+  // the slot at 08:07 came while it was paused
+  expect(resumed?.previousAt(now)).toBeNull()
+  expect(resumed?.nextAfter(now)).toBe(start + 600)
+  const text = await ws.files.readText('cron/watch.cron')
+  await ws.files.write('cron/watch.cron', text.replace('@every 5m', '@every 7m'))
+  expect((await snapshot()).specs.get('watch')?.nextAfter(now)).toBe(start + 420)
+  await ws.terminal("ws-cron add --name wall '*/5 * * * *' 'echo ok'")
+  expect((await ws.terminal('ws-cron next wall')).stdout).toContain('08:10:00Z')
+  await ws.terminal("ws-cron add --name long '@every  90m' 'echo ok'")
+  expect((await snapshot()).specs.get('long')).toMatchObject({ when: '@every 1h30m', every: 5400 })
 })
 
 it('resolves --until once, preserving it on resume and retaining expired checks', async () => {

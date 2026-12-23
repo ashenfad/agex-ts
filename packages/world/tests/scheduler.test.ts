@@ -75,6 +75,29 @@ it('skips catch-up when reopened at or after the exclusive end', async () => {
   await clock.close()
 })
 
+it('runs an elapsed interval on its own grid, before and after a resume', async () => {
+  const { ws } = await setup()
+  const file = (options: string) =>
+    ws.files.write(
+      'cron/poll.cron',
+      `# home=main since=2026-01-01T00:02Z ${options}\n@every 7m echo ok\n`,
+    )
+  await file('')
+  const clock = new Scheduler([ws])
+  const fired = async (now: number) => (await clock.tick(now)).map((f) => [f.name, f.due - due])
+  expect(await fired(due + 120)).toEqual([])
+  expect(await fired(due + 539)).toEqual([])
+  expect(await fired(due + 540)).toEqual([['poll', 540]])
+  expect(await fired(due + 541)).toEqual([])
+  // paused over the slot at 00:16, resumed at 00:17
+  await file('paused=true')
+  expect(await fired(due + 960)).toEqual([])
+  await file('resumed=2026-01-01T00:17Z')
+  expect(await fired(due + 1020)).toEqual([])
+  expect(await fired(due + 1380)).toEqual([['poll', 1380]])
+  await clock.close()
+})
+
 it('rechecks the cutoff after a delayed admission and a concurrent edit', async () => {
   const { ws } = await setup()
   const now = vi.spyOn(Date, 'now').mockReturnValue(due * 1000)

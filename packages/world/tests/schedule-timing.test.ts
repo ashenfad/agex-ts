@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseScheduleTiming } from '../src/schedules/timing'
+import { elapsedTiming, parseScheduleTiming } from '../src/schedules/timing'
 import { cases } from './schedules-corpus/timing.json'
 
 const utc = (text: string) => Date.parse(text) / 1000
@@ -70,6 +70,37 @@ describe('calendar boundaries', () => {
     expect(timing.previousAt(utc('0001-01-01T00:00:00Z'))).toBe(utc('0001-01-01T00:00:00Z'))
     expect(timing.nextAfter(utc('9999-01-01T00:00:00Z'))).toBeNull()
     expect(parseScheduleTiming('@weekly').previousAt(utc('0001-01-01T00:00:00Z'))).toBeNull()
+  })
+})
+
+describe('elapsed intervals', () => {
+  const since = utc('2026-03-08T06:55:00Z')
+
+  it('starts one period after since and lands on exact slots', () => {
+    const timing = elapsedTiming(420, since, null)
+    expect(timing).toMatchObject({ at: null, shortestGapSeconds: 420 })
+    expect(timing.nextAfter(since - 1e6)).toBe(since + 420)
+    expect(timing.previousAt(since + 419.999)).toBeNull()
+    expect(timing.previousAt(since + 420)).toBe(since + 420)
+    expect(timing.nextAfter(since + 420)).toBe(since + 840)
+    expect(timing.matches(since + 840)).toBe(true)
+    expect(timing.matches(since)).toBe(false)
+    expect(timing.nextAfter(since + 420 * 1e6 + 1)).toBe(since + 420 * (1e6 + 1))
+  })
+
+  it('skips the slots up to resumed, keeping the grid', () => {
+    const timing = elapsedTiming(420, since, since + 840)
+    expect(timing.previousAt(since + 1259)).toBeNull()
+    expect(timing.nextAfter(since)).toBe(since + 1260)
+    expect(timing.matches(since + 420)).toBe(false)
+    expect(timing.matches(since + 1260)).toBe(true)
+  })
+
+  it('has no slot without since, or past the calendar', () => {
+    const loose = elapsedTiming(420, null, null)
+    expect(loose.nextAfter(since)).toBeNull()
+    expect(loose.previousAt(since)).toBeNull()
+    expect(elapsedTiming(420, since, null).nextAfter(utc('9999-12-31T23:59:00Z'))).toBeNull()
   })
 })
 

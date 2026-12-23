@@ -1,5 +1,18 @@
 # agex-ts
 
+## 0.16.0
+
+### Minor Changes
+
+- **Requires `@agex-ts/world` 0.11:** `ws-cron add --every` now counts from creation, not the clock, and agents can list another session's files with `ws-git ls -r`. agex-ts itself doesn't change.
+
+### Patch Changes
+
+- Updated dependencies [8a8b5ed]
+- Updated dependencies [d98ff8a]
+- Updated dependencies [746a0a4]
+  - @agex-ts/world@0.11.0
+
 ## 0.15.2
 
 ### Patch Changes

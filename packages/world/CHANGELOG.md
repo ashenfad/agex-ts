@@ -1,5 +1,20 @@
 # @agex-ts/world
 
+## 0.11.0
+
+### Minor Changes
+
+- 8a8b5ed: **Breaking: `ws-cron add --every` counts from creation, not the clock:** `--every 5m` at 09:02 first runs at 09:07, and any interval of at least a minute works, such as `7m` or `90m`. It is stored as `@every 5m`. Files that already hold five cron fields or a macro run as before. To follow the clock, give those fields: `'*/5 * * * *'` or `@daily`.
+
+  `ScheduleSpec` gains `every` and `resumed`. Resuming or adopting an `@every` schedule keeps its `since` and writes `resumed=`, so `adoptSchedule` no longer moves `since` for one.
+
+### Patch Changes
+
+- d98ff8a: **The harness corpus covers schedule notes:** the runner queues them with the `schedule_wake` and `schedule_failure` events, so a harness must open its next turn with them. The `ws-wake` frame now quotes the schedule and command in single quotes, as nontainer does.
+- 746a0a4: **`ws-git ls [-r] <ref> [<dir>]` lists the files at a state:** another session, one of its commits, a tag, or its conversation under `.trace`. `ls-tree` is an alias. A listing reads names, not files. The terminal's description shows `ws-git ls -r SESSION` beside `ws-git show SESSION:PATH`.
+
+  A merge refused over uncommitted work now says that `ws-git checkout` also discards uncommitted files that schedules wrote.
+
 ## 0.10.2
 
 ### Patch Changes

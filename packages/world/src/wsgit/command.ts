@@ -32,6 +32,7 @@ import { FILE_PREFIX, GIT_KEY, VIEW_KEY } from '../layout'
 import { normalize, resolve } from '../path'
 import { type CommandFactory, commandFactory } from '../profile'
 import { repr } from '../repr'
+import type { TraceFS } from '../traces'
 import { parseView } from '../views'
 import type { Attachment, Workspace } from '../workspace'
 import { splitLinesKeepEnds, unifiedDiff } from './difflib'
@@ -224,7 +225,7 @@ class Verb {
  *  wsGit}`): the agent's git over its session and its neighbours. */
 export const wsGit: CommandFactory = commandFactory(({ ws }) => makeWsGit(ws), {
   description:
-    "the agent's git over this session and its neighbours: ws-git (stage|add|unstage|commit|reset|status|diff|log|show|checkout|tag|stash|branch|merge|revert|cherry-pick|worktree|sparse-checkout) [...]; ws-git help for the whole surface",
+    "the agent's git over this session and its neighbours: ws-git (stage|add|unstage|commit|reset|status|diff|log|show|ls|ls-tree|checkout|tag|stash|branch|merge|revert|cherry-pick|worktree|sparse-checkout) [...]; ws-git help for the whole surface. List a session's files recursively with `ws-git ls -r SESSION`. Read a file with `ws-git show SESSION:PATH`.",
 })
 
 function makeWsGit(ws: Workspace): CommandHandler {
@@ -278,6 +279,9 @@ function dispatch(v: Verb, verb: string, rest: string[]): Promise<Out> {
       return log(v, rest)
     case 'show':
       return showVerb(v, rest)
+    case 'ls':
+    case 'ls-tree':
+      return ls(v, verb, rest)
     case 'checkout':
       return checkout(v, rest)
     case 'tag':
@@ -1038,6 +1042,62 @@ async function tagCommit(v: Verb, session: string, part: string): Promise<string
   return tagged
 }
 
+/** `ls [-r] <ref> [<dir>]`: the names under one directory at one state,
+ *  read as `show <ref>:<dir>` reads it, trace included. */
+async function ls(v: Verb, verb: string, rest: string[]): Promise<Out> {
+  const args = rest.filter((arg) => arg !== '--name-only' && arg !== '-r')
+  const [word = '', dir] = args
+  if (args.length < 1 || args.length > 2 || args.some((arg) => arg.startsWith('-'))) {
+    return usage(verb, `${verb} takes a ref and an optional directory.`)
+  }
+  const colon = word.indexOf(':')
+  const ref = colon < 0 ? word : word.slice(0, colon)
+  if (ref === '' || (colon >= 0 && dir !== undefined)) {
+    return usage(verb, 'Use <ref> [<dir>] or <ref>:<dir>.')
+  }
+  const path = dir ?? (colon < 0 ? '' : word.slice(colon + 1))
+  return listPath(v, ref, path, rest.includes('-r'))
+}
+
+async function listPath(v: Verb, ref: string, path: string, recursive: boolean): Promise<Out> {
+  const read = await refForRead(v, ref)
+  const target = refPath(v, path)
+  const inside = inTrace(v, target)
+  if (inside !== null && read.session !== v.ws.session) {
+    const fs = await traceOf(v, read, inside, ref, path, true)
+    if (fs !== null) {
+      writeNames(v, await traceNames(fs, inside, recursive))
+      return
+    }
+  }
+  const paths = await v.git.pathsAt(read.commit)
+  if (paths.has(target)) throw new Refusal(`${ref}:${path} is a file. Read it with ws-git show.`)
+  const names = namesUnder(paths, target, recursive)
+  if (names.length === 0 && target !== normalize(v.ws.root)) {
+    throw await noSuchPath(v, read, inside, ref, path)
+  }
+  writeNames(v, names)
+  return
+}
+
+function writeNames(v: Verb, names: readonly string[]): void {
+  if (names.length > 0) v.write(`${names.join('\n')}\n`)
+}
+
+/** The names under a directory, sorted: its own entries, a directory's
+ *  ending in `/`, or with `recursive` every file below it. */
+function namesUnder(paths: Iterable<string>, dir: string, recursive = false): string[] {
+  const prefix = `${dir.replace(/\/+$/, '')}/`
+  const names = new Set<string>()
+  for (const held of paths) {
+    if (!held.startsWith(prefix)) continue
+    const rest = held.slice(prefix.length)
+    const slash = rest.indexOf('/')
+    names.add(recursive || slash < 0 ? rest : rest.slice(0, slash + 1))
+  }
+  return [...names].sort()
+}
+
 async function showPath(v: Verb, ref: string, path: string): Promise<Out> {
   if (ref === '') {
     return usage(
@@ -1071,27 +1131,28 @@ async function showPath(v: Verb, ref: string, path: string): Promise<Out> {
     v.write(text)
     return
   }
-  const prefix = `${target.replace(/\/+$/, '')}/`
-  const entries = new Set<string>()
-  for (const held of files.keys()) {
-    if (!held.startsWith(prefix)) continue
-    const rest = held.slice(prefix.length)
-    const slash = rest.indexOf('/')
-    entries.add(slash < 0 ? rest : rest.slice(0, slash + 1))
-  }
-  if (entries.size === 0) {
-    let hint = ''
-    if (!ref.includes('@') && (ref === v.ws.session || (await v.isSession(ref)))) {
-      hint = ` (a session reads at its last ws-git commit; ws-git log ${ref} --all lists every commit it holds)`
-    }
-    if (inside !== null && read.session === v.ws.session) {
-      hint =
-        " (.trace/ reads another session's conversation, or a store tag's; this session's own is not shown as a trace)"
-    }
-    throw new Refusal(`path ${repr(path)} does not exist in ${repr(ref)}${hint}`)
-  }
-  v.write(`tree ${spelled}\n\n${[...entries].sort().join('\n')}\n`)
+  const names = namesUnder(files.keys(), target)
+  if (names.length === 0) throw await noSuchPath(v, read, inside, ref, path)
+  v.write(`tree ${spelled}\n\n${names.join('\n')}\n`)
   return
+}
+
+async function noSuchPath(
+  v: Verb,
+  read: { session: string | null },
+  inside: string | null,
+  ref: string,
+  path: string,
+): Promise<Refusal> {
+  let hint = ''
+  if (!ref.includes('@') && (ref === v.ws.session || (await v.isSession(ref)))) {
+    hint = ` (a session reads at its last ws-git commit; ws-git log ${ref} --all lists every commit it holds)`
+  }
+  if (inside !== null && read.session === v.ws.session) {
+    hint =
+      " (.trace/ reads another session's conversation, or a store tag's; this session's own is not shown as a trace)"
+  }
+  return new Refusal(`path ${repr(path)} does not exist in ${repr(ref)}${hint}`)
 }
 
 async function commitForRead(v: Verb, ref: string): Promise<string> {
@@ -1148,11 +1209,46 @@ function inTrace(v: Verb, target: string): string | null {
   return target.startsWith(`${trace}/`) ? target.slice(trace.length + 1) : null
 }
 
-/** `show <ref>:.trace/<path>`: one file of another session's trace,
- *  rendered as `worktree add --trace` mounts it, with nothing mounted.
- *  False where the state holds no conversation, so the path reads as
- *  the tree's own; a harness the store can't read is refused as
- *  `worktree add --trace` refuses it. */
+/** The trace of another session, for a path in it, rendered as
+ *  `worktree add --trace` mounts it, with nothing mounted. Null where
+ *  the state holds no conversation, so the path reads as the tree's
+ *  own; a harness the store can't read is refused as `worktree add
+ *  --trace` refuses it. */
+async function traceOf(
+  v: Verb,
+  read: { commit: string; label: string },
+  inside: string,
+  ref: string,
+  path: string,
+  listing = false,
+): Promise<TraceFS | null> {
+  const traced = await v.ws._traceOf(read, v.ws.root, null, listing)
+  if (traced === null) return null
+  const { fs } = traced
+  if (await fs.isFile(inside)) {
+    if (listing) throw new Refusal(`${ref}:${path} is a file. Read it with ws-git show.`)
+  } else if (!(await fs.isDir(inside))) {
+    throw new Refusal(
+      `path ${repr(path)} does not exist in the trace of ${repr(ref)} (${ref}:.trace/index.md lists its runs)`,
+    )
+  }
+  return fs
+}
+
+/** The names under a trace's directory, as {@link namesUnder} gives a
+ *  tree's. */
+async function traceNames(fs: TraceFS, inside: string, recursive = false): Promise<string[]> {
+  const names: string[] = []
+  for (const name of await fs.list(inside === '' ? '/' : inside, { recursive })) {
+    const dir = await fs.isDir(inside === '' ? name : `${inside}/${name}`)
+    if (!dir) names.push(name)
+    else if (!recursive) names.push(`${name}/`)
+  }
+  return names.sort()
+}
+
+/** `show <ref>:.trace/<path>`: one file of a trace, or what one of its
+ *  directories holds. False where there is no trace to read. */
 async function showTrace(
   v: Verb,
   read: { commit: string; label: string },
@@ -1160,24 +1256,10 @@ async function showTrace(
   ref: string,
   path: string,
 ): Promise<boolean> {
-  const traced = await v.ws._traceOf(read, v.ws.root)
-  if (traced === null) return false
-  const fs = traced.fs
-  if (await fs.isFile(inside)) {
-    v.write(dec.decode(await fs.read(inside)))
-    return true
-  }
-  if (!(await fs.isDir(inside))) {
-    throw new Refusal(
-      `path ${repr(path)} does not exist in the trace of ${repr(ref)} (${ref}:.trace/index.md lists its runs)`,
-    )
-  }
-  const entries: string[] = []
-  for (const name of await fs.list(inside === '' ? '/' : inside)) {
-    const below = inside === '' ? name : `${inside}/${name}`
-    entries.push(name + ((await fs.isDir(below)) ? '/' : ''))
-  }
-  v.write(`tree ${ref}:${path}\n\n${entries.sort().join('\n')}\n`)
+  const fs = await traceOf(v, read, inside, ref, path)
+  if (fs === null) return false
+  if (await fs.isFile(inside)) v.write(dec.decode(await fs.read(inside)))
+  else v.write(`tree ${ref}:${path}\n\n${(await traceNames(fs, inside)).join('\n')}\n`)
   return true
 }
 

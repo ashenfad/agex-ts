@@ -790,6 +790,11 @@ export class WorkspaceIndex {
     return filesOf(await this.#host.store.repo.snapshot({ commit }))
   }
 
+  /** @internal The paths of the files at a commit, none of them read. */
+  async pathsAt(commit: string): Promise<Set<string>> {
+    return fileKeysAt(await this.#host.store.repo.snapshot({ commit }))
+  }
+
   /** @internal The live files, by path. */
   async workingFiles(): Promise<Map<string, unknown>> {
     return filesOf(this.#host.view().reader)
@@ -1023,8 +1028,12 @@ export class WorkspaceIndex {
     const status = await this.status()
     if (status.staged.length === 0 && (state.head === null || status.unstaged.length === 0)) return
     const drop = state.head !== null ? `ws-git checkout ${state.head.slice(0, 7)}` : 'ws-git reset'
+    const also =
+      state.head !== null
+        ? ' A checkout also discards uncommitted files collected by schedules.'
+        : ''
     throw new WorldError(
-      `uncommitted ws-git work on this session: ${status.staged.length + status.unstaged.length} path(s) differ from your last ws-git commit, and a ${verb} takes only what has been committed. Land it (ws-git commit -m ...) or drop it (${drop}), then ${verb}.`,
+      `uncommitted ws-git work on this session: ${status.staged.length + status.unstaged.length} path(s) differ from your last ws-git commit, and a ${verb} takes only what has been committed. Land it (ws-git commit -m ...) or drop it (${drop}), then ${verb}.${also}`,
     )
   }
 

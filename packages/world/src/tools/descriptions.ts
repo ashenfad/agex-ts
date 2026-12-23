@@ -138,7 +138,8 @@ Forked from elsewhere it IS the agent that was there, its memory and
 all, and your task is its next turn: this is how to ask another session
 about its work, or have it carry on. inherit="fresh" gives it that
 state's files and no conversation instead, though the files alone are
-already in reach (\`ws-git show <session>:<path>\`, \`ws-git worktree add\`).
+already in reach (\`ws-git ls -r <session>\` lists them, \`ws-git show
+<session>:<path>\` reads one, \`ws-git worktree add\`).
 resume=<name> gives a new task to a delegate you
 already have, conversation kept. One still working reads it at its next
 tool result; otherwise it starts the next run. Either way the answer it

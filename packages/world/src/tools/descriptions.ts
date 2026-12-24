@@ -20,14 +20,17 @@ zcat, zip, unzip, mkdir, rmdir, cp, mv, rm, touch, pwd, cd, basename, dirname,
 realpath, stat, du, file, test, seq, paste, comm, rev, md5sum, sha256sum,
 date, which, type, command, help. \`help\` lists them all; \`help NAME\` shows
 one's usage.
-Use if/elif/else/fi and bounded loops like \`for f in *.txt; do cat "$f"; done\`.
-Use run_ts for nested loops, functions and assignments.
+Use if/elif/else/fi and bounded loops like \`for f in *.txt; do cat "$f"; done\`,
+which can nest. \`NAME=value\` on its own sets a variable for the rest of
+the script. $(cmd) gives a command's output as a whole argument or value,
+as in \`f=$(ls *.txt | head -1)\`; it can't be part of a word or a loop's
+list. Use run_ts for functions and $((...)).
 Each call starts at the workspace root, or in the directory its
 \`cwd\` argument names; a \`cd\` lasts for that call only (\`cd app && ls\`).
 
 Braces expand ({a,b}, {1..3}). $HOME is the workspace root and $PWD the
 cwd; an unset variable is an error that stops the call (\${NAME:-default}
-gives a default). No $(...) or $((...)): compute values in run_ts.
+gives a default).
 
 READING AND SEARCHING FILES IS THIS TOOL'S JOB. To find something:
 \`grep -n 'name' file\` (add -A/-B for context, -r to search a tree). To

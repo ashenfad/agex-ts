@@ -98,8 +98,8 @@ importers:
         specifier: ^0.5.0
         version: 0.5.0
       '@agex-ts/termish':
-        specifier: ^0.6.0
-        version: 0.6.0
+        specifier: ^0.10.0
+        version: 0.10.0
       '@standard-schema/spec':
         specifier: ^1.1.0
         version: 1.1.0
@@ -132,8 +132,8 @@ packages:
     resolution: {integrity: sha512-CunGhasVitAWQx1qfSV5Jcb2sjcRA8oyhUSsu7K7F3hkajUMtkvdPclrp7fBrOWuqrXfceArJjV9h0LaW78idg==}
     engines: {node: '>=22'}
 
-  '@agex-ts/termish@0.6.0':
-    resolution: {integrity: sha512-tlQW7NcpMLr1jmj5v9PnupTkOCZxJP1x9IYzQkCfk4jTsj2ypdGijFIsd+YgcBL36s33LlOrxKVtaxYSMaKkuA==}
+  '@agex-ts/termish@0.10.0':
+    resolution: {integrity: sha512-5NvXdgqq1cvxzoqKIwoscIxB/qEUPd7BBod4O6RcO9GxteUh89rbU2ELCE28j973gCq5FituoA+oRdd6G5gLew==}
     engines: {node: '>=22'}
 
   '@ai-sdk/anthropic@4.0.79':
@@ -1836,7 +1836,7 @@ snapshots:
     dependencies:
       cbor-x: 1.6.6
 
-  '@agex-ts/termish@0.6.0':
+  '@agex-ts/termish@0.10.0':
     dependencies:
       fflate: 0.8.2
       superjson: 2.2.6

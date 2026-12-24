@@ -138,6 +138,49 @@ describe('ws.terminal', () => {
     await ws.close()
   })
 
+  it('runs the assignments, captures and nested loops its description teaches', async () => {
+    const ws = await open({ variables: { NAME: 'host' } })
+    await ws.files.write('a.txt', 'one\n')
+    await ws.files.write('b.txt', 'two\n')
+    const run = async (script: string) => {
+      const { stdout, stderr, exitCode } = await ws.terminal(script)
+      return { stdout, stderr, exitCode }
+    }
+    expect(await run('f=$(ls *.txt | head -1); echo "$f"; echo $(cat "$f")')).toEqual({
+      stdout: 'a.txt\none\n',
+      stderr: '',
+      exitCode: 0,
+    })
+    expect((await run('for x in 1 2; do for y in a b; do echo $x$y; done; done')).stdout).toBe(
+      '1a\n1b\n2a\n2b\n',
+    )
+    // An assignment lasts for its script, over the host's value too.
+    expect((await run('NAME=mine; echo $NAME')).stdout).toBe('mine\n')
+    expect((await run('echo $NAME')).stdout).toBe('host\n')
+    // What the description says to do in run_ts instead.
+    for (const script of ['echo x$(pwd)', 'for f in $(ls); do echo $f; done', 'echo $((1 + 1))'])
+      expect(await run(script)).toMatchObject({
+        exitCode: 2,
+        stderr: expect.stringMatching(/^parse error: /),
+      })
+    await ws.close()
+  })
+
+  it("fails a call that ends in a diff that finds a difference, keeping the diff's output", async () => {
+    const ws = await open()
+    await ws.files.write('a.txt', 'one\n')
+    await ws.files.write('b.txt', 'two\n')
+    expect(await ws.terminal('diff -q a.txt b.txt')).toMatchObject({
+      exitCode: 1,
+      stdout: 'Files a.txt and b.txt differ\n',
+      stderr: '',
+    })
+    expect(
+      (await ws.terminal('diff -q a.txt b.txt >/dev/null && echo same || echo differs')).stdout,
+    ).toBe('differs\n')
+    await ws.close()
+  })
+
   it('reports failures as results: not found, parse errors, failing commands', async () => {
     const ws = await open()
     expect(await ws.terminal('nope')).toMatchObject({

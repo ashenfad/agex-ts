@@ -296,6 +296,16 @@ describe('the agent’s git', () => {
     await ws.close()
   })
 
+  it('refuses when an assignment hides its name', async () => {
+    const { ws } = await open({ profile: { commands: { 'ws-git': wsGit } } })
+    const command = 'a=ws; $a-git status'
+    expect(namesWsGit(command)).toBe(false)
+    const out = await forked(ws).terminal.call({ command })
+    expect(out.isError).toBe(true)
+    expect(JSON.stringify(out)).toContain(WS_GIT_REFUSAL)
+    await ws.close()
+  })
+
   it.each([
     ['ws-git status', true],
     ['echo x && ws-git commit -m y', true],

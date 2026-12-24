@@ -1,5 +1,16 @@
 # agex-ts
 
+## 0.17.0
+
+### Minor Changes
+
+- **Requires `@agex-ts/world` 0.12:** a terminal call or schedule that ends with a `diff` that finds a difference now fails with exit code 1, and agents can assign variables, capture output and nest loops in the terminal. agex-ts itself doesn't change.
+
+### Patch Changes
+
+- Updated dependencies [116815f]
+  - @agex-ts/world@0.12.0
+
 ## 0.16.0
 
 ### Minor Changes

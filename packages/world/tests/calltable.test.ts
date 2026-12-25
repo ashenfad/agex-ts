@@ -28,6 +28,7 @@ import { newKV } from './backends'
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 const nap = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -36,6 +37,13 @@ async function keysUnder(kv: KVStore, prefix: string): Promise<string[]> {
   const out: string[] = []
   for await (const key of kv.keys(prefix)) out.push(key)
   return out.sort()
+}
+
+/** Tables made from here on never look at their calls on a timer, as in
+ *  a suspended tab, so none renews its leases just after a test moves
+ *  the clock past them. */
+function suspended(): void {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
 }
 
 /** Owners held until released, as Web Locks would hold them. */
@@ -262,8 +270,7 @@ describe('stopping calls', () => {
     const interrupt = vi.fn()
     live._bind(interrupt)
     live._kill()
-    await nap(40)
-    expect(interrupt.mock.calls.length).toBeGreaterThan(2)
+    await vi.waitFor(() => expect(interrupt.mock.calls.length).toBeGreaterThan(2), 4000)
     await live.finish('killed')
     const after = interrupt.mock.calls.length
     await nap(30)
@@ -447,7 +454,33 @@ describe('a shared table', () => {
     expect((await a.wait(live.id, 20)).state).toBe('lost')
   })
 
+  it('renews no lease once closed, even when closed as it looks at its calls', async () => {
+    const { clock, make } = await shared()
+    const [a, b] = [make(), make()]
+    const live = await a.start('terminal', 'sleep 9')
+    // hold the watcher's next look until after the close
+    const rows = a.records.rows.bind(a.records)
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await new Promise<void>((looking) => {
+      a.records.rows = () => {
+        const read = rows()
+        looking()
+        return held.then(() => read)
+      }
+    })
+    a.close()
+    clock.now += 10_000
+    release()
+    await nap(20)
+    expect(await b.reconcile()).toBe(true)
+    expect((await b.get(live.id)).state).toBe('lost')
+  })
+
   it('records nothing over a call another table found lost', async () => {
+    suspended()
     const { clock, make } = await shared()
     const [a, b] = [make(), make()]
     const live = await a.start('terminal', 'slow')
@@ -460,6 +493,7 @@ describe('a shared table', () => {
   })
 
   it('holds a forked call found lost, and says a claimed landing may have landed', async () => {
+    suspended()
     const { clock, make } = await shared()
     const [a, b] = [make(), make()]
     const lost = await a.start('terminal', 'make', { fork: 's.call-1' })

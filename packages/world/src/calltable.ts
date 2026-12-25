@@ -1897,6 +1897,8 @@ export class CallTable {
       }
       if (this.shared) {
         const rows = (await this.#records.rows()).calls
+        // closed while it read: a lease let go of is not renewed
+        if (this.#closed) return
         for (const call of live) {
           if (rows.get(call.id)?.killRequested === true && !call.killed) call._kill()
         }

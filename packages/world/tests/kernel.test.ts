@@ -937,7 +937,7 @@ describe('imports', () => {
     const ws = await open()
     await ws.files.write('m.ts', 'export const x = 3\n')
     const out = await ws.runCode(
-      "// import('./nope')\nconst s = \"import('./a')\" + ` import('./b')`\nimport('./m').then((m) => console.log(m.x))\nawait new Promise((r) => setTimeout(r, 10))\nreturn s",
+      "// import('./nope')\nconst s = \"import('./a')\" + ` import('./b')`\nawait import('./m').then((m) => console.log(m.x))\nreturn s",
     )
     expect(out.error).toBeNull()
     expect(out.stdout).toBe('3')

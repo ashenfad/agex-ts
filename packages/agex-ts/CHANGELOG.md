@@ -1,5 +1,16 @@
 # agex-ts
 
+## 0.18.0
+
+### Minor Changes
+
+- **Requires `@agex-ts/world` 0.13:** a session's `toolOptions` takes `sessionDirectory` and `sendTo`, which let its agent list other sessions and leave them notes. Delegates get neither. agex-ts itself doesn't change.
+
+### Patch Changes
+
+- Updated dependencies [cfc4247]
+  - @agex-ts/world@0.13.0
+
 ## 0.17.0
 
 ### Minor Changes

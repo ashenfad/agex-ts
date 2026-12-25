@@ -237,6 +237,7 @@ export class Turn {
     const scheduleOrigins = this.inbox.scheduleOrigins ?? this.#host.scheduleOrigins
     const [attempt, notes] = await this.inbox._claim(undefined, {
       heldOnly: !woken,
+      requireTrigger: woken,
       ...(scheduleOrigins && { scheduleOrigins }),
     })
     if (notes.length === 0) return null

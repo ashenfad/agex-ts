@@ -399,7 +399,14 @@ export {
   skillName,
   skillsRoot,
 } from './skills'
-export { type FireOptions, type ScheduledRunner, fireId, runFire } from './schedules/fires'
+export {
+  type FireOptions,
+  type ScheduledDirectory,
+  type ScheduledRunner,
+  fireId,
+  runFire,
+} from './schedules/fires'
+export type { SendTo, SessionDirectory, SessionPeer } from './peers'
 export {
   type FireAlert,
   type FireAlertSink,

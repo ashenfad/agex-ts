@@ -49,10 +49,11 @@ import { EditError } from '../editing'
 import { ReadOnlyError, ScopeClosedError, UnknownCallError } from '../errors'
 import { CALLS_LABEL, type Inbox, type Note, type NoteImage, WAKE_HINT, warn } from '../inbox'
 import { normalize, resolve } from '../path'
+import { type SendTo, type SessionDirectory, directoryReader, noteSender } from '../peers'
 import type { HostCommand } from '../profile'
 import { type SessionRunner, type Sessions, sessionsTool } from '../sessions'
 import type { CallMark, Workspace } from '../workspace'
-import { sessionsCommand } from '../ws-sessions'
+import { type PeerCommands, sessionsCommand } from '../ws-sessions'
 import {
   FILE_EDIT_DESCRIPTION,
   FILE_WRITE_DESCRIPTION,
@@ -151,6 +152,16 @@ export interface ToolOptions {
   readonly sessions?: Sessions
   /** Offer delegation as ws-sessions in the terminal instead of a separate tool. */
   readonly sessionsInterface?: 'tool' | 'terminal'
+  /** Offer `ws-sessions directory` in the terminal: the sessions this
+   *  returns, asked for at each command (see {@link SessionDirectory}).
+   *  A delegate isn't granted it by its parent having it. Like
+   *  delegation, it takes the name `ws-sessions` from any of the
+   *  embedder's own `terminalCommands`. */
+  readonly sessionDirectory?: SessionDirectory
+  /** Offer `ws-sessions send` in the terminal, to these sessions alone:
+   *  a note that opens the recipient's next turn and starts none. Being
+   *  in the directory isn't enough. Not granted to delegates either. */
+  readonly sendTo?: SendTo
   /** Additional terminal commands scoped to these tools. Never inherited by forks or schedules. */
   readonly terminalCommands?: Readonly<Record<string, HostCommand>>
   /** What runs the delegates `sessions` asks for, over the helper's
@@ -374,6 +385,7 @@ export class Toolset {
   readonly calls: Calls
   readonly #tools: Map<string, Tool>
   #delegate: ((signal?: AbortSignal) => HostCommand) | null = null
+  readonly #peers: PeerCommands
   /** The ends of detachable calls still running, told or not. */
   readonly #background = new Set<Promise<unknown>>()
 
@@ -415,6 +427,10 @@ export class Toolset {
     this.detach = grace
     this.waitLimit = limit
     this.wakes = opts.wakes === true
+    this.#peers = {
+      directory: opts.sessionDirectory ? directoryReader(ws, opts.sessionDirectory) : null,
+      send: opts.sendTo ? noteSender(ws, opts.sendTo) : null,
+    }
     this.#tools = new Map(this.#world(opts).map((t) => [t.name, t]))
     for (const tool of opts.extra ?? []) this.#tools.set(tool.name, this.#extra(tool))
   }
@@ -442,12 +458,16 @@ export class Toolset {
     if (helper.session !== this.ws.session)
       throw new TypeError('ws-sessions needs this workspace’s helper')
     this.#delegate = (signal) =>
-      sessionsCommand(helper, {
-        ...(runner && { runner }),
-        ...(signal && { signal }),
-        until: (stop) => this.#waitStop(stop),
-        wakes: this.wakes,
-      })
+      sessionsCommand(
+        helper,
+        {
+          ...(runner && { runner }),
+          ...(signal && { signal }),
+          until: (stop) => this.#waitStop(stop),
+          wakes: this.wakes,
+        },
+        this.#peers,
+      )
   }
 
   /** Wait until every call that came back still running has ended, and
@@ -871,10 +891,18 @@ export class Toolset {
     const ws = this.ws
     const toolset = this
     const runTs = opts.runTs ?? false
+    // The peer commands act for the home session wherever a call runs.
+    const peers = (signal?: AbortSignal) =>
+      this.#peers.directory || this.#peers.send
+        ? {
+            ...opts.terminalCommands,
+            'ws-sessions': sessionsCommand(null, signal ? { signal } : {}, this.#peers),
+          }
+        : opts.terminalCommands
     const local = (signal?: AbortSignal) =>
       this.#delegate
         ? { ...opts.terminalCommands, 'ws-sessions': this.#delegate(signal) }
-        : opts.terminalCommands
+        : peers(signal)
     const tools: Tool[] = [
       {
         name: 'terminal',
@@ -896,7 +924,7 @@ export class Toolset {
             async (recorded, on) => {
               // Only the home workspace may start a delegate. A scratch
               // call can detach and outlive the turn that authorized it.
-              const commands = on === ws ? local(call.signal) : opts.terminalCommands
+              const commands = on === ws ? local(call.signal) : peers(recorded.signal)
               const result = await on.terminal(command, {
                 ...(commands && { commands }),
                 runTs,

@@ -369,6 +369,36 @@ it('admits at most one command through concurrent ticks and independent clocks',
   await Promise.all([a.close(), b.close()])
 })
 
+it('leaves a passive note to wait when the note it recovers is for a schedule that is gone', async () => {
+  const { ws } = await setup()
+  await write(ws, 'watch', 'ws-wake recovered', '@hourly')
+  await runFire(ws, 'watch', { now: due })
+  await ws.terminal('rm cron/watch.cron')
+  const note = await ws.inbox().put('fyi', { kind: 'event', passive: true })
+  const onWake = vi.fn()
+  const clock = new Scheduler([ws], { onWake })
+  await clock.tick(due + 1)
+  expect(await ws.inbox().pending()).toEqual([note])
+  expect(onWake).not.toHaveBeenCalled()
+  await clock.close()
+})
+
+it('lets a schedule list sessions when the host grants it, beside delegation or not', async () => {
+  const { ws } = await setup()
+  await write(ws, 'look', 'ws-sessions directory', '@hourly')
+  const scheduledDirectory = vi.fn(() => () => [{ session: 'main', title: 'Main' }])
+  const runner = { run: async () => 'done' }
+  for (const [i, grant] of [{}, { scheduledRunner: () => runner }].entries()) {
+    const clock = new Scheduler([ws], { scheduledDirectory, ...grant })
+    const at = due + (i + 1) * 3600
+    await clock.tick(at - 1)
+    const [result] = await results(await clock.tick(at))
+    expect(result?.outputTail).toMatch(/^main@[0-9a-f]{40} \[this session\] "Main"$/)
+    await clock.close()
+  }
+  expect(scheduledDirectory).toHaveBeenCalledTimes(2)
+})
+
 it('signals new invalid revisions once and recovers owed held notes even with an unchanged head', async () => {
   const { ws } = await setup()
   await ws.files.write('cron/bad.cron', '@reboot echo bad')

@@ -10,13 +10,22 @@ import type { Store } from '../store'
 import type { Workspace } from '../workspace'
 import { type ScheduleHold, type ScheduleSpec, expired } from './definitions'
 import { type FireResult, claim, inboxAlerts, outcome, recover } from './fire-records'
-import { type ScheduledRunner, delegate, fireId, occurrence, runFire } from './fires'
+import {
+  type ScheduledDirectory,
+  type ScheduledRunner,
+  delegate,
+  fireId,
+  occurrence,
+  runFire,
+} from './fires'
 import type { ScheduleSnapshot } from './read'
 import { DAY } from './zone'
 
 export interface SchedulerOptions {
   /** Optional per-occurrence host grant for scheduled delegation. */
   readonly scheduledRunner?: ScheduledRunner
+  /** Optional per-occurrence host grant to list other sessions. */
+  readonly scheduledDirectory?: ScheduledDirectory
   /** Concurrent commands on this clock, default 8. */
   readonly maxWorkers?: number
   /** Concurrent commands per session on this clock, default 2. */
@@ -284,7 +293,8 @@ export class Scheduler {
       ) {
         await inbox._withdrawGoneSchedules()
       }
-      if ((invalid || recovered) && (await inbox.pending()).length) this.#wake(session)
+      if ((invalid || recovered) && (await inbox.pending()).some((note) => !note.passive))
+        this.#wake(session)
     }
 
     const cursor = before?.cursor ?? rows.scheduleHeartbeat ?? now
@@ -336,6 +346,9 @@ export class Scheduler {
         alert,
         ...(this.#options.hold && { hold: this.#options.hold }),
         ...(this.#options.scheduledRunner && { scheduledRunner: this.#options.scheduledRunner }),
+        ...(this.#options.scheduledDirectory && {
+          scheduledDirectory: this.#options.scheduledDirectory,
+        }),
       })
       const fire = { session, name, due, result }
       this.#pending.set(key, fire)

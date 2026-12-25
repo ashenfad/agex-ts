@@ -2343,7 +2343,13 @@ export async function untilSettled(
   const poll = opts.poll ?? POLL
   const reads = settlingInbox(sessions, inbox)
   const spent = async (reply: string, wakes: number, outstanding: readonly string[]) =>
-    settled(reply, wakes, outstanding, (await reads?.pending())?.length ?? 0)
+    settled(
+      reply,
+      wakes,
+      outstanding,
+      // a passive note asks for no turn, so it isn't one left unread
+      (await reads?.pending())?.filter((note) => !note.passive).length ?? 0,
+    )
   const policy = new Wake(maxWakes, { refill: false })
   let reply = await runTurn(opts.prompt)
   let wakes = 0

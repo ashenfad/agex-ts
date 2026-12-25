@@ -29,6 +29,7 @@ import {
 import { SessionExistsError, UnknownRefError, UnknownSessionError, WorldError } from '../errors'
 import { Patterns, whyIgnored } from '../ignore'
 import { FILE_PREFIX, GIT_KEY, VIEW_KEY } from '../layout'
+import { STORE_TAG_SCOPE } from '../names'
 import { normalize, resolve } from '../path'
 import { type CommandFactory, commandFactory } from '../profile'
 import { repr } from '../repr'
@@ -121,7 +122,7 @@ class Verb {
   }
 
   noSuchRef(name: string): string {
-    return `unknown session or store tag ${repr(name)}: this store holds no session and no store tag of that name (ws-git branch lists the sessions; a store tag is a name given to a commit so that it outlives its session)`
+    return `unknown session or store tag ${repr(name)}: this store holds no session and no store tag of that name (ws-git branch lists the sessions, ws-git tag --store the store tags)`
   }
 
   async requireSession(name: string): Promise<void> {
@@ -476,12 +477,41 @@ async function takeRef(v: Verb, ref: string): Promise<string> {
 
 // ---------- tags ----------
 
+/** One `name -> commit` line per store tag, newest first, with the
+ *  `title` in the tag's info, if any.
+ *
+ *  A title is the host's or another agent's words, so it is quoted as
+ *  JSON: one line, and plainly not part of the name. A tag nobody dated
+ *  sorts last, and tags made at the same moment sort by name, the later
+ *  name first. */
+async function storeTagLines(v: Verb): Promise<string[]> {
+  // Read by stored name: a tag written before a naming rule still lists.
+  const names = [...(await v.ws.store.tags.list()).keys()]
+  const found = await Promise.all(
+    names.map(async (name) => ({ ...(await v.repo.tags.info(`${STORE_TAG_SCOPE}${name}`)), name })),
+  )
+  const age = (time: number | null | undefined) => time ?? Number.NEGATIVE_INFINITY
+  found.sort((a, b) =>
+    age(b.time) === age(a.time) ? (a.name < b.name ? 1 : -1) : age(b.time) - age(a.time),
+  )
+  return found.map(({ name, commit, info }) => {
+    const title = info?.title
+    const quoted = typeof title === 'string' && title !== '' ? ` ${JSON.stringify(title)}` : ''
+    return `${name} -> ${commit.slice(0, 7)}${quoted}`
+  })
+}
+
 async function tag(v: Verb, rest: string[]): Promise<Out> {
   if (rest.length === 0) {
     const tags = await v.git.tags.list()
     const lines = Object.entries(tags)
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([name, id]) => `${name} -> ${id.slice(0, 7)}`)
+    v.write(`${(lines.length > 0 ? lines : ['(none)']).join('\n')}\n`)
+    return
+  }
+  if (rest.length === 1 && rest[0] === '--store') {
+    const lines = await storeTagLines(v)
     v.write(`${(lines.length > 0 ? lines : ['(none)']).join('\n')}\n`)
     return
   }

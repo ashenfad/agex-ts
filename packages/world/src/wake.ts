@@ -180,6 +180,8 @@ export class Wake {
     if (this.#taken) throw new Error('await wake.ended(status) before deciding again')
     if (!this.#on && (this.#failures <= RETRY_DELAYS.length || this.#said)) return IDLE
     const pending = inbox === null ? [] : await inbox.pending()
+    // passive notes ask for no turn, and wait for one unannounced
+    if (pending.length > 0 && pending.every((n) => n.passive)) return IDLE
     const principal = pending.filter((n) => n.kind === 'principal')
     const waiting = [...pending.filter((n) => n.kind !== 'principal'), ...principal]
     if (!this.#on) {
@@ -245,7 +247,7 @@ export class Wake {
    * `onDelivered` is not told: the notes ride on no tool result, and the
    * embedder records the message it sends.
    *
-   * `['', []]` when nothing is left, when `inbox` is null, and for
+   * `['', []]` when nothing is left but passive notes, when `inbox` is null, and for
    * `idle`, `notYet` and `spent`, which start nothing. Notes that cannot be
    * rendered (a frame that throws) go back in the queue, where they
    * stood, and the error goes on.
@@ -264,7 +266,7 @@ export class Wake {
     }
     if (this.#taken) throw new Error('await wake.ended(status) before taking again')
     const vision = opts.vision ?? true
-    const [attempt, notes] = await inbox._claim()
+    const [attempt, notes] = await inbox._claim(undefined, { requireTrigger: true })
     if (notes.length === 0) return ['', []]
     const others = notes.filter((n) => n.kind !== 'principal')
     const principal = notes.filter((n) => n.kind === 'principal')

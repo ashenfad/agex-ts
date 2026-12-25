@@ -71,6 +71,8 @@ await ws.close() // stops its code worker: a Node process waits on it
 - **Tags** never move: `ws.tags` names a session's commits, and
   `store.tags` the store's, outliving the sessions they name.
   `tags.at(name)` opens a frozen view.
+  An agent lists the store's with `ws-git tag --store`, newest first,
+  with the `title` in each tag's info.
 - **One call at a time:** a workspace runs the calls that change it in
   order, so one call's writes and its commit never interleave with
   another's. `ws.exclusive(fn)` runs a host's own multi-step call the
@@ -419,6 +421,43 @@ A delegate sees the home session's last commit. Finish edits in a separate
 call first. Like ws-git, commands naming ws-sessions run on the home
 workspace even with `calls: 'fork'`. Bare workspace terminals and
 scheduled runs receive no delegation grant from these tools.
+
+### Finding other sessions and leaving notes
+
+Two grants let an agent work with sessions it didn't start. Neither needs
+a delegation helper.
+
+```ts
+const tools = worldTools(ws, {
+  sessionDirectory: () => [
+    { session: 'home', title: 'Scoreboard' },
+    { session: 'characters', title: 'Character library', description: 'Posable models' },
+  ],
+  sendTo: ['characters'],
+})
+```
+
+- **`sessionDirectory`** offers `ws-sessions directory`: the sessions the
+  function returns, in its order, each as `session@head` with its title and
+  description. The caller's own row is marked `[this session]`. The plain
+  listing stops at 30 sessions and says how many there are; `--jsonl` and
+  `--json` hold every one, with `self` and an `activity` token that changes
+  when that session has a new run.
+- **`sendTo`** offers `ws-sessions send SESSION "note"`, or `-` to read the
+  note from stdin (up to 4096 bytes). It takes a list of session ids or a
+  function that returns one. The caller's own session is always refused.
+
+A note sent this way is a *passive* event. It opens the recipient's next
+turn, marked as coming from the sending session and as data rather than
+instructions, and it starts no turn: `Wake` stays idle and `inbox.wait()`
+keeps waiting while only passive notes are there. A host can leave one
+itself with `inbox.put(text, { kind: 'event', passive: true })`.
+
+Both functions are called again at each command. Forks and delegates get
+neither grant. `Scheduler` and `runFire` take `scheduledDirectory(home,
+spec, id)` to let one scheduled run list sessions, and a schedule can never
+send. Being unlisted hides nothing: any session on the store can be read by
+name, so keep sessions that shouldn't see each other in separate stores.
 
 `terminalPrimer` and `codePrimer` add to the terminal's and the code
 tool's descriptions. Each returns `{text, images,

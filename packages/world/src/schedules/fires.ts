@@ -5,10 +5,11 @@ import { CallLostError, HeadMovedError, WorldError } from '../errors'
 import { FILE_PREFIX, META_PREFIX, fileKey, metaKey } from '../layout'
 import { checkSessionName } from '../names'
 import { joinPath } from '../path'
+import { type SessionDirectory, directoryReader } from '../peers'
 import { type Profile, commandFactory, makeCommands } from '../profile'
 import { type SessionRunner, Sessions } from '../sessions'
 import type { Workspace } from '../workspace'
-import { sessionsCommand } from '../ws-sessions'
+import { type PeerCommands, sessionsCommand } from '../ws-sessions'
 import { type ScheduleHold, type ScheduleSpec, expired } from './definitions'
 import {
   type FireRecord,
@@ -33,8 +34,18 @@ export type ScheduledRunner = (
   id: string,
 ) => SessionRunner | null
 
+/** Resolve the host's directory grant for this occurrence: the
+ * sessions `ws-sessions directory` lists to it. Return null for none. A
+ * scheduled command is never given `ws-sessions send`. */
+export type ScheduledDirectory = (
+  home: Workspace,
+  spec: ScheduleSpec,
+  id: string,
+) => SessionDirectory | null
+
 export interface FireOptions extends RecoveryOptions {
   readonly scheduledRunner?: ScheduledRunner
+  readonly scheduledDirectory?: ScheduledDirectory
   /** Evaluate host policy on the revision used to run this command. */
   readonly hold?: ScheduleHold
   /** Nominal Unix seconds. Defaults to the latest due occurrence. */
@@ -221,6 +232,7 @@ async function delegatedShell(
   live: LiveCall,
   command: string,
   runner: SessionRunner,
+  peers: PeerCommands,
   notes: string[],
 ) {
   const { signal, id } = live
@@ -246,7 +258,7 @@ async function delegatedShell(
       scheduled: true,
       cwd: home.root,
       signal,
-      commands: { 'ws-sessions': sessionsCommand(helper, { signal }) },
+      commands: { 'ws-sessions': sessionsCommand(helper, { signal }, peers) },
     })
   } finally {
     await helper.close()
@@ -269,6 +281,7 @@ async function execute(
   now: number,
   clock: () => number,
   scheduledRunner?: ScheduledRunner,
+  scheduledDirectory?: ScheduledDirectory,
 ) {
   const { id } = live
   const { base, missed, name } = fire
@@ -326,9 +339,19 @@ async function execute(
     if (!fire.manual && (expired(spec, start) || expired(current, start)))
       return outcome('skipped', 'schedule has expired', missed, base)
     const runner = scheduledRunner?.(ws, spec, id)
-    const opts = { scheduled: true, cwd: ws.root, signal: live.signal }
+    const directory = scheduledDirectory?.(ws, spec, id)
+    const peers = directory ? { directory: directoryReader(ws, directory) } : {}
+    const { signal } = live
+    const opts = {
+      scheduled: true,
+      cwd: ws.root,
+      signal,
+      ...(directory && {
+        commands: { 'ws-sessions': sessionsCommand(null, { signal }, peers) },
+      }),
+    }
     const out = runner
-      ? await delegatedShell(ws, scratch, table, live, fire.command, runner, notes)
+      ? await delegatedShell(ws, scratch, table, live, fire.command, runner, peers, notes)
       : await scratch.terminal(fire.command, opts)
     if (live.killed || left() <= 0) return interrupted()
     const tail = [out.stdout.trimEnd(), out.stderr.trimEnd()]
@@ -531,6 +554,7 @@ export async function runFire(
               now,
               clock,
               options.scheduledRunner,
+              options.scheduledDirectory,
             )
       const row = await finish(table, id, result, live.fork)
       if (!row?.fire.result)

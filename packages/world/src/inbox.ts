@@ -158,6 +158,8 @@ export interface Note {
   readonly images: readonly NoteImage[]
   readonly origin?: string | null
   readonly hold?: boolean
+  /** Whether it waits for a turn something else starts. */
+  readonly passive?: boolean
   readonly final?: boolean
   readonly command?: string
   readonly redelivered?: string
@@ -170,6 +172,11 @@ export interface NoteOptions {
   readonly origin?: string | null
   /** Deliver at turn opening only. */
   readonly hold?: boolean
+  /** Start no turn: an unscheduled `event` that opens the next turn
+   *  something else starts (the person, another note). It is held, so
+   *  no tool result carries it, and {@link Inbox.wait} and `Wake` pass
+   *  it over. */
+  readonly passive?: boolean
   /** Deliver even after the originating schedule disappears. */
   readonly final?: boolean
   readonly command?: string
@@ -414,6 +421,7 @@ function dumpNote(note: Note): Uint8Array {
     answer: note.answer ?? undefined,
     origin: note.origin ?? undefined,
     hold: note.hold || undefined,
+    passive: note.passive || undefined,
     final: note.final || undefined,
     command: note.command || undefined,
     redelivered: note.redelivered || undefined,
@@ -433,6 +441,7 @@ function loadNote(raw: Uint8Array): Note {
   return {
     origin: data.origin ?? null,
     hold: data.hold ?? false,
+    passive: data.passive ?? false,
     final: data.final ?? false,
     command: data.command ?? '',
     redelivered: data.redelivered ?? '',
@@ -553,6 +562,9 @@ export interface InboxOptions {
 
 interface OpeningOptions {
   readonly heldOnly?: boolean
+  /** Take nothing when only passive notes wait: the turn has nothing
+   *  to open for. */
+  readonly requireTrigger?: boolean
   readonly scheduleOrigins?: ScheduleOrigins
 }
 
@@ -794,6 +806,10 @@ export class Inbox {
   }
 
   #make(text: string, id: string, opts: NoteOptions): Note {
+    const passive = opts.passive ?? false
+    if (passive && (opts.kind !== 'event' || (opts.origin ?? null) !== null)) {
+      throw new TypeError('only unscheduled event notes can be passive')
+    }
     for (const image of opts.images ?? []) {
       if (!(image.png instanceof Uint8Array)) {
         throw new TypeError('a note’s images are { png: Uint8Array, label, format }')
@@ -809,7 +825,8 @@ export class Inbox {
       label: opts.label ?? '',
       created: this.#now(),
       origin: opts.origin ?? null,
-      hold: opts.hold ?? false,
+      hold: (opts.hold ?? false) || passive,
+      passive,
       final: opts.final ?? false,
       command: opts.command ?? '',
       redelivered: '',
@@ -866,7 +883,7 @@ export class Inbox {
       this.#watchers.add(wake)
       try {
         const found = await this.pending()
-        if (found.length > 0) return found
+        if (found.some((note) => !note.passive)) return found
         const left = deadline === null ? null : deadline - this.#now()
         if (left !== null && left <= 0) return []
         let nap = left
@@ -997,7 +1014,7 @@ export class Inbox {
           }
         }
         const now = this.#now()
-        const out: Note[] = []
+        const out: [InboxRow, Note][] = []
         for (const row of pending) {
           const note = added.get(row.id) ?? bodies.get(row.id)
           if (!note || (opening?.heldOnly && !note.hold)) continue
@@ -1015,11 +1032,13 @@ export class Inbox {
               }
             }
           }
-          if (to === null) continue
-          Object.assign(row, { state: 'delivered', attempt: to, owner, at: now })
-          out.push(note)
+          if (to !== null) out.push([row, note])
         }
-        return { result: out, added, removed }
+        if (opening?.requireTrigger && out.every(([, note]) => note.passive)) out.length = 0
+        for (const [row] of out) {
+          Object.assign(row, { state: 'delivered', attempt: to, owner, at: now })
+        }
+        return { result: out.map(([, note]) => note), added, removed }
       })
     let taken: Note[]
     try {
@@ -1466,10 +1485,12 @@ function checkSame(existing: Note, note: Note): void {
     'call',
     'origin',
     'hold',
+    'passive',
     'final',
     'command',
   ] as const) {
-    if (existing[field] !== note[field]) {
+    // a store of the embedder's own may hold notes from before a field was
+    if ((existing[field] || null) !== (note[field] || null)) {
       throw new TypeError(
         `inbox note ${note.id} is already here with a different ${field}; a retried put must send the same note`,
       )

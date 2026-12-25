@@ -138,6 +138,35 @@ describe('delegation', () => {
     expect(await store.sessions()).toContain('lead.scout.check')
   })
 
+  it("a delegate isn't granted its parent's peers", async () => {
+    const { agent } = routed({
+      LEAD: [
+        shell('ws-sessions directory && ws-sessions send peer "from the lead"'),
+        shell('ws-sessions ask --wait --name scout SCOUT'),
+        says('done'),
+      ],
+      SCOUT: [
+        shell('ws-sessions directory'),
+        shell('ws-sessions send peer "from the scout"'),
+        says('tried'),
+      ],
+    })
+    await (await store.open('peer')).close()
+    const chat = agent.session(ws, {
+      sessions: true,
+      toolOptions: {
+        sessionsInterface: 'terminal',
+        sessionDirectory: () => [{ session: 'peer' }],
+        sendTo: ['peer'],
+      },
+    })
+    open.push(chat)
+    expect((await chat.say('LEAD')).status).toBe('completed')
+    expect((await helperOf(chat).result('scout')).text).toBe('tried')
+    const notes = await store.inbox('peer').pending()
+    expect(notes.map((note) => note.text)).toEqual(['from the lead'])
+  })
+
   it('a delegate does the work, and its answer comes back', async () => {
     const { agent } = routed({
       LEAD: [ask('scout', 'SCOUT write s.txt', { wait: true }), says('the scout wrote it')],

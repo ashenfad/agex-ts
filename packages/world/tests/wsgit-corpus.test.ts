@@ -24,6 +24,7 @@ interface Step {
   readonly text?: string | null
   readonly data?: string | null
   readonly name?: string
+  readonly title?: string
   readonly root?: string | null
   readonly ignore?: readonly string[]
   readonly harness?: string
@@ -158,7 +159,11 @@ async function replay(script: Script): Promise<Map<string, string>> {
         await turn.end(run.status as 'completed', { body: run })
         await names.learn(store)
       } else if (step.kind === 'tag') {
-        await store.tags.add(await session(step.session), step.name as string)
+        await store.tags.add(
+          await session(step.session),
+          step.name as string,
+          step.title === undefined ? {} : { info: { title: step.title } },
+        )
         await names.learn(store)
       } else {
         await sessions.get(step.session)?.close()

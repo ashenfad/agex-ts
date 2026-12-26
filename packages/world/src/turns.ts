@@ -226,7 +226,7 @@ export class Turn {
    * for what is waiting (its delegates' answers, a queued note) rather
    * than by a prompt sends `text` as its first message, with the notes'
    * images (`noteImages(notes)`). For a prompted turn, pass `woken:false`
-   * to claim only held notes. A failed wake returns its opening notes to
+   * to claim only held notes and events. A failed wake returns its opening notes to
    * the queue. Null when nothing is waiting.
    */
   async opening(

@@ -158,7 +158,8 @@ export interface Note {
   readonly images: readonly NoteImage[]
   readonly origin?: string | null
   readonly hold?: boolean
-  /** Whether it waits for a turn something else starts. */
+  /** Whether it never starts a turn: a running one reads it at a tool
+   *  result, and any other at its opening. */
   readonly passive?: boolean
   readonly final?: boolean
   readonly command?: string
@@ -172,10 +173,11 @@ export interface NoteOptions {
   readonly origin?: string | null
   /** Deliver at turn opening only. */
   readonly hold?: boolean
-  /** Start no turn: an unscheduled `event` that opens the next turn
-   *  something else starts (the person, another note). It is held, so
-   *  no tool result carries it, and {@link Inbox.wait} and `Wake` pass
-   *  it over. */
+  /** Start no turn: an unscheduled `event` that a running turn reads at
+   *  its next tool result, and that otherwise opens the next turn
+   *  something else starts (the person, another note).
+   *  {@link Inbox.wait} and `Wake` pass it over. With `hold` too, a
+   *  running turn doesn't read it. */
   readonly passive?: boolean
   /** Deliver even after the originating schedule disappears. */
   readonly final?: boolean
@@ -561,6 +563,9 @@ export interface InboxOptions {
 }
 
 interface OpeningOptions {
+  /** Take only the held notes and the events: what a person's prompt
+   *  opens with. The rest come with a tool result, or start the turn
+   *  after. */
   readonly heldOnly?: boolean
   /** Take nothing when only passive notes wait: the turn has nothing
    *  to open for. */
@@ -825,7 +830,7 @@ export class Inbox {
       label: opts.label ?? '',
       created: this.#now(),
       origin: opts.origin ?? null,
-      hold: (opts.hold ?? false) || passive,
+      hold: opts.hold ?? false,
       passive,
       final: opts.final ?? false,
       command: opts.command ?? '',
@@ -1017,7 +1022,7 @@ export class Inbox {
         const out: [InboxRow, Note][] = []
         for (const row of pending) {
           const note = added.get(row.id) ?? bodies.get(row.id)
-          if (!note || (opening?.heldOnly && !note.hold)) continue
+          if (!note || (opening?.heldOnly && !note.hold && note.kind !== 'event')) continue
           if (note.hold) {
             if (!opening) continue
             if (!note.final && note.origin != null && reader) {

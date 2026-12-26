@@ -7,12 +7,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   NeutralTraces,
+  type PeerWake,
   type Profile,
   Sessions,
   Store,
   type Tool,
   type ToolOptions,
   Toolset,
+  type Turn,
   Wake,
   type Workspace,
   commandFactory,
@@ -91,9 +93,11 @@ describe("the peer commands against nontainer's recorded output", () => {
       const at = (name = '') => sessions.get(name) as Workspace
       const home = at(script.sessions[0])
       const { peers, send_to } = script
+      const wake = script.wake as PeerWake | null
       const tools = new Toolset(home, {
         ...(peers && { sessionDirectory: () => peers }),
         ...(send_to && { sendTo: send_to }),
+        ...(wake && { wakePeer: () => wake }),
       })
       // The grant lasts only while the tool runs its terminal, so the
       // result is read from the workspace call the tool makes.
@@ -104,6 +108,7 @@ describe("the peer commands against nontainer's recorded output", () => {
         return shown
       }
       const names = new Names()
+      const turns = new Map<string, Turn>()
       for (const [i, step] of (script.steps as Step[]).entries()) {
         const where = `${script.name}#${i} ${step.command ?? step.kind}`
         if (step.kind === 'run') {
@@ -136,6 +141,17 @@ describe("the peer commands against nontainer's recorded output", () => {
           }))
           expect(notes, where).toEqual(step.notes)
           expect((await new Wake().next(inbox)).kind !== 'idle', where).toBe(step.wakes)
+        } else if (step.kind === 'begin') {
+          const ws = at(step.session)
+          const turn = await ws.turn(`begun-${i}`, { harness: 'neutral', inbox: ws.inbox() })
+          turns.set(step.session as string, turn)
+          expect((await turn.opening({ woken: false }))?.text ?? null, where).toBe(step.text)
+        } else if (step.kind === 'tool_result') {
+          const { text } = await (turns.get(step.session as string) as Turn).deliver()
+          expect(text || null, where).toBe(step.text)
+        } else if (step.kind === 'end') {
+          const turn = turns.get(step.session as string) as Turn
+          await turn.end('completed', { body: { id: turn.runId, status: 'completed' } })
         } else {
           expect(step.kind).toBe('prompted')
           const ws = at(step.session)
@@ -259,6 +275,52 @@ describe('who is granted what', () => {
   })
 })
 
+describe('waking a peer', () => {
+  const wakePeer = (said: (string | Error | undefined)[]) => async (session: string) => {
+    // what a host reads to decide: the note is already there
+    const inbox = store.inbox(session)
+    const [note, ...more] = await inbox.pending()
+    expect(more).toEqual([])
+    expect(note).toMatchObject({ passive: false, hold: false })
+    await inbox.withdraw(note?.id as string)
+    const outcome = said.shift()
+    if (outcome instanceof Error) throw outcome
+    return outcome as PeerWake
+  }
+
+  it('asks the host once the note is queued, and says what it did', async () => {
+    const home = await open('home')
+    await open('peer')
+    const said = ['waking', new Error('host trouble'), undefined]
+    const tools = new Toolset(home, { sendTo: ['peer'], wakePeer: wakePeer(said) })
+    for (const words of ['A turn is starting', "can't start one", "can't start one"]) {
+      const result = await sh(tools, "ws-sessions send peer --wake 'the app is down'")
+      expect(result.isError).toBe(false)
+      expect(result.text).toContain(words)
+    }
+    // refused or empty, and the host is not asked
+    expect((await sh(tools, 'ws-sessions send --wake home hi')).isError).toBe(true)
+    expect((await sh(tools, 'echo | ws-sessions send --wake peer -')).isError).toBe(false)
+    expect(await store.inbox('peer').pending()).toEqual([])
+    expect(() => new Toolset(home, { wakePeer: () => 'waking' })).toThrow('wakePeer needs sendTo')
+  })
+
+  it("spends the recipient's budget", async () => {
+    const home = await open('home')
+    await open('peer')
+    const tools = new Toolset(home, { sendTo: ['peer'], wakePeer: () => 'waking' })
+    const inbox = store.inbox('peer')
+    const policy = new Wake(1)
+    await sh(tools, 'ws-sessions send --wake peer one')
+    const decision = await policy.next(inbox)
+    expect(decision.kind).toBe('woken')
+    await policy.take(inbox, decision)
+    await policy.ended('completed')
+    await sh(tools, 'ws-sessions send --wake peer two')
+    expect((await policy.next(inbox)).kind).toBe('spent')
+  })
+})
+
 describe('a passive note', () => {
   const passive = { kind: 'event', label: 'session home', passive: true } as const
   const answer = { kind: 'mechanism', label: 'delegate a.otter' } as const
@@ -270,27 +332,33 @@ describe('a passive note', () => {
       'only unscheduled event',
     )
     await inbox.put('fyi', { ...passive, id: 'one' })
-    expect(await store.inbox('home').pending()).toMatchObject([{ passive: true, hold: true }])
-    await expect(
-      inbox.put('fyi', { ...passive, id: 'one', passive: false, hold: true }),
-    ).rejects.toThrow('different passive')
+    expect(await store.inbox('home').pending()).toMatchObject([{ passive: true, hold: false }])
+    await expect(inbox.put('fyi', { ...passive, id: 'one', passive: false })).rejects.toThrow(
+      'different passive',
+    )
   })
 
-  it('starts no turn, ends no wait and rides on no tool result', async () => {
+  it('starts no turn and ends no wait', async () => {
     const inbox = store.inbox('home')
     const note = await inbox.put('fyi', passive)
     const wake = new Wake(2)
     expect(await wake.next(inbox)).toEqual({ kind: 'idle' })
     expect(wake.left).toBe(2)
     expect(await inbox.wait(20, { poll: 5 })).toEqual([])
-    expect(await inbox.drain()).toEqual([])
     const settled = await untilSettled(async () => 'done', null, inbox, { prompt: 'go' })
     expect(settled).toMatchObject({ wakes: 0, notes: 0 })
     await inbox.put('found it', answer)
     const spent = await untilSettled(async () => 'done', null, inbox, { prompt: 'go', maxWakes: 0 })
     expect(spent.notes).toBe(1)
-    await inbox.drain()
-    expect(await inbox.pending()).toEqual([note])
+    expect((await inbox.pending())[0]).toEqual(note)
+  })
+
+  it('rides on a tool result unless it is held', async () => {
+    const inbox = store.inbox('home')
+    const now = await inbox.put('now', passive)
+    const later = await inbox.put('later', { ...passive, hold: true })
+    expect((await inbox.drain()).map((note) => note.id)).toEqual([now.id])
+    expect(await inbox.pending()).toEqual([later])
   })
 
   it('comes along with a turn something else starts', async () => {

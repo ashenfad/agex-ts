@@ -166,11 +166,12 @@ export interface ToolOptions {
   readonly sessionDirectory?: SessionDirectory
   /** Offer `ws-sessions send` in the terminal, to these sessions alone:
    *  a note that a turn running there reads with its next tool result,
-   *  or that opens the next one, and that starts none. Being in the
-   *  directory isn't enough. Not granted to delegates either. */
+   *  or that opens the next one. It starts none without `wakePeer`.
+   *  Being in the directory isn't enough. Not granted to delegates either. */
   readonly sendTo?: SendTo
-  /** Allow `ws-sessions send --wake`, by starting the recipient's turn
-   *  (see {@link WakePeer}). Needs `sendTo`. */
+  /** Let a `ws-sessions send` note start a turn in an idle recipient,
+   *  unless the agent passes `--no-wake` (see {@link WakePeer}). Needs
+   *  `sendTo`. */
   readonly wakePeer?: WakePeer
   /** Additional terminal commands scoped to these tools. Never inherited by forks or schedules. */
   readonly terminalCommands?: Readonly<Record<string, HostCommand>>

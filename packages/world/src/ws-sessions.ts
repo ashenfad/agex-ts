@@ -200,7 +200,7 @@ function parse(
 export interface PeerCommands {
   readonly directory?: PeerCommand | null
   readonly send?: PeerCommand | null
-  /** Whether `send` takes `--wake`. */
+  /** Whether a note may start a turn, so `send` offers `--no-wake`. */
   readonly wakes?: boolean
 }
 

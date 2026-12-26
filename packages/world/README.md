@@ -450,13 +450,13 @@ const tools = worldTools(ws, {
 A note sent this way is a *passive* event, marked as coming from the
 sending session and as data rather than instructions. A turn running in the
 recipient reads it with its next tool result. Otherwise it opens the next
-turn and starts none: `Wake` stays idle and `inbox.wait()` keeps waiting
-while only passive notes are there. A host can leave one itself with
+turn and, without `wakePeer`, starts none: `Wake` stays idle and
+`inbox.wait()` keeps waiting while only passive notes are there. A host can leave one itself with
 `inbox.put(text, { kind: 'event', passive: true })`, and add `hold: true` to
 keep it out of a running turn.
 
-**Waking the recipient.** Also pass `wakePeer` to let the agent ask for a
-turn with `ws-sessions send --wake`:
+**Waking the recipient.** With `wakePeer`, a note starts a turn in an idle
+recipient:
 
 ```ts
 const tools = worldTools(ws, {
@@ -468,10 +468,12 @@ const tools = worldTools(ws, {
 })
 ```
 
-It is called once the note is queued, and the sender is told which of the
-three happened. The note is an ordinary event, so the recipient's `Wake`
-starts the turn and spends one from its budget. **Keep that budget:** it is
-what stops two agents waking each other without end.
+An agent passes `--no-wake` to leave a passive note instead, for news that
+needs nothing done. `wakePeer` is called once the note is queued, and the
+sender is told which of the three happened. That note is an ordinary event,
+so the recipient's `Wake` starts the turn and spends one from its budget.
+**Keep that budget:** it is what stops two agents waking each other without
+end.
 
 Both functions are called again at each command. Forks and delegates get
 neither grant. `Scheduler` and `runFire` take `scheduledDirectory(home,

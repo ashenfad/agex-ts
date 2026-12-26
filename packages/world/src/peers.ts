@@ -37,12 +37,12 @@ export type SessionDirectory = () => Iterable<SessionPeer> | Promise<Iterable<Se
  *  asked at each send. The caller's own session is always refused. */
 export type SendTo = Iterable<string> | (() => Iterable<string> | Promise<Iterable<string>>)
 
-/** What a host did for a `--wake` note: a turn is `running` there and
+/** What a host did for a note that wakes: a turn is `running` there and
  *  will read it, one is starting (`waking`), or none can start by itself
  *  now and the note is `waiting` for the next. */
 export type PeerWake = 'running' | 'waking' | 'waiting'
 
-/** Starts a turn in `session` for the `--wake` note just queued there, if
+/** Starts a turn in `session` for the note just queued there, if
  *  one may start within that session's own limit on automatic turns, and
  *  says which of the three happened. */
 export type WakePeer = (session: string) => PeerWake | Promise<PeerWake>
@@ -67,11 +67,11 @@ Leaves an informational note. A session at work reads it with its next tool resu
 an idle one when its next turn starts. Does not wake, fork or request an answer.
 `
 
-export const WAKE_HELP = `usage: ws-sessions send [--wake] SESSION "note"
+export const WAKE_HELP = `usage: ws-sessions send [--no-wake] SESSION "note"
 Use - for stdin. Empty stdin skips delivery. Limit ${MAX_SENT} UTF-8 bytes.
-Leaves an informational note. A session at work reads it with its next tool result,
-an idle one when its next turn starts. Does not fork or request an answer.
---wake starts that turn now. Use it only when the session has to act on the note.
+A session at work reads the note with its next tool result. An idle one starts a turn
+for it, if it may. Does not fork or request an answer.
+--no-wake leaves it for an idle session's next turn. Use it when nothing has to be done.
 `
 
 const WOKEN: Readonly<Record<PeerWake, (session: string) => string>> = {
@@ -153,8 +153,8 @@ async function activity(harness: string, runs: readonly string[]): Promise<strin
 }
 
 /** `ws-sessions send` for `home`'s agent: an event in the recipient's
- *  inbox. It is passive, so it starts no turn, unless `wake` is granted
- *  and the agent asked with `--wake`. */
+ *  inbox. `wake` lets it start a turn. Without that, or when the agent
+ *  passes `--no-wake`, it is passive and starts none. */
 export function noteSender(
   home: Workspace,
   recipients: SendTo,
@@ -165,9 +165,9 @@ export function noteSender(
     typeof recipients === 'function' ? null : new Set([...recipients].map(checkSessionName))
   return async ({ args, stdin, stdout }, signal) => {
     const given = args.slice(1)
-    const flag = wake ? given.indexOf('--wake') : -1
+    // Taken without `wake` too: no note starts a turn then.
+    const flag = given.indexOf('--no-wake')
     if (flag >= 0) given.splice(flag, 1)
-    const waking = flag >= 0
     const [target, words] = given
     if (
       given.length !== 2 ||
@@ -193,18 +193,19 @@ export function noteSender(
       throw new Error('Recipient unavailable')
     }
     signal.throwIfAborted()
+    const waking = flag < 0 ? wake : null
     await home.store.inbox(target).put(text, {
       kind: 'event',
       label: `session ${home.session}`,
       passive: !waking,
     })
-    if (!wake || !waking) {
+    if (!waking) {
       stdout.write(`Queued for ${target}'s current or next turn.\n`)
       return ''
     }
     let outcome: PeerWake = 'waiting'
     try {
-      outcome = await wake(target)
+      outcome = await waking(target)
     } catch (error) {
       // The note is queued, so a failure here is no failed send.
       warn(`could not wake session ${target}`, error)

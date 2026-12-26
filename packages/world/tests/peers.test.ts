@@ -294,14 +294,18 @@ describe('waking a peer', () => {
     const said = ['waking', new Error('host trouble'), undefined]
     const tools = new Toolset(home, { sendTo: ['peer'], wakePeer: wakePeer(said) })
     for (const words of ['A turn is starting', "can't start one", "can't start one"]) {
-      const result = await sh(tools, "ws-sessions send peer --wake 'the app is down'")
+      const result = await sh(tools, "ws-sessions send peer 'the app is down'")
       expect(result.isError).toBe(false)
       expect(result.text).toContain(words)
     }
     // refused or empty, and the host is not asked
-    expect((await sh(tools, 'ws-sessions send --wake home hi')).isError).toBe(true)
-    expect((await sh(tools, 'echo | ws-sessions send --wake peer -')).isError).toBe(false)
+    expect((await sh(tools, 'ws-sessions send home hi')).isError).toBe(true)
+    expect((await sh(tools, 'echo | ws-sessions send peer -')).isError).toBe(false)
     expect(await store.inbox('peer').pending()).toEqual([])
+    // nor for a note that asks for no turn
+    const quiet = await sh(tools, "ws-sessions send peer --no-wake 'no rush'")
+    expect(quiet.text).toContain('current or next turn')
+    expect(await store.inbox('peer').pending()).toMatchObject([{ passive: true }])
     expect(() => new Toolset(home, { wakePeer: () => 'waking' })).toThrow('wakePeer needs sendTo')
   })
 
@@ -311,12 +315,12 @@ describe('waking a peer', () => {
     const tools = new Toolset(home, { sendTo: ['peer'], wakePeer: () => 'waking' })
     const inbox = store.inbox('peer')
     const policy = new Wake(1)
-    await sh(tools, 'ws-sessions send --wake peer one')
+    await sh(tools, 'ws-sessions send peer one')
     const decision = await policy.next(inbox)
     expect(decision.kind).toBe('woken')
     await policy.take(inbox, decision)
     await policy.ended('completed')
-    await sh(tools, 'ws-sessions send --wake peer two')
+    await sh(tools, 'ws-sessions send peer two')
     expect((await policy.next(inbox)).kind).toBe('spent')
   })
 })

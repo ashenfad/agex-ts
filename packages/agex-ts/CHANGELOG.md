@@ -1,5 +1,17 @@
 # agex-ts
 
+## 0.19.0
+
+### Minor Changes
+
+- **Requires `@agex-ts/world` 0.14:** a note from another session now reaches a turn already running, and a session's `toolOptions` takes `wakePeer`, which lets its agent ask for a turn in the recipient with `ws-sessions send --wake`. agex-ts itself doesn't change.
+
+### Patch Changes
+
+- Updated dependencies [c48c4cc]
+- Updated dependencies [9cba39e]
+  - @agex-ts/world@0.14.0
+
 ## 0.18.0
 
 ### Minor Changes

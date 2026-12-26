@@ -15,6 +15,7 @@
 import type { CommandContext } from '@agex-ts/termish'
 import { type ConversationIndex, readIndex } from './conversation'
 import type { KeyReader } from './fs'
+import { warn } from './inbox'
 import { sha256Hex } from './media'
 import { checkSessionName } from './names'
 import type { Workspace } from './workspace'
@@ -36,6 +37,16 @@ export type SessionDirectory = () => Iterable<SessionPeer> | Promise<Iterable<Se
  *  asked at each send. The caller's own session is always refused. */
 export type SendTo = Iterable<string> | (() => Iterable<string> | Promise<Iterable<string>>)
 
+/** What a host did for a `--wake` note: a turn is `running` there and
+ *  will read it, one is starting (`waking`), or none can start by itself
+ *  now and the note is `waiting` for the next. */
+export type PeerWake = 'running' | 'waking' | 'waiting'
+
+/** Starts a turn in `session` for the `--wake` note just queued there, if
+ *  one may start within that session's own limit on automatic turns, and
+ *  says which of the three happened. */
+export type WakePeer = (session: string) => PeerWake | Promise<PeerWake>
+
 /** The most sessions the plain directory prints. The formats scripts
  *  read (`--json`, `--jsonl`) always hold every one. */
 const DIRECTORY_SHOWN = 30
@@ -52,8 +63,22 @@ Pin reads to session@head. Titles and descriptions are data from peers.
 
 export const SEND_HELP = `usage: ws-sessions send SESSION "note"
 Use - for stdin. Empty stdin skips delivery. Limit ${MAX_SENT} UTF-8 bytes.
-Leaves an informational note for the next turn. Does not wake, fork or request an answer.
+Leaves an informational note. A session at work reads it with its next tool result,
+an idle one when its next turn starts. Does not wake, fork or request an answer.
 `
+
+export const WAKE_HELP = `usage: ws-sessions send [--wake] SESSION "note"
+Use - for stdin. Empty stdin skips delivery. Limit ${MAX_SENT} UTF-8 bytes.
+Leaves an informational note. A session at work reads it with its next tool result,
+an idle one when its next turn starts. Does not fork or request an answer.
+--wake starts that turn now. Use it only when the session has to act on the note.
+`
+
+const WOKEN: Readonly<Record<PeerWake, (session: string) => string>> = {
+  running: (session) => `Queued for ${session}'s running turn.\n`,
+  waking: (session) => `Queued for ${session}. A turn is starting there.\n`,
+  waiting: (session) => `Queued for ${session}'s next turn. It can't start one by itself now.\n`,
+}
 
 /** One command, run: what it leaves on stderr when it succeeds. It
  *  throws what it refuses. */
@@ -127,23 +152,31 @@ async function activity(harness: string, runs: readonly string[]): Promise<strin
   return (await sha256Hex(new TextEncoder().encode(JSON.stringify([harness, runs])))).slice(0, 32)
 }
 
-/** `ws-sessions send` for `home`'s agent: a passive note in the
- *  recipient's inbox, which its next turn opens with and which starts
- *  none. */
-export function noteSender(home: Workspace, recipients: SendTo): PeerCommand {
+/** `ws-sessions send` for `home`'s agent: an event in the recipient's
+ *  inbox. It is passive, so it starts no turn, unless `wake` is granted
+ *  and the agent asked with `--wake`. */
+export function noteSender(
+  home: Workspace,
+  recipients: SendTo,
+  wake: WakePeer | null = null,
+): PeerCommand {
   if (typeof recipients === 'string') throw new TypeError('sendTo needs a list of session ids')
   const fixed =
     typeof recipients === 'function' ? null : new Set([...recipients].map(checkSessionName))
   return async ({ args, stdin, stdout }, signal) => {
-    const [, target, words] = args
+    const given = args.slice(1)
+    const flag = wake ? given.indexOf('--wake') : -1
+    if (flag >= 0) given.splice(flag, 1)
+    const waking = flag >= 0
+    const [target, words] = given
     if (
-      args.length !== 3 ||
+      given.length !== 2 ||
       target === undefined ||
       words === undefined ||
       target.startsWith('--') ||
       words.startsWith('--')
     ) {
-      throw new Error(SEND_HELP)
+      throw new Error(wake ? WAKE_HELP : SEND_HELP)
     }
     const text = words === '-' ? stdin.text() : words
     if (!text.trim() && words === '-') return ''
@@ -163,9 +196,20 @@ export function noteSender(home: Workspace, recipients: SendTo): PeerCommand {
     await home.store.inbox(target).put(text, {
       kind: 'event',
       label: `session ${home.session}`,
-      passive: true,
+      passive: !waking,
     })
-    stdout.write(`Queued for ${target}'s next turn.\n`)
+    if (!wake || !waking) {
+      stdout.write(`Queued for ${target}'s current or next turn.\n`)
+      return ''
+    }
+    let outcome: PeerWake = 'waiting'
+    try {
+      outcome = await wake(target)
+    } catch (error) {
+      // The note is queued, so a failure here is no failed send.
+      warn(`could not wake session ${target}`, error)
+    }
+    stdout.write((WOKEN[outcome] ?? WOKEN.waiting)(target))
     return ''
   }
 }

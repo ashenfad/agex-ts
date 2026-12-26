@@ -1,5 +1,5 @@
 import { type Answer, type Job, renderAnswer } from './answers'
-import { DIRECTORY_HELP, type PeerCommand, SEND_HELP } from './peers'
+import { DIRECTORY_HELP, type PeerCommand, SEND_HELP, WAKE_HELP } from './peers'
 import { type CommandFactory, commandFactory } from './profile'
 import { type ActionOptions, type Sessions, type SessionsArgs, act } from './sessions'
 
@@ -200,6 +200,8 @@ function parse(
 export interface PeerCommands {
   readonly directory?: PeerCommand | null
   readonly send?: PeerCommand | null
+  /** Whether `send` takes `--wake`. */
+  readonly wakes?: boolean
 }
 
 /** `ws-sessions`: delegation when there is a `helper`, and the peer
@@ -210,7 +212,7 @@ export function sessionsCommand(
   opts: ActionOptions,
   peers: PeerCommands = {},
 ): CommandFactory {
-  const { directory = null, send = null } = peers
+  const { directory = null, send = null, wakes = false } = peers
   return commandFactory(
     ({ ws }) =>
       async (ctx) => {
@@ -223,7 +225,7 @@ export function sessionsCommand(
         }
         const usage =
           (helper ? help(ws._scheduled) : '') +
-          (sends ? SEND_HELP : '') +
+          (sends ? (wakes ? WAKE_HELP : SEND_HELP) : '') +
           (directory ? DIRECTORY_HELP : '')
         if (
           (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) ||
@@ -302,7 +304,7 @@ export function sessionsCommand(
           : []),
         ...(send
           ? [
-              'Use ws-sessions send SESSION "note" or pipe to ws-sessions send SESSION - to leave information for another session’s next turn without waking it.',
+              'Use ws-sessions send SESSION "note" or pipe to ws-sessions send SESSION - to leave information for another session. One at work reads it with its next tool result, an idle one when its next turn starts.',
             ]
           : []),
       ].join('\n  '),

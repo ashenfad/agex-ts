@@ -447,11 +447,31 @@ const tools = worldTools(ws, {
   note from stdin (up to 4096 bytes). It takes a list of session ids or a
   function that returns one. The caller's own session is always refused.
 
-A note sent this way is a *passive* event. It opens the recipient's next
-turn, marked as coming from the sending session and as data rather than
-instructions, and it starts no turn: `Wake` stays idle and `inbox.wait()`
-keeps waiting while only passive notes are there. A host can leave one
-itself with `inbox.put(text, { kind: 'event', passive: true })`.
+A note sent this way is a *passive* event, marked as coming from the
+sending session and as data rather than instructions. A turn running in the
+recipient reads it with its next tool result. Otherwise it opens the next
+turn and starts none: `Wake` stays idle and `inbox.wait()` keeps waiting
+while only passive notes are there. A host can leave one itself with
+`inbox.put(text, { kind: 'event', passive: true })`, and add `hold: true` to
+keep it out of a running turn.
+
+**Waking the recipient.** Also pass `wakePeer` to let the agent ask for a
+turn with `ws-sessions send --wake`:
+
+```ts
+const tools = worldTools(ws, {
+  sendTo: ['characters'],
+  wakePeer: (session) => {
+    if (host.running(session)) return 'running'
+    return host.startTurn(session) ? 'waking' : 'waiting'
+  },
+})
+```
+
+It is called once the note is queued, and the sender is told which of the
+three happened. The note is an ordinary event, so the recipient's `Wake`
+starts the turn and spends one from its budget. **Keep that budget:** it is
+what stops two agents waking each other without end.
 
 Both functions are called again at each command. Forks and delegates get
 neither grant. `Scheduler` and `runFire` take `scheduledDirectory(home,
@@ -748,7 +768,7 @@ without bodies and atomic replacement of bodies and images.
 These notes and ordinary notes with `hold: true` wait for the next
 opening. `pending()` includes them. `pending({ includeHeld: false })`
 and tool-result drains skip them. Use `turn.opening()` for a wake or
-`turn.opening({ woken: false })` to take only held notes before a
+`turn.opening({ woken: false })` to take only held notes and events before a
 person's prompt. Lower-level hosts can use `inbox.drainOpening()`.
 At opening, a workspace inbox checks the schedule names at the current
 head. It withdraws held notes whose originating file is gone, unless

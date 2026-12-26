@@ -406,7 +406,7 @@ export {
   fireId,
   runFire,
 } from './schedules/fires'
-export type { SendTo, SessionDirectory, SessionPeer } from './peers'
+export type { PeerWake, SendTo, SessionDirectory, SessionPeer, WakePeer } from './peers'
 export {
   type FireAlert,
   type FireAlertSink,

@@ -49,7 +49,13 @@ import { EditError } from '../editing'
 import { ReadOnlyError, ScopeClosedError, UnknownCallError } from '../errors'
 import { CALLS_LABEL, type Inbox, type Note, type NoteImage, WAKE_HINT, warn } from '../inbox'
 import { normalize, resolve } from '../path'
-import { type SendTo, type SessionDirectory, directoryReader, noteSender } from '../peers'
+import {
+  type SendTo,
+  type SessionDirectory,
+  type WakePeer,
+  directoryReader,
+  noteSender,
+} from '../peers'
 import type { HostCommand } from '../profile'
 import { type SessionRunner, type Sessions, sessionsTool } from '../sessions'
 import type { CallMark, Workspace } from '../workspace'
@@ -159,9 +165,13 @@ export interface ToolOptions {
    *  embedder's own `terminalCommands`. */
   readonly sessionDirectory?: SessionDirectory
   /** Offer `ws-sessions send` in the terminal, to these sessions alone:
-   *  a note that opens the recipient's next turn and starts none. Being
-   *  in the directory isn't enough. Not granted to delegates either. */
+   *  a note that a turn running there reads with its next tool result,
+   *  or that opens the next one, and that starts none. Being in the
+   *  directory isn't enough. Not granted to delegates either. */
   readonly sendTo?: SendTo
+  /** Allow `ws-sessions send --wake`, by starting the recipient's turn
+   *  (see {@link WakePeer}). Needs `sendTo`. */
+  readonly wakePeer?: WakePeer
   /** Additional terminal commands scoped to these tools. Never inherited by forks or schedules. */
   readonly terminalCommands?: Readonly<Record<string, HostCommand>>
   /** What runs the delegates `sessions` asks for, over the helper's
@@ -427,9 +437,11 @@ export class Toolset {
     this.detach = grace
     this.waitLimit = limit
     this.wakes = opts.wakes === true
+    if (opts.wakePeer && !opts.sendTo) throw new TypeError('wakePeer needs sendTo')
     this.#peers = {
       directory: opts.sessionDirectory ? directoryReader(ws, opts.sessionDirectory) : null,
-      send: opts.sendTo ? noteSender(ws, opts.sendTo) : null,
+      send: opts.sendTo ? noteSender(ws, opts.sendTo, opts.wakePeer) : null,
+      wakes: opts.wakePeer !== undefined,
     }
     this.#tools = new Map(this.#world(opts).map((t) => [t.name, t]))
     for (const tool of opts.extra ?? []) this.#tools.set(tool.name, this.#extra(tool))

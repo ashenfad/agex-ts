@@ -1,5 +1,16 @@
 # agex-ts
 
+## 0.20.0
+
+### Minor Changes
+
+- **Requires `@agex-ts/world` 0.15:** where a session's `toolOptions` has `wakePeer`, a note its agent leaves another session starts a turn there unless it passes `--no-wake`, which replaces `--wake`. agex-ts itself doesn't change.
+
+### Patch Changes
+
+- Updated dependencies [60b5125]
+  - @agex-ts/world@0.15.0
+
 ## 0.19.0
 
 ### Minor Changes

@@ -71,6 +71,38 @@ const BOOKKEEPING_TOOLS: ReadonlySet<unknown> = new Set([
   MERGE_RECORD_TOOL,
 ])
 
+/** Another session's own `ws-git` tags, as of its last commit. */
+export async function tagsAt(store: Store, session: string): Promise<Record<string, string>> {
+  const head = await store.repo.branches.get(session)
+  return parseBlob(await (await store.repo.snapshot({ commit: head })).get(BLOB_KEY)).tags
+}
+
+/**
+ * Where a bare name that named nothing here is a `ws-git` tag, as a
+ * sentence to end a refusal with; `''` where it is none.
+ *
+ * A tag is one session's own, so a name read off another session's log
+ * or out of its note answers only as `session@name`. The refusal gives
+ * that spelling and doesn't read the tag: two sessions may use one
+ * name, and which was meant is the reader's to say.
+ */
+export async function taggedElsewhere(store: Store, self: string, name: string): Promise<string> {
+  if (name === '' || name.includes('@') || name.includes(':')) return ''
+  const found: string[] = []
+  for (const session of [...(await store.sessions())].sort()) {
+    if (session === self) continue
+    try {
+      if (Object.hasOwn(await tagsAt(store, session), name)) found.push(`${session}@${name}`)
+    } catch {
+      // Deleted since it was listed, or its state can't be read: no
+      // answer from this one, and the refusal still stands.
+    }
+  }
+  if (found.length === 0) return ''
+  const more = found.length > 3 ? ` and ${found.length - 3} more` : ''
+  return ` It is another session's tag: ${found.slice(0, 3).join(', ')}${more}.`
+}
+
 /** What an agent typing a ref means by a commit: hex, long enough. */
 export const HASH_RE = /^[0-9a-f]{7,}$/
 const TAG_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/
@@ -730,7 +762,7 @@ export class WorkspaceIndex {
     if (tagged !== undefined) return tagged
     if (!HASH_RE.test(ref)) {
       throw new WorldError(
-        `${repr(ref)} is not a commit — sessions are branches, and a branch does not switch here. Name a commit from ws-git log, or a tag from ws-git tag.`,
+        `${repr(ref)} is not a commit — sessions are branches, and a branch does not switch here. Name a commit from ws-git log, or a tag from ws-git tag.${await taggedElsewhere(this.#host.store, this.#host.session, ref)}`,
       )
     }
     const mine = (await this.log()).map((c) => c.hash)

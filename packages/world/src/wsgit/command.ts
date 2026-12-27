@@ -24,6 +24,8 @@ import {
   type WorkspaceIndex,
   changeBase,
   parseBlob,
+  taggedElsewhere,
+  tagsAt,
   virtualParents,
 } from '../agentgit'
 import { SessionExistsError, UnknownRefError, UnknownSessionError, WorldError } from '../errors'
@@ -121,8 +123,14 @@ class Verb {
     return this.storeTag(word)
   }
 
-  noSuchRef(name: string): string {
-    return `unknown session or store tag ${repr(name)}: this store holds no session and no store tag of that name (ws-git branch lists the sessions, ws-git tag --store the store tags)`
+  async noSuchRef(name: string): Promise<string> {
+    const hint = await this.taggedElsewhere(name)
+    return `unknown session or store tag ${repr(name)}: this store holds no session and no store tag of that name (ws-git branch lists the sessions, ws-git tag --store the store tags)${hint === '' ? '' : `.${hint}`}`
+  }
+
+  /** The sentence that says whose tag a bare name is, or `''`. */
+  taggedElsewhere(name: string): Promise<string> {
+    return taggedElsewhere(this.ws.store, this.ws.session, name)
   }
 
   async requireSession(name: string): Promise<void> {
@@ -146,10 +154,12 @@ class Verb {
    *  commit id expanded against its history. */
   async refCommit(session: string, word: string): Promise<string> {
     await this.requireSession(session)
-    const head = session === this.ws.session ? this.ws.head : await this.repo.branches.get(session)
-    const blob = parseBlob(await (await this.repo.snapshot({ commit: head })).get(GIT_KEY))
-    const tagged = blob.tags[word]
-    if (tagged !== undefined) return tagged
+    const own = session === this.ws.session
+    // This session's own are read live: one made earlier on the same
+    // command line isn't committed yet.
+    const tags = own ? await this.git.tags.list() : await tagsAt(this.ws.store, session)
+    if (Object.hasOwn(tags, word)) return tags[word] as string
+    const head = own ? this.ws.head : await this.repo.branches.get(session)
     const whole = await this.expandIn(head, word, `on session ${repr(session)}`)
     if (!HASH_RE.test(whole)) throw new Refusal(this.notARef(session, word))
     return whole
@@ -178,7 +188,7 @@ class Verb {
     const settings = { ...this.ws.settings, root: this.ws.root }
     if (tagged !== null) return this.ws.store._frozenView(`@store/tag/${name}`, tagged, settings)
     if (!name.includes('@') && !(await this.isSession(name))) {
-      throw new Refusal(this.noSuchRef(name))
+      throw new Refusal(await this.noSuchRef(name))
     }
     await this.requireSession(name)
     return this.ws.store.resolve(name, settings)
@@ -451,7 +461,7 @@ async function checkout(v: Verb, rest: string[]): Promise<Out> {
         ? base
         : await takeRef(v, want)
     await v.git.requireUnmerged('checkout -- <paths>')
-    await v.ws.checkout(ref, { paths: paths.map((a) => v.abspath(a)) })
+    await v.ws.checkout(await exactRef(v, ref), { paths: paths.map((a) => v.abspath(a)) })
     v.write(`Updated ${paths.length} path${paths.length === 1 ? '' : 's'} from ${ref}\n`)
     return
   }
@@ -471,6 +481,26 @@ async function checkout(v: Verb, rest: string[]): Promise<Out> {
 async function takeRef(v: Verb, ref: string): Promise<string> {
   if (ref === 'HEAD' || HASH_RE.test(ref) || ref in (await v.git.tags.list())) {
     return v.git.resolve(ref)
+  }
+  return ref
+}
+
+/** What a checkout of paths reads: `session@x` with `x` (a tag of that
+ *  session's, or a short id) spelled as the commit it names, and any
+ *  other ref as it came, once it is known to name something. */
+async function exactRef(v: Verb, ref: string): Promise<string> {
+  const at = ref.lastIndexOf('@')
+  if (at > 0 && !ref.startsWith('@')) {
+    const session = ref.slice(0, at)
+    return `${session}@${await v.refCommit(session, ref.slice(at + 1))}`
+  }
+  try {
+    await v.ws.resolveRef(ref)
+  } catch (e) {
+    if (!(e instanceof UnknownRefError)) throw e
+    throw new Refusal(
+      `nothing to take from ${repr(ref)}: this store holds no session, no store tag and no commit of this session under that name.${await v.taggedElsewhere(ref)}`,
+    )
   }
   return ref
 }
@@ -530,10 +560,23 @@ async function tag(v: Verb, rest: string[]): Promise<Out> {
       'tag takes a name and optionally a commit (try: -f to move a name that is taken, -d to drop one).',
     )
   }
-  await v.git.tags.add(args[0] as string, {
+  const name = args[0] as string
+  if (name === v.ws.session || (await v.isSession(name))) {
+    // A tag of yours is read before a session, so one named after a
+    // session would answer for it in every verb that takes a ref. It is
+    // also what an agent types to list that session's tags.
+    throw new Refusal(
+      `${repr(name)} is a session, so a tag can't take its name: ws-git log ${name} lists that session's commits and tags.`,
+    )
+  }
+  const commit = await v.git.tags.add(name, {
     ...(args[1] !== undefined && { at: args[1] }),
     force,
   })
+  // git says nothing here. A tag is one session's own, so the spelling
+  // that works from another session is worth a line: it is the one to
+  // put in a note.
+  v.write(`${name} -> ${commit.slice(0, 7)} (from another session: ${v.ws.session}@${name})\n`)
   return
 }
 
@@ -889,7 +932,7 @@ async function snapshotRef(v: Verb, ref: string): Promise<string> {
   const at = ref.lastIndexOf('@')
   if (at > 0) return `${ref.slice(0, at)}@${await v.refCommit(ref.slice(0, at), ref.slice(at + 1))}`
   if (await v.isSession(ref)) return `${ref}@${await v.repo.branches.get(ref)}`
-  if ((await v.storeTag(ref)) === null) throw new Refusal(v.noSuchRef(ref))
+  if ((await v.storeTag(ref)) === null) throw new Refusal(await v.noSuchRef(ref))
   return ref
 }
 
@@ -1227,7 +1270,7 @@ async function refForRead(
   }
   const commit = await v.storeTagRef(ref)
   if (commit !== null) return tagged(ref, commit)
-  throw new Refusal(v.noSuchRef(ref))
+  throw new Refusal(await v.noSuchRef(ref))
 }
 
 /** A workspace path's place under the root's `.trace`: `''` for
@@ -1432,6 +1475,31 @@ async function namesAPath(v: Verb, path: string): Promise<boolean> {
   }
 }
 
+/** Whether a word that names nothing in the tree is a ref to try. One
+ *  with an `@` is only when its session half is there to read: a file
+ *  name may hold an `@` (`icon@2x.png`), and a mistyped one is a path
+ *  that isn't here, not a session that isn't. */
+async function readsAsRef(v: Verb, word: string): Promise<boolean> {
+  const at = word.lastIndexOf('@')
+  if (at < 0) return true
+  const session = word.slice(0, at)
+  return (
+    at < word.length - 1 &&
+    (session === v.ws.session || session.startsWith('@store/tag/') || (await v.isSession(session)))
+  )
+}
+
+/** The commit a word names for `diff`, or null for a word that is a
+ *  session or nothing: a store tag's, or `session@x`, with `x` a commit
+ *  of that session's or its own tag. */
+async function fixedPoint(v: Verb, word: string): Promise<string | null> {
+  if (!word.includes('@')) return v.storeTagRef(word)
+  if (word.includes(':')) {
+    throw new Refusal(`diff takes its paths after the ref: ${repr(word)} holds one.`)
+  }
+  return commitForRead(v, word)
+}
+
 async function diff(v: Verb, rest: string[]): Promise<Out> {
   let cached = false
   let check = false
@@ -1452,11 +1520,11 @@ async function diff(v: Verb, rest: string[]): Promise<Out> {
     const ref = words[0] ?? null
     words = after
     if (ref !== null) {
-      const tagged = await v.storeTagRef(ref)
+      const tagged = await fixedPoint(v, ref)
       if (tagged === null && !(await v.isSession(ref))) {
         return usage(
           'diff',
-          `diff ${ref} -- <paths>: ${repr(ref)} is not a session or a store tag.`,
+          `diff ${ref} -- <paths>: ${repr(ref)} is not a session or a store tag.${await v.taggedElsewhere(ref)}`,
         )
       }
       if (cached || check) {
@@ -1476,7 +1544,8 @@ async function diff(v: Verb, rest: string[]): Promise<Out> {
   }
   const paths = words.map((w) => v.abspath(w))
   if (words.length > 0 && !(await namesAPath(v, paths[0] as string))) {
-    const tagged = await v.storeTagRef(words[0] as string)
+    const word = words[0] as string
+    const tagged = (await readsAsRef(v, word)) ? await fixedPoint(v, word) : null
     if (tagged !== null || (await v.isSession(words[0] as string))) {
       if (cached || check) {
         return usage(
@@ -1491,7 +1560,7 @@ async function diff(v: Verb, rest: string[]): Promise<Out> {
     if (!(await namesAPath(v, path))) {
       return fail(
         1,
-        `ambiguous argument ${repr(words[i] as string)}: unknown session, store tag or path. ws-git branch lists the sessions; a pathspec has to name something in your tree.`,
+        `ambiguous argument ${repr(words[i] as string)}: unknown session, store tag or path. ws-git branch lists the sessions; a pathspec has to name something in your tree.${await v.taggedElsewhere(words[i] as string)}`,
       )
     }
   }

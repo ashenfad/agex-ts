@@ -546,6 +546,33 @@ describe('ws.cherryPick', () => {
     await ws.close()
   })
 
+  it("reads the other session's own tag, as checkout and resolveRef do", async () => {
+    const store = await Store.open(await newKV())
+    const lib = await store.open('lib')
+    await lib.files.write('lib/a.txt', 'one\n')
+    const first = await lib.index.commit('lib 1.0')
+    await lib.index.tags.add('lib-1.0')
+    await lib.files.write('lib/a.txt', 'two\n')
+    await lib.index.commit('lib 1.1')
+    const ws = await store.open('app')
+    await ws.files.write('app.txt', 'app\n')
+    await ws.index.commit('app')
+    expect(await ws.resolveRef('lib@lib-1.0')).toEqual({ commit: first, label: `lib@${first}` })
+    await ws.checkout('lib@lib-1.0', { paths: ['lib'] })
+    expect(await read(ws, 'lib/a.txt')).toBe('one\n')
+    await ws.discard()
+    // The bare name is only a ref in the session that made it.
+    await expect(ws.checkout('lib-1.0', { paths: ['lib'] })).rejects.toThrow(UnknownRefError)
+    await expect(ws.cherryPick('lib@lib-9')).rejects.toThrow(UnknownRefError)
+    await expect(ws.cherryPick('lib@constructor')).rejects.toThrow(UnknownRefError)
+    const other = await store.open('other')
+    await other.files.write('app.txt', 'app\n')
+    await other.index.commit('app')
+    expect(await other.cherryPick('lib@lib-1.0')).toMatchObject({ merged: true })
+    expect(await read(other, 'lib/a.txt')).toBe('one\n')
+    for (const w of [lib, ws, other]) await w.close()
+  })
+
   it("brings only a delegate's own work from its first commit", async () => {
     const ws = await open()
     await ws.files.write('base.txt', 'base\n')

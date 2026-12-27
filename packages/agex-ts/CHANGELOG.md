@@ -1,5 +1,16 @@
 # agex-ts
 
+## 0.21.0
+
+### Minor Changes
+
+- **Requires `@agex-ts/world` 0.16:** an agent can copy files from another session at a tag, with `ws-git checkout SESSION@TAG -- PATHS`. agex-ts itself doesn't change.
+
+### Patch Changes
+
+- Updated dependencies [802df3f]
+  - @agex-ts/world@0.16.0
+
 ## 0.20.0
 
 ### Minor Changes

@@ -1,5 +1,16 @@
 # agex-ts
 
+## 0.22.0
+
+### Minor Changes
+
+- **Requires `@agex-ts/world` 0.17:** `ws-sessions directory` lists what each session offers. agex-ts itself doesn't change.
+
+### Patch Changes
+
+- Updated dependencies [213864c]
+  - @agex-ts/world@0.17.0
+
 ## 0.21.0
 
 ### Minor Changes

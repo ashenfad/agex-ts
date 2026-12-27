@@ -1410,8 +1410,9 @@ session was given (`seed`), splitting its changes into `inSeed` and
 `elsewhere`, so a delegate's collateral doesn't go unnoticed.
 
 **`ws.checkout(ref, {paths})`** takes paths from anywhere: another
-session by name (at its agent's last commit), `session@commit`, a store
-tag. A file is taken; a directory is mirrored (what `ref` lacks there is
+session by name (at its agent's last commit), `session@commit`,
+`session@tag` with that session's own `ws-git` tag, or a store tag. A
+file is taken; a directory is mirrored (what `ref` lacks there is
 removed). The commit records `takenFrom`, the files taken, and what was
 removed.
 

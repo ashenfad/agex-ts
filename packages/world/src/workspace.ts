@@ -33,6 +33,7 @@ import {
   isAgentCommit,
   isBookkeepingCommit,
   parseBlob,
+  tagsAt,
   virtualParents,
 } from './agentgit'
 import { AttachFS, CallFS, type Stance, SubtreeFS } from './attach'
@@ -1664,8 +1665,11 @@ export class Workspace {
     return changeBase(this.store, entry)
   }
 
-  /** A commit `session`'s history holds, by id or a prefix of one. */
+  /** A commit `session`'s history holds: by its own `ws-git` tag, by id
+   *  or by a prefix of one. No tag can be spelled like an id. */
   async #expandIn(session: string, prefix: string): Promise<string> {
+    const tags = await tagsAt(this.store, session)
+    if (Object.hasOwn(tags, prefix)) return tags[prefix] as string
     if (/^[0-9a-f]{7,}$/.test(prefix)) {
       const found = new Set<string>()
       for await (const c of this.store.repo.log({ branch: session })) {

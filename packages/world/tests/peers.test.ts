@@ -225,6 +225,47 @@ describe('who is granted what', () => {
     expect(note?.label).toBe('session home')
   })
 
+  it('lists only offers that are committed, readable and in view', async () => {
+    const home = await open('home')
+    const kit = await store.open('kit', { autocommit: false })
+    opened.push(kit)
+    const offers = async (session: string) => {
+      const opts: ToolOptions = { sessionDirectory: () => [{ session }] }
+      return JSON.parse(await run(home, opts, 'ws-sessions directory --json'))[0].offers
+    }
+    expect(await offers('kit')).toEqual([])
+    await kit.files.write('shared/poses/ABOUT.md', 'Twelve poses')
+    expect(await offers('kit')).toEqual([])
+    await kit.files.write('shared/bad/ABOUT.md', new Uint8Array([0xff, 0xfe]))
+    await kit.files.write('shared/folder/ABOUT.md/x.md', 'ABOUT.md is a folder')
+    await kit.files.write('shared/later/notes.md', 'x')
+    await kit.commit()
+    const poses = { source: 'kit:shared/poses', summary: 'Twelve poses' }
+    expect(await offers('kit')).toEqual([poses])
+
+    const narrowed = await kit.fork('narrowed', { paths: ['shared/later'] })
+    opened.push(narrowed)
+    expect(await offers('narrowed')).toEqual([])
+
+    await kit.files.remove('shared/poses/ABOUT.md')
+    await kit.commit()
+    expect(await offers('kit')).toEqual([])
+    await kit.terminal('rm -r shared')
+    await kit.files.write('shared', 'a file, not a folder')
+    await kit.commit()
+    expect(await offers('kit')).toEqual([])
+  })
+
+  it('names an offer as ws-git reads it', async () => {
+    const home = await open('home', { commands: { 'ws-git': wsGit } })
+    const kit = await open('kit')
+    await kit.files.write('shared/poses/ABOUT.md', '# Poses\n\nTwelve poses')
+    await kit.commit()
+    const opts: ToolOptions = { sessionDirectory: () => [{ session: 'kit' }] }
+    expect(await run(home, opts, 'ws-sessions directory')).toContain('  kit:shared/poses "Twelve')
+    expect(await run(home, opts, 'ws-git show kit:shared/poses/ABOUT.md')).toContain('# Poses')
+  })
+
   it('lets a scheduled command list but never send', async () => {
     const home = await open('home', { commands: scheduleCommands({ timezone: 'UTC' }) })
     await open('peer')

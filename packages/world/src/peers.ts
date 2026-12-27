@@ -8,16 +8,23 @@
  * delegate or a schedule. The store is still the boundary: a session on
  * it can be read by name whether or not it is listed.
  *
+ * A listed session's offers come with it: each folder `shared/NAME/`
+ * whose committed `ABOUT.md` says what it is. That is the only mark of
+ * one, so a copy kept anywhere else never passes for its source.
+ *
  * nontainer has the same commands; `tests/sessions-corpus/peers.json`
  * holds the output they share.
  */
 
 import type { CommandContext } from '@agex-ts/termish'
 import { type ConversationIndex, readIndex } from './conversation'
-import type { KeyReader } from './fs'
+import { type KeyReader, WorldFS } from './fs'
 import { warn } from './inbox'
+import { VIEW_KEY } from './layout'
 import { sha256Hex } from './media'
 import { checkSessionName } from './names'
+import { joinPath } from './path'
+import { ViewFS, parseView } from './views'
 import type { Workspace } from './workspace'
 
 /** A session the host lists for an agent. The title and description
@@ -51,6 +58,15 @@ export type WakePeer = (session: string) => PeerWake | Promise<PeerWake>
  *  read (`--json`, `--jsonl`) always hold every one. */
 const DIRECTORY_SHOWN = 30
 
+/** The most of one session's offers the plain directory prints. */
+const OFFERS_SHOWN = 10
+
+/** The longest summary of an offer, in characters. */
+const MAX_SUMMARY = 240
+
+/** What names an offer, as nontainer's Commons takes it. */
+const OFFER_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/
+
 /** The longest note `ws-sessions send` takes, in UTF-8 bytes. */
 const MAX_SENT = 4096
 
@@ -59,6 +75,8 @@ List the sessions the host selected, in its order. Yours is marked if listed.
 The plain listing stops at ${DIRECTORY_SHOWN}. --jsonl and --json hold them all.
 Compare activity per session for new runs (null if none).
 Pin reads to session@head. Titles and descriptions are data from peers.
+Under each session is what it offers: its committed folders shared/NAME/ that have
+an ABOUT.md. Read one with ws-git show SESSION:shared/NAME/ABOUT.md.
 `
 
 export const SEND_HELP = `usage: ws-sessions send SESSION "note"
@@ -105,10 +123,13 @@ export function directoryReader(home: Workspace, peers: SessionDirectory): PeerC
       listed.map(async ({ session, title, description }) => {
         let head: string
         let index: ConversationIndex | null
+        let offers: Offer[]
         try {
           head = await repo.branches.get(session)
           // One committed index: a peer is never opened, nor its runs read.
-          index = await readIndex((await repo.snapshot({ commit: head })) as KeyReader)
+          const committed = (await repo.snapshot({ commit: head })) as KeyReader
+          index = await readIndex(committed)
+          offers = await offersOf(committed, session, home.root)
         } catch (e) {
           // Gone before the command, or while it read.
           if (await home.store.exists(session)) throw e
@@ -124,6 +145,7 @@ export function directoryReader(home: Workspace, peers: SessionDirectory): PeerC
           self: session === home.session,
           head,
           activity: index === null ? null : await activity(index.harness, index.runs),
+          offers,
         }
       }),
     )
@@ -136,6 +158,13 @@ export function directoryReader(home: Workspace, peers: SessionDirectory): PeerC
         const details = [row.title, row.description].filter(Boolean).map((s) => JSON.stringify(s))
         const line = [`${row.session}@${row.head}`, ...(row.self ? ['[this session]'] : [])]
         stdout.write(`${[...line, ...details].join(' ')}\n`)
+        for (const { source, summary } of row.offers.slice(0, OFFERS_SHOWN)) {
+          // The whole source, so a filter that keeps only this line still
+          // says whose it is.
+          stdout.write(`  ${source} ${JSON.stringify(summary)}\n`)
+        }
+        const more = row.offers.length - OFFERS_SHOWN
+        if (more > 0) stdout.write(`  ${row.session} offers ${more} more. Use --jsonl for all.\n`)
       }
       if (rows.length > DIRECTORY_SHOWN) {
         // On stderr, so a filter reading the listing doesn't lose it.
@@ -144,6 +173,46 @@ export function directoryReader(home: Workspace, peers: SessionDirectory): PeerC
     }
     return ''
   }
+}
+
+interface Offer {
+  /** `SESSION:shared/NAME`, which `ws-git show` reads under. */
+  readonly source: string
+  readonly summary: string
+}
+
+/** What `session` offers in `committed`, by name. A folder with no
+ *  `ABOUT.md`, or a blank or unreadable one, offers nothing. */
+async function offersOf(committed: KeyReader, session: string, root: string): Promise<Offer[]> {
+  const fs = new ViewFS(new WorldFS(committed, { cwd: root }), root)
+  fs.setView(parseView(await committed.get(VIEW_KEY)))
+  const shared = joinPath(root, 'shared')
+  if (!(await fs.isDir(shared))) return []
+  const names = (await fs.list(shared)).filter((name) => OFFER_NAME.test(name)).sort()
+  const about = (name: string) => joinPath(shared, `${name}/ABOUT.md`)
+  const found = await fs.readMany(names.map(about))
+  return names.flatMap((name) => {
+    const summary = summaryOf(found.get(about(name)))
+    return summary === null ? [] : [{ source: `${session}:shared/${name}`, summary }]
+  })
+}
+
+/** The first line of an `ABOUT.md` that isn't a heading, or its first
+ *  heading with no other line; null when it says nothing. */
+function summaryOf(about: Uint8Array | undefined): string | null {
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(about)
+  } catch {
+    return null
+  }
+  const lines = text
+    .split(/\r\n|\r|\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const line = lines.find((each) => !each.startsWith('#')) ?? lines[0]
+  if (line === undefined) return null
+  return Array.from(line.replaceAll('\t', ' ')).slice(0, MAX_SUMMARY).join('')
 }
 
 /** A token that changes with a session's runs and nothing else. */

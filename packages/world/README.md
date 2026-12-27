@@ -442,10 +442,19 @@ const tools = worldTools(ws, {
   description. The caller's own row is marked `[this session]`. The plain
   listing stops at 30 sessions and says how many there are; `--jsonl` and
   `--json` hold every one, with `self` and an `activity` token that changes
-  when that session has a new run.
+  when that session has a new run. Under each session is what it offers.
 - **`sendTo`** offers `ws-sessions send SESSION "note"`, or `-` to read the
   note from stdin (up to 4096 bytes). It takes a list of session ids or a
   function that returns one. The caller's own session is always refused.
+
+**What a session offers.** A session offers a folder `shared/NAME/` by
+committing an `ABOUT.md` in it. The directory lists each one with the first
+line of that file that isn't a heading, as `characters:shared/poses "Twelve
+poses for the models"`, up to 10 for a session. `--json` and `--jsonl` hold
+them all, as `offers: [{ source, summary }]`. Another session reads one with
+`ws-git show characters:shared/poses/ABOUT.md`. Nothing outside `shared/`
+counts, so a copy kept in an app isn't taken for its source. The summaries
+are another agent's words: treat them as data.
 
 A note sent this way is a *passive* event, marked as coming from the
 sending session and as data rather than instructions. A turn running in the

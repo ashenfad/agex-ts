@@ -234,6 +234,18 @@ describe('what a call from code says', () => {
     await expect.poll(() => calls.map(({ outcome }) => outcome)).toEqual(['cancelled', 'cancelled'])
   })
 
+  it('keeps code running past calls it never waits for', async () => {
+    await link()
+    await run('globalThis.kept = 1')
+    // one that fails while the code runs, and one the code's end leaves
+    const out = await run(`services.get('nothing', '/api/rows')
+await new Promise((r) => setTimeout(r, 100))
+services.get('calendar', '/api/rows')
+return 'done'`)
+    expect(out).toContain('done')
+    for (let i = 0; i < 3; i++) expect(await run('return [kept]')).toContain('[1]')
+  })
+
   it('takes many calls, a few at a time', async () => {
     await link()
     let open = 0
@@ -293,26 +305,29 @@ describe('handlers that call services', () => {
     expect(calls.at(-1)?.error).toContain('service unavailable')
   })
 
-  it('cannot come back to a session that waits, or go on without end', async () => {
+  it('cannot come back to a session that waits', async () => {
     await relay('trips', 'far', 'far')
     await relay('far', 'trips', 'trips')
     await link('trips:shared/trips')
     expect(await run(`return services.get('trips', '/api/rows')`)).toContain('(HTTP 500)')
     expect(calls.map(({ error }) => error).join()).toContain('is waiting for this answer')
+  })
 
-    // one call's budget covers all it leads to
-    calls = []
+  it("share one call's budget", async () => {
+    await relay('trips', 'far', 'far')
     await put('far', offer('far'))
     await put('trips', {
       'app/api/rows.js': `import { services } from 'host'
 export const GET = async () => {
-  let made = 0
-  try { for (;; made++) await services.get('far', '/api/rows') }
-  catch (e) { return Response.json([made, e.message]) }
+  const made = await Promise.allSettled(Array.from({ length: 34 }, () => services.get('far', '/api/rows')))
+  const failed = made.filter(({ status }) => status === 'rejected')
+  return Response.json([made.length - failed.length, ...failed.map(({ reason }) => reason.message)])
 }`,
     })
+    await link('trips:shared/trips')
+    const over = '"service call limit exceeded"'
     expect(await run(`return services.get('trips', '/api/rows')`)).toContain(
-      '[31,"service call limit exceeded"]',
+      `[31,${over},${over},${over}]`,
     )
   })
 

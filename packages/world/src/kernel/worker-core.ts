@@ -31,8 +31,11 @@ import {
   CACHE_METHODS,
   type CompiledModule,
   FS_METHODS,
+  type HandlerRequest,
+  type HandlerResponse,
   type Host2Worker,
   type Image,
+  MAX_RESPONSE,
   type Worker2Host,
   serializeError,
 } from './messages'
@@ -392,6 +395,24 @@ function stubbed(name: string, source: string, remote: object): object {
   return made
 }
 
+/** Answer a request with the handler a module exports for its method. */
+async function respond(exports: unknown, request: HandlerRequest): Promise<HandlerResponse> {
+  const { method, url, headers, body } = request
+  const handler = (exports as Record<string, unknown>)[method]
+  if (typeof handler !== 'function') throw new TypeError(`the handler doesn't export ${method}`)
+  const response: unknown = await handler(new Request(url, { method, headers, body }))
+  if (!(response instanceof Response)) {
+    throw new TypeError(`${method} must return a Response, as Response.json(value) makes`)
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  if (bytes.length > MAX_RESPONSE) throw new Error(`${method} answered with more than 1 MiB`)
+  return {
+    status: response.status,
+    type: response.headers.get('content-type') ?? '',
+    body: bytes,
+  }
+}
+
 async function run(msg: RunMessage): Promise<void> {
   const bridge = new Bridge(msg.runId)
   current = bridge
@@ -401,6 +422,7 @@ async function run(msg: RunMessage): Promise<void> {
 
   let value: string | null = null
   let error: unknown = null
+  let response: HandlerResponse | undefined
   // What `ui` holds when the run ends, read through a getter the code's
   // function defines, so `ui = {...}` is seen as well as `ui.x = ...`.
   const uiRef: { get: () => unknown } = { get: () => undefined }
@@ -502,7 +524,8 @@ async function run(msg: RunMessage): Promise<void> {
         throw new Error('expected an integer exit code from 0 to 255')
       }
     }
-    if (returned !== undefined) value = show(returned)
+    if (msg.request) response = await respond(returned, msg.request)
+    else if (returned !== undefined) value = show(returned)
   } catch (e) {
     error = msg.script && e === null ? new Error('null') : e
   }
@@ -523,6 +546,7 @@ async function run(msg: RunMessage): Promise<void> {
     value,
     error: error === null ? null : serializeError(error),
     ...(ui !== undefined && { ui }),
+    ...(response !== undefined && { response }),
   })
 }
 

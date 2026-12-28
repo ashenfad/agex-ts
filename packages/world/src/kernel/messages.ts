@@ -41,6 +41,24 @@ export interface CompiledModule {
   readonly body: string
 }
 
+/** A request for one of a module's exports to answer. */
+export interface HandlerRequest {
+  readonly method: string
+  readonly url: string
+  readonly headers: Readonly<Record<string, string>>
+  readonly body: string | null
+}
+
+/** What a handler answered. */
+export interface HandlerResponse {
+  readonly status: number
+  readonly type: string
+  readonly body: Uint8Array
+}
+
+/** The largest body a handler may answer with, in bytes. */
+export const MAX_RESPONSE = 1 << 20
+
 export type Host2Worker =
   | {
       readonly type: 'run'
@@ -49,6 +67,9 @@ export type Host2Worker =
       readonly code: string
       /** A run-ts command. Its arguments are data, never source. */
       readonly script?: { readonly stdin: string; readonly argv: readonly string[] }
+      /** Pass this to the method it names among the exports the code
+       *  returns, and send back the `Response`. */
+      readonly request?: HandlerRequest
       /** World modules the code imports, dependencies first. */
       readonly modules: readonly CompiledModule[]
       readonly hostObjects: readonly HostObjectSurface[]
@@ -113,6 +134,8 @@ export type Worker2Host =
       readonly error: SerializedError | null
       /** What the code put in `ui`, for a run that binds it. */
       readonly ui?: UiHarvest
+      /** The handler's answer, for a run with a `request`. */
+      readonly response?: HandlerResponse
     }
 
 /** The filesystem methods code may call, as termish's `FileSystem`

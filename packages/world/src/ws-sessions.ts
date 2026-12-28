@@ -1,5 +1,5 @@
 import { type Answer, type Job, renderAnswer } from './answers'
-import { DIRECTORY_HELP, type PeerCommand, SEND_HELP, WAKE_HELP } from './peers'
+import { DIRECTORY_HELP, type PeerCommand, ROUTES_HELP, SEND_HELP, WAKE_HELP } from './peers'
 import { type CommandFactory, commandFactory } from './profile'
 import { type ActionOptions, type Sessions, type SessionsArgs, act } from './sessions'
 
@@ -202,6 +202,8 @@ export interface PeerCommands {
   readonly send?: PeerCommand | null
   /** Whether a note may start a turn, so `send` offers `--no-wake`. */
   readonly wakes?: boolean
+  /** Whether the directory lists routes, which `ws-service` calls. */
+  readonly routes?: boolean
 }
 
 /** `ws-sessions`: delegation when there is a `helper`, and the peer
@@ -212,7 +214,8 @@ export function sessionsCommand(
   opts: ActionOptions,
   peers: PeerCommands = {},
 ): CommandFactory {
-  const { directory = null, send = null, wakes = false } = peers
+  const { directory = null, send = null, wakes = false, routes = false } = peers
+  const directoryHelp = DIRECTORY_HELP + (routes ? ROUTES_HELP : '')
   return commandFactory(
     ({ ws }) =>
       async (ctx) => {
@@ -220,13 +223,13 @@ export function sessionsCommand(
         const sends = ws._scheduled ? null : send
         const helped = args.length === 2 && args[1] === '--help' ? args[0] : null
         if (directory && helped === 'directory') {
-          stdout.write(DIRECTORY_HELP)
+          stdout.write(directoryHelp)
           return { exitCode: 0, stderr: '' }
         }
         const usage =
           (helper ? help(ws._scheduled) : '') +
           (sends ? (wakes ? WAKE_HELP : SEND_HELP) : '') +
-          (directory ? DIRECTORY_HELP : '')
+          (directory ? directoryHelp : '')
         if (
           (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) ||
           (helper && helped === 'ask') ||

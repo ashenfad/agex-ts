@@ -452,6 +452,23 @@ function rewriteHelperExports(code: string): { code: string; exportNames: string
   return { code: out, exportNames }
 }
 
+/** The names a module exports, read from its source without running it.
+ *  What `export *` brings isn't known, so it isn't among them. */
+export function exportedNames(source: string): Set<string> {
+  const code = maskTemplatesAndComments(source, true)
+  const names = new Set<string>()
+  const declared =
+    /(?<=^|[\n;])[ \t]*export\s+(?:(?:async\s+)?function\s*\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm
+  for (const [, name] of code.matchAll(declared)) names.add(name as string)
+  for (const [, inside] of code.matchAll(/(?<=^|[\n;])[ \t]*export\s*\{([^}]*)\}/gm)) {
+    for (const part of (inside as string).split(',')) {
+      const name = part.trim().split(/\s+/).pop()
+      if (name) names.add(name)
+    }
+  }
+  return names
+}
+
 // ---------------------------------------------------------------------------
 // Import-statement parsing + rewriting
 // ---------------------------------------------------------------------------

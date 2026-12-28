@@ -104,11 +104,17 @@ lines with five sibling packages beside it.
 
 What agex-studio's agent builds shaped the world's tools.
 
-- **No agent-written backend.** On the Python side, nontainer's handlers
-  exist for authority, shared state, server compute and a test loop.
-  Without a server the first three fall away, and the test loop comes
-  from logic kept in plain modules. An app is a static page, modules
-  tested on their own, and data files in the world.
+- **Handlers are for other sessions, not for the page.** An app is a
+  static page, modules tested on their own, and data files in the world.
+  Its page reads its own data directly, so it needs no backend. Another
+  session does: it can read the app's files but not its database. So an
+  app can offer routes, `app/api/NAME.js` in the web's `Request` and
+  `Response`, which answer with its own code and data and wake no agent.
+  nontainer has the same convention in Python. We first left handlers
+  out, since nontainer's were for authority, shared state and server
+  compute, which need a server. A call between sessions needs none.
+- **What handlers don't give:** rules a visitor can't bypass, since a
+  published app runs wholly in the visitor's browser.
 - **The user brings every service,** as they bring the model key: the
   model through their key (apps call it through the studio's bridge and
   never see it), sync and publishing through their GitHub token, shared

@@ -1579,10 +1579,11 @@ export class Workspace {
         wt,
         this.session,
         // A scratch file it removes is a saved one, which the call that
-        // rewrote it took out.
-        (path, change) =>
-          (change === 'write' && isScratch(path, this.#scratchPatterns)) ||
-          this.#scratchFiles.under(path),
+        // rewrote it took out. A folder that holds some isn't removed or
+        // made a file, but one a call made for its own is new here.
+        (path, value) =>
+          (value !== undefined && isScratch(path, this.#scratchPatterns)) ||
+          (!(isFileRecord(value) && value.isDir) && this.#scratchFiles.under(path)),
       )
       if (plan.size === 0) return null
       try {

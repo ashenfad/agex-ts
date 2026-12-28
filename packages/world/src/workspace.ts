@@ -58,7 +58,7 @@ import {
   UnknownSessionError,
   WorldError,
 } from './errors'
-import { type KeyReader, type KeyWriter, WorldFS, writeWithParents } from './fs'
+import { type KeyReader, type KeyWriter, WorldFS, setAll, writeWithParents } from './fs'
 import { Patterns, whyIgnored } from './ignore'
 import type { Inbox } from './inbox'
 import { DEFAULT_MAX_OBSERVATION, Kernel, type ScriptInput } from './kernel/kernel'
@@ -515,8 +515,14 @@ export class Workspace {
     this.#view =
       wt === null
         ? null
-        : new ViewFS(this.#fs, settings.root, (record) =>
-            wt.set(VIEW_KEY, encodeView(record.paths, record.seed)),
+        : new ViewFS(
+            this.#fs,
+            settings.root,
+            (record) => wt.set(VIEW_KEY, encodeView(record.paths, record.seed)),
+            {
+              is: (path) => isScratch(path, this.#scratchPatterns),
+              paths: () => this.#scratchFiles.paths(),
+            },
           )
     const own = this.#fs
     this.#top = new AttachFS(this.#view ?? own, settings.root, (abs) => own.resetCwd(abs))
@@ -2161,7 +2167,7 @@ export class Workspace {
       if (have === undefined || (isFile && !sameValue(have, want))) written.push([key, want])
     }
     tree.fits?.([], written)
-    for (const [key, value] of written) await tree.set(key, value)
+    await setAll(tree, written)
     for (const p of drop) {
       await wt.delete(fileKey(p))
       await wt.delete(metaKey(p))

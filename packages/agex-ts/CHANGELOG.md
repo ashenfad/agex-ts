@@ -1,5 +1,20 @@
 # agex-ts
 
+## 0.24.0
+
+### Minor Changes
+
+- **Requires `@agex-ts/world` 0.19:** an agent can call another session's app, from the shell or in code, and try commands on test data. agex-ts itself doesn't change.
+
+### Patch Changes
+
+- Updated dependencies [8f65a83]
+- Updated dependencies [b0ee9e7]
+- Updated dependencies [c09fe43]
+- Updated dependencies [afded2f]
+- Updated dependencies [8f8df1d]
+  - @agex-ts/world@0.19.0
+
 ## 0.23.0
 
 ### Minor Changes

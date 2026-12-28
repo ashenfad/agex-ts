@@ -192,6 +192,23 @@ describe('scratch folders', () => {
     await ws.close()
   })
 
+  it('brings back the folder a call on a session of its own makes for them', async () => {
+    const { store, ws } = await opened()
+    ws.attachCalls(store.calls('s'))
+    await runForked(ws, 'terminal', (f) =>
+      f.terminal('mkdir -p tmp app/tmp && echo out > tmp/result && echo out > app/tmp/result'),
+    )
+    for (const dir of ['tmp', 'app/tmp']) {
+      expect(await ws.files.fs.list(`/workspace/${dir}`)).toEqual(['result'])
+      expect((await ws.terminal(`echo 2 > ${dir}/more && cat ${dir}/result`)).stdout).toBe('out\n')
+    }
+    // The folders are saved, and nothing in them.
+    const saved = await everSaved(store, 's')
+    expect(saved).toContain('__meta__/workspace/app/tmp')
+    expect(saved.filter((key) => key.includes('/tmp/'))).toEqual([])
+    await ws.close()
+  })
+
   it('takes a saved file out when a call on a session of its own rewrites it', async () => {
     const store = await Store.open(await newKV())
     const plain = await store.open('s')

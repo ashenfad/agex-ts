@@ -63,7 +63,8 @@ interface HeadReader {
 /**
  * The writes that bring the change from `base` to `theirs` onto the
  * state `ours` reads; empty when the head already holds all of it. A
- * change `left` names, a path written or removed, is left out.
+ * change `left` names, by its path and the value there after it
+ * (undefined: removed), is left out.
  *
  * @throws LandConflictError naming what both sides changed differently.
  */
@@ -73,7 +74,7 @@ export async function planLand(
   theirs: string,
   ours: HeadReader,
   session: string,
-  left: (path: string, change: 'write' | 'remove') => boolean = () => false,
+  left: (path: string, value: unknown) => boolean = () => false,
 ): Promise<LandPlan> {
   const diff = await repo.diff(base, theirs)
   const keys = [...diff.added, ...diff.removed, ...diff.modified].filter(landsKey).sort()
@@ -91,7 +92,7 @@ export async function planLand(
     const o = atOurs.get(key)
     if (same(o, t)) continue
     const path = pathOf(key)
-    if (path !== null && left(path, t === undefined ? 'remove' : 'write')) continue
+    if (path !== null && left(path, t)) continue
     if (same(o, b)) {
       plan.set(key, t === undefined ? GONE : t)
       continue

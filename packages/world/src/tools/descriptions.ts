@@ -214,8 +214,13 @@ export function terminalDescription(
   return out
 }
 
-/** The run_ts tool's description for this workspace. */
-export function codeDescription(ws: Workspace, primer?: string): string {
+/** The run_ts tool's description for this workspace, `extra` its lines
+ *  on what the toolset itself gives code. */
+export function codeDescription(
+  ws: Workspace,
+  primer?: string,
+  extra: readonly string[] = [],
+): string {
   const profile = ws.settings.profile
   const code = profile.code ?? {}
   const notes: string[] = []
@@ -230,6 +235,7 @@ export function codeDescription(ws: Workspace, primer?: string): string {
       `- host objects available by name: ${hostObjects.join(', ')} (live host resources; call their methods with await, do not try to construct them). In a module, import them: \`import { ${hostObjects[0]} } from 'host'\`, which also works at the top level`,
     )
   }
+  notes.push(...extra)
   const values = Object.keys(profile.values ?? {}).sort()
   if (values.length > 0) {
     notes.push(

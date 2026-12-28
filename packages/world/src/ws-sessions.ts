@@ -278,7 +278,7 @@ export function sessionsCommand(
             ...opts,
             signal: opts.signal ? AbortSignal.any([opts.signal, signal]) : signal,
           },
-          { ws },
+          { ws, signal },
         )
         if (result.isError) return { exitCode: 1, stderr: result.text }
         const pending = warning ? 'delegate sees the last commit, excluding pending edits\n' : ''

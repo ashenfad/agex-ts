@@ -12,7 +12,8 @@
  * The patterns are `ignore`'s, matched against the whole path rather
  * than the one below the workspace's root, so `tmp/` is `/tmp` too. The
  * folder itself is a directory like any other, and is saved; what is in
- * it isn't.
+ * it isn't. Nothing brought in from another state takes it away while it
+ * holds some.
  *
  * It works below the filesystem, on keys, so everything above it (the
  * shell, code, the file tools) sees one tree.
@@ -60,6 +61,19 @@ export class ScratchFiles {
   *paths(): Iterable<string> {
     for (const key of this.values.keys()) {
       if (key.startsWith(META_PREFIX)) yield key.slice(META_PREFIX.length)
+    }
+  }
+
+  /** Whether there are any under directory `path`. */
+  under(path: string): boolean {
+    for (const held of this.paths()) if (held.startsWith(`${path}/`)) return true
+    return false
+  }
+
+  /** Let go of those under `path`, which is a directory no more. */
+  dropUnder(path: string): void {
+    for (const prefix of [`${FILE_PREFIX}${path}/`, `${META_PREFIX}${path}/`]) {
+      for (const key of [...this.values.keys()]) if (key.startsWith(prefix)) this.delete(key)
     }
   }
 

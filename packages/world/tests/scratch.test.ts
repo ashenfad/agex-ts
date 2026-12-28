@@ -148,6 +148,50 @@ describe('scratch folders', () => {
     await ws.close()
   })
 
+  it('keeps a folder that holds some through a checkout, a merge and a landed change', async () => {
+    const { store, ws } = await opened()
+    await ws.terminal('echo 1 > a.txt')
+    const early = ws.head
+    const usable = async () => {
+      await ws.terminal('echo 2 > app/tmp/b && rm app/tmp/b')
+      expect(await ws.files.fs.list('/workspace/app/tmp')).toEqual(['a'])
+      expect(ws.uncommitted).toBe(false)
+    }
+    await ws.terminal('mkdir -p app/tmp && echo 1 > app/tmp/a && echo 1 > app/kept')
+    await ws.checkout(early)
+    expect(await ws.files.fs.list('/workspace/app')).toEqual(['tmp'])
+    await usable()
+
+    await ws.terminal('echo 1 > app/kept')
+    await ws.index.commit('kept')
+    const base = ws.head
+    await (await ws.fork('other')).close()
+    const other = await store.open('other')
+    await other.terminal('rm -r app && echo 1 > one')
+    await ws.land(base, other.head)
+    expect(await ws.files.fs.list('/workspace')).toContain('one')
+    await usable()
+    await other.terminal('echo 2 > two')
+    await other.index.commit('without app')
+    await ws.index.commit('landed')
+    await ws.merge('other')
+    expect(await ws.files.fs.list('/workspace')).toContain('two')
+    await usable()
+
+    // Its own removal is one, and a file in its place lets them go.
+    await ws.terminal('rm -r app')
+    expect(await ws.files.fs.exists('/workspace/app')).toBe(false)
+    await ws.terminal('echo file > tmp')
+    const file = ws.head
+    await ws.terminal('rm tmp && mkdir tmp && echo 1 > tmp/a')
+    await ws.checkout(file)
+    expect((await ws.terminal('cat tmp')).stdout).toBe('file\n')
+    await ws.terminal('rm tmp && mkdir tmp')
+    expect(await ws.files.fs.list('/workspace/tmp')).toEqual([])
+    await other.close()
+    await ws.close()
+  })
+
   it('takes a saved file out when a call on a session of its own rewrites it', async () => {
     const store = await Store.open(await newKV())
     const plain = await store.open('s')

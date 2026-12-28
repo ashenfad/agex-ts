@@ -44,17 +44,16 @@ export class ScratchFiles {
 
   constructor(readonly limit = SCRATCH_LIMIT) {}
 
-  set(key: string, path: string, value: unknown): void {
-    const bytes = this.#bytes + sizeOf(value) - sizeOf(this.values.get(key))
-    if (bytes > this.limit && sizeOf(value) > 0) {
-      throw new FsError(
-        'EINVAL',
-        path,
-        `'${path}' doesn't fit: scratch files take ${Math.floor(this.limit / 1024 / 1024)} MB at most together, so remove some first`,
-      )
-    }
+  /** What they would take with `keys` out. */
+  without(keys: Iterable<string>): number {
+    let bytes = this.#bytes
+    for (const key of new Set(keys)) bytes -= sizeOf(this.values.get(key))
+    return bytes
+  }
+
+  set(key: string, value: unknown): void {
+    this.#bytes += sizeOf(value) - sizeOf(this.values.get(key))
     this.values.set(key, value)
-    this.#bytes = bytes
   }
 
   delete(key: string): boolean {
@@ -108,10 +107,27 @@ export class ScratchView implements KeyWriter {
     return [...new Set([...(await this.#base.keys()), ...this.#files().values.keys()])]
   }
 
+  /** Asked before a change rather than found out in the middle of one:
+   *  a move that was refused once its source was gone would lose it. */
+  fits(removed: readonly string[], written: readonly (readonly [string, unknown])[]): void {
+    const files = this.#files()
+    let bytes = files.without([...removed, ...written.map(([key]) => key)])
+    for (const [key, value] of written) {
+      const path = this.#scratch(key)
+      if (path === null || sizeOf(value) === 0) continue
+      bytes += sizeOf(value)
+      if (bytes <= files.limit) continue
+      throw new FsError(
+        'EINVAL',
+        path,
+        `'${path}' doesn't fit: scratch files take ${Math.floor(files.limit / 1024 / 1024)} MB at most together, so remove some first`,
+      )
+    }
+  }
+
   set(key: string, value: unknown): void | Promise<void> {
-    const path = this.#scratch(key)
-    if (path === null) return this.#base.set(key, value)
-    this.#files().set(key, path, value)
+    if (this.#scratch(key) === null) return this.#base.set(key, value)
+    this.#files().set(key, value)
     return this.#base.delete(key).then(() => {})
   }
 

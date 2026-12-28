@@ -29,6 +29,9 @@ export interface KeyWriter extends KeyReader {
   /** A promise when the write isn't done on return. */
   set(key: string, value: unknown): void | Promise<void>
   delete(key: string): Promise<boolean>
+  /** Throws, having changed nothing, when a change that deletes
+   *  `removed` and sets `written` can't be held. `set` doesn't refuse. */
+  fits?(removed: readonly string[], written: readonly (readonly [string, unknown])[]): void
 }
 
 export interface WorldFSOptions {
@@ -44,9 +47,12 @@ export interface WorldFSOptions {
 const EPOCH = new Date(0).toISOString()
 const ROOT: FileRecord = { size: 0, createdAt: EPOCH, modifiedAt: EPOCH, isDir: true }
 
-/** Set keys together: every one is set, or refused, before anything
- *  waits, so nothing sees a file without its record. */
-async function setAll(view: KeyWriter, entries: readonly [string, unknown][]): Promise<void> {
+/** Set keys together: all are set before anything waits, so nothing
+ *  sees a file without its record. */
+async function setAll(
+  view: KeyWriter,
+  entries: readonly (readonly [string, unknown])[],
+): Promise<void> {
   await Promise.all(entries.map(([key, value]) => view.set(key, value)))
 }
 
@@ -255,10 +261,12 @@ export class WorldFS implements FileSystem {
       modifiedAt: now,
       isDir: false,
     }
-    await setAll(view, [
+    const written = [
       [fileKey(abs), next],
       [metaKey(abs), record],
-    ])
+    ] as const
+    view.fits?.([], written)
+    await setAll(view, written)
   }
 
   async mkdir(path: string, opts: { parents?: boolean; existOk?: boolean } = {}): Promise<void> {
@@ -322,12 +330,14 @@ export class WorldFS implements FileSystem {
     if (!rec.isDir) {
       if (target?.isDir === true) throw new FsError('EISDIR', dst)
       const content = await this.#content(absSrc)
-      await view.delete(fileKey(absSrc))
-      await view.delete(metaKey(absSrc))
-      await setAll(view, [
+      const removed = [fileKey(absSrc), metaKey(absSrc)]
+      const written = [
         [fileKey(absDst), content],
         [metaKey(absDst), rec],
-      ])
+      ] as const
+      view.fits?.(removed, written)
+      for (const key of removed) await view.delete(key)
+      await setAll(view, written)
       return
     }
 
@@ -345,15 +355,14 @@ export class WorldFS implements FileSystem {
         k.startsWith(`${fileKey(absSrc)}/`),
     )
     const values = await this.#view.getMany(moving)
-    for (const key of moving) {
-      const value = values.get(key)
-      await view.delete(key)
-      if (value === undefined) continue
+    const written = [...values].map(([key, value]) => {
       const isMeta = key.startsWith(META_PREFIX)
-      const prefix = isMeta ? metaKey(absSrc) : fileKey(absSrc)
-      const moved = absDst + key.slice(prefix.length)
-      await setAll(view, [[isMeta ? metaKey(moved) : fileKey(moved), value]])
-    }
+      const moved = absDst + key.slice((isMeta ? metaKey(absSrc) : fileKey(absSrc)).length)
+      return [isMeta ? metaKey(moved) : fileKey(moved), value] as const
+    })
+    view.fits?.(moving, written)
+    for (const key of moving) await view.delete(key)
+    await setAll(view, written)
     if (within(this.#cwd, absSrc)) this.#cwd = absDst + this.#cwd.slice(absSrc.length)
   }
 

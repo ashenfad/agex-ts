@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest'
+import { runForked } from '../src/calls'
+import { WorldFS } from '../src/fs'
+import { Patterns, Store } from '../src/index'
+import { ScratchFiles, ScratchView } from '../src/scratch'
+import { newKV } from './backends'
+
+const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
+const bytes = (s: string) => new TextEncoder().encode(s)
+const opts = { scratch: ['tmp/'] }
+
+async function opened() {
+  const store = await Store.open(await newKV())
+  return { store, ws: await store.open('s', opts) }
+}
+
+/** Every key any commit of `session` ever held. */
+async function everSaved(store: Store, session: string): Promise<string[]> {
+  const keys = new Set<string>()
+  for await (const { hash } of store.repo.log({ branch: session })) {
+    for (const key of await (await store.repo.snapshot({ commit: hash })).keys()) keys.add(key)
+  }
+  return [...keys]
+}
+
+describe('scratch folders', () => {
+  it('keeps their files readable, and out of every commit', async () => {
+    const { store, ws } = await opened()
+    const before = ws.head
+    await ws.files.fs.mkdir('/workspace/app/tmp', { parents: true })
+    await ws.commit()
+    const head = ws.head
+    expect(head).not.toBe(before)
+    for (let i = 0; i < 3; i++) await ws.files.write('/workspace/app/tmp/out.js', `v${i}`)
+    await ws.terminal('mkdir -p /tmp/deep && echo hi > /tmp/deep/a.txt')
+    expect(text(await ws.files.fs.read('/workspace/app/tmp/out.js'))).toBe('v2')
+    expect((await ws.terminal('cat /tmp/deep/a.txt; ls app/tmp')).stdout).toBe('hi\nout.js\n')
+    expect(ws.uncommitted).toBe(false)
+    const saved = await everSaved(store, 's')
+    expect(saved.filter((k) => /tmp\/./.test(k))).toEqual([])
+    await ws.close()
+  })
+
+  it('makes no commit for a call that only wrote there', async () => {
+    const { ws } = await opened()
+    await ws.files.fs.mkdir('/workspace/tmp')
+    await ws.commit()
+    const head = ws.head
+    await ws.terminal('echo 1 > tmp/a; echo 2 >> tmp/a; mv tmp/a tmp/b; cp tmp/b tmp/c; rm tmp/b')
+    expect(ws.head).toBe(head)
+    expect((await ws.terminal('cat tmp/c')).stdout).toBe('1\n2\n')
+    await ws.close()
+  })
+
+  it('saves what is moved or copied out', async () => {
+    const { store, ws } = await opened()
+    await ws.terminal('mkdir -p tmp/d && echo done > tmp/d/x && mv tmp/d kept && cp kept/x tmp/x')
+    const snap = await store.repo.snapshot({ commit: ws.head })
+    expect(await snap.get('__file__/workspace/kept/x')).toEqual(bytes('done\n'))
+    expect(await ws.files.fs.exists('/workspace/tmp/d')).toBe(false)
+    await ws.close()
+  })
+
+  it('is empty when the session opens again, its folder still there', async () => {
+    const { store, ws } = await opened()
+    await ws.terminal('mkdir -p tmp && echo 1 > tmp/a')
+    await ws.close()
+    const again = await store.open('s', opts)
+    expect(await again.files.fs.list('/workspace/tmp')).toEqual([])
+    await again.close()
+  })
+
+  it('takes a file saved before out of the session when it is written, so its old content never returns', async () => {
+    const store = await Store.open(await newKV())
+    const plain = await store.open('s')
+    await plain.terminal('mkdir -p tmp && echo old > tmp/a && echo old > tmp/b')
+    await plain.close()
+    const ws = await store.open('s', opts)
+    expect((await ws.terminal('cat tmp/a')).stdout).toBe('old\n')
+    await ws.terminal('echo new > tmp/a')
+    expect((await ws.terminal('cat tmp/a tmp/b')).stdout).toBe('new\nold\n')
+    await ws.close()
+    const again = await store.open('s', opts)
+    expect(await again.files.fs.list('/workspace/tmp')).toEqual(['b'])
+    await again.close()
+  })
+
+  it('leaves them out of a fork, a checkout and ws-git', async () => {
+    const { ws } = await opened()
+    await ws.terminal('mkdir -p tmp && echo 1 > a.txt && echo 1 > tmp/a')
+    const at = ws.head
+    await ws.terminal('echo 2 > a.txt; echo 2 > tmp/a')
+    const child = await ws.fork('child')
+    expect(child.scratch).toEqual(['tmp/'])
+    expect(await child.files.fs.list('/workspace/tmp')).toEqual([])
+    await child.close()
+    await ws.checkout(at)
+    expect((await ws.terminal('cat a.txt tmp/a')).stdout).toBe('1\n2\n')
+    expect((await ws.index.status()).added).not.toContain('/workspace/tmp/a')
+    await expect(ws.index.stage(['/workspace/tmp/a'])).rejects.toThrow(/scratch folder/)
+    await ws.close()
+  })
+
+  it('shares them with a call run on a session of its own', async () => {
+    const { ws } = await opened()
+    ws.attachCalls(ws.store.calls('s'))
+    await ws.terminal('mkdir -p tmp && echo 1 > tmp/in')
+    const head = ws.head
+    const [result] = await runForked(ws, 'terminal', (f) =>
+      f.terminal('cat tmp/in && echo 2 > tmp/out'),
+    )
+    expect(result.stdout).toBe('1\n')
+    expect((await ws.terminal('cat tmp/out')).stdout).toBe('2\n')
+    expect(ws.head).toBe(head)
+    await ws.close()
+  })
+
+  it('leaves a file named tmp, and a session with no scratch folders, alone', async () => {
+    const { store, ws } = await opened()
+    await ws.files.write('/workspace/tmp', 'a file')
+    expect(await everSaved(store, 's')).toContain('__file__/workspace/tmp')
+    await ws.close()
+    const plain = await store.open('p')
+    await plain.terminal('mkdir -p tmp && echo 1 > tmp/a')
+    expect(await everSaved(store, 'p')).toContain('__file__/workspace/tmp/a')
+    await plain.close()
+  })
+
+  it('refuses what does not fit, keeping what was there', async () => {
+    const saved = new Map<string, unknown>()
+    const base = {
+      get: async (k: string) => saved.get(k),
+      getMany: async (ks: Iterable<string>) =>
+        new Map([...ks].filter((k) => saved.has(k)).map((k) => [k, saved.get(k)])),
+      keys: async () => [...saved.keys()],
+      set: (k: string, v: unknown) => void saved.set(k, v),
+      delete: async (k: string) => saved.delete(k),
+    }
+    const files = new ScratchFiles(10)
+    const fs = new WorldFS(new ScratchView(base, new Patterns(['tmp/']), () => files))
+    await fs.mkdir('/tmp')
+    await fs.write('/tmp/a', bytes('12345678'))
+    await expect(fs.write('/tmp/b', bytes('123'))).rejects.toThrow(/doesn't fit/)
+    expect(await fs.exists('/tmp/b')).toBe(false)
+    await fs.write('/tmp/a', bytes('1'))
+    await fs.write('/tmp/b', bytes('123'))
+    expect(await fs.list('/tmp')).toEqual(['a', 'b'])
+  })
+})

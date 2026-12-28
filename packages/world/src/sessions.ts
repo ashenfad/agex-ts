@@ -1389,9 +1389,10 @@ export class Sessions {
     if (!(await store.exists(name))) {
       throw new SessionsError(`the branch ${repr(name)} is gone`)
     }
-    // The parent's root and ignore patterns: what counts as work is
-    // judged by them.
-    const child = await store.open(name, { root: this.#ws.root, ignore: this.#ws.ignore })
+    // The parent's root, ignore and scratch patterns: what counts as
+    // work is judged by them.
+    const { root, ignore, scratch } = this.#ws
+    const child = await store.open(name, { root, ignore, scratch })
     try {
       await this.#commitRemainder(name, child)
       const commit = (await child.index.head()) ?? child.head

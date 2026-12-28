@@ -161,6 +161,7 @@ export class Store {
       cache: opts.cache ?? true,
       profile: checkProfile(opts.profile ?? {}),
       ignore: new Patterns(opts.ignore ?? []).source,
+      scratch: new Patterns(opts.scratch ?? []).source,
     }
   }
 
@@ -371,6 +372,7 @@ export class Store {
       cache: opts.cache ?? true,
       profile: checkProfile(opts.profile ?? {}),
       ignore: new Patterns(opts.ignore ?? []).source,
+      scratch: new Patterns(opts.scratch ?? []).source,
     }
   }
 

@@ -92,6 +92,7 @@ import {
 import { Queue } from './queue'
 import { repr } from './repr'
 import { runTs } from './run-ts'
+import { ScratchFiles, ScratchView, WHY_SCRATCH, isScratch } from './scratch'
 import { Secrets } from './secrets'
 import { skillFS, skillName, skillsRoot } from './skills'
 import type { Store } from './store'
@@ -124,6 +125,11 @@ export interface WorkspaceOptions {
    *  relative to the root): ws-git, diffs and merges leave them out.
    *  Anything outside the root is never work either. Forks inherit it. */
   readonly ignore?: string | readonly string[]
+  /** Paths whose files are kept in memory while the session is open and
+   *  never saved (`.gitignore` patterns, relative to `/`: `tmp/` is any
+   *  folder of that name). No commit holds them, so no fork, merge or
+   *  checkout does. Forks inherit the setting, not the files. */
+  readonly scratch?: string | readonly string[]
 }
 
 /** A workspace's settings, filled in; a fork's child gets its parent's. */
@@ -133,6 +139,7 @@ export interface WorkspaceSettings {
   readonly cache: boolean
   readonly profile: Profile
   readonly ignore: readonly string[]
+  readonly scratch: readonly string[]
 }
 
 /** What a fork's child starts with: everything (`'full'`), or the
@@ -435,6 +442,9 @@ export class Workspace {
   readonly #top: AttachFS
   readonly #attached = new Map<string, Attachment & { ws: Workspace }>()
   readonly #patterns: Patterns
+  readonly #scratchPatterns: Patterns
+  /** Not saved, and shared with the calls run on scratch sessions. */
+  #scratchFiles: ScratchFiles
   readonly #cache: WorkspaceCache | null
   readonly #queue = new Queue()
   readonly #hostObjects: Map<string, HostEntry>
@@ -491,7 +501,13 @@ export class Workspace {
     this.#wt = 'wt' in source ? source.wt : null
     this.#frozenAt = 'snapshot' in source ? source.snapshot.commit : null
     const open = () => !this.#closed
-    this.#fs = new WorldFS(reader, { writable: open })
+    this.#scratchPatterns = new Patterns(settings.scratch)
+    this.#scratchFiles = new ScratchFiles()
+    const files =
+      'wt' in source && !this.#scratchPatterns.empty
+        ? new ScratchView(source.wt, this.#scratchPatterns, () => this.#scratchFiles)
+        : reader
+    this.#fs = new WorldFS(files, { writable: open })
     const wt = this.#wt
     this.#view =
       wt === null
@@ -542,7 +558,7 @@ export class Workspace {
         await this.#loadState()
       },
       sees: (path) => this.#view?.sees(path) ?? true,
-      whyIgnored: (path) => whyIgnored(path, this.root, this.#patterns),
+      whyIgnored: (path) => this.#whyIgnored(path),
     })
     const { secrets, variables } = settings.profile
     // fixed secrets stay as they were at open; read live while either is
@@ -634,6 +650,11 @@ export class Workspace {
   /** The session's ignore patterns. */
   get ignore(): readonly string[] {
     return this.#patterns.source
+  }
+
+  /** The session's scratch patterns. */
+  get scratch(): readonly string[] {
+    return this.#scratchPatterns.source
   }
 
   /** A narrowed session's view (what it sees now), or null for the
@@ -1206,7 +1227,7 @@ export class Workspace {
       [...keys]
         .filter((k) => k.startsWith(FILE_PREFIX))
         .map((k) => k.slice(FILE_PREFIX.length))
-        .filter((p) => whyIgnored(p, this.root, this.#patterns) === null)
+        .filter((p) => this.#whyIgnored(p) === null)
         .sort()
     const added = paths(d.added)
     const removed = paths(d.removed)
@@ -1725,11 +1746,17 @@ export class Workspace {
     return outcome
   }
 
-  /** Whether `path` is never work: outside the root, or ignored. A
-   *  directory's own record follows the files: only the root's way
-   *  down counts as work. */
+  /** Why `path` is never work: outside the root, ignored, or in a
+   *  scratch folder. Null when it is. */
+  #whyIgnored(path: string): string | null {
+    const why = whyIgnored(path, this.root, this.#patterns)
+    return why ?? (isScratch(path, this.#scratchPatterns) ? WHY_SCRATCH : null)
+  }
+
+  /** Whether `path` is never work. A directory's own record follows the
+   *  files: only the root's way down counts as work. */
   #ignored(path: string): boolean {
-    return whyIgnored(path, this.root, this.#patterns) !== null && !within(this.root, path)
+    return this.#whyIgnored(path) !== null && !within(this.root, path)
   }
 
   #requireNothingPending(wt: Worktree<unknown>, verb: string): void {
@@ -1802,6 +1829,8 @@ export class Workspace {
     }
     scratch.#scheduleHome = this._scheduleHome
     scratch.#scheduled = this._scheduled
+    // as processes share a machine's /tmp
+    scratch.#scratchFiles = this.#scratchFiles
     scratch.#kernel = this.#spare.pop() ?? null
     if (scratch.#commands.has('ws-git')) scratch.#commands.set('ws-git', refuseWsGit)
     scratch.attachCalls(this.#calls)
@@ -2069,7 +2098,7 @@ export class Workspace {
           .map((k) => k.slice(FILE_PREFIX.length)),
       )
     const [ours, theirs] = await Promise.all([filesOf(wt.keys()), filesOf(snapshot.keys())])
-    const work = (p: string) => whyIgnored(p, this.root, this.#patterns) === null
+    const work = (p: string) => this.#whyIgnored(p) === null
     const take = new Set<string>()
     const drop = new Set<string>()
     for (const path of named) {

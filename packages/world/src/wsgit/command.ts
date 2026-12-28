@@ -35,6 +35,7 @@ import { STORE_TAG_SCOPE } from '../names'
 import { normalize, resolve } from '../path'
 import { type CommandFactory, commandFactory } from '../profile'
 import { repr } from '../repr'
+import { isScratch } from '../scratch'
 import type { TraceFS } from '../traces'
 import { parseView } from '../views'
 import type { Attachment, Workspace } from '../workspace'
@@ -90,11 +91,14 @@ class Verb {
   }
 
   #patterns: Patterns | null = null
+  #scratch: Patterns | null = null
 
-  /** Whether a path is never work (outside the root, or ignored). */
+  /** Whether a path is never work (outside the root, ignored, or in a
+   *  scratch folder). */
   ignores(path: string): boolean {
     this.#patterns ??= new Patterns(this.ws.ignore)
-    return whyIgnored(path, this.ws.root, this.#patterns) !== null
+    this.#scratch ??= new Patterns(this.ws.scratch)
+    return whyIgnored(path, this.ws.root, this.#patterns) !== null || isScratch(path, this.#scratch)
   }
 
   dropIgnored(paths: Iterable<string>): string[] {

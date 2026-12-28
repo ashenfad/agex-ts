@@ -62,7 +62,7 @@ import { type KeyReader, type KeyWriter, WorldFS, setAll, writeWithParents } fro
 import { Patterns, whyIgnored } from './ignore'
 import type { Inbox } from './inbox'
 import { DEFAULT_MAX_OBSERVATION, Kernel, type ScriptInput } from './kernel/kernel'
-import type { Image, SerializedError } from './kernel/messages'
+import type { HandlerRequest, HandlerResponse, Image, SerializedError } from './kernel/messages'
 import { GONE, type LandPlan, pathOf, planLand, shownKey } from './land'
 import {
   CACHE_PREFIX,
@@ -795,14 +795,42 @@ export class Workspace {
     return { ...rest, commit, artifacts, uiNotes: notes, cwd: ended }
   }
 
+  /** @internal Have the handler module at `path` answer a request, in a
+   *  worker of its own that `signal` stops. */
+  async _respond(
+    path: string,
+    request: HandlerRequest,
+    signal: AbortSignal,
+  ): Promise<HandlerResponse | SerializedError> {
+    return this.#queue.run(async () => {
+      this.#checkOpen()
+      const entered = await this.#enterCwd(undefined)
+      if (typeof entered === 'string') return { name: 'Error', message: entered }
+      try {
+        const code = `import * as handler from ${JSON.stringify(path)}\nreturn handler`
+        const out = await this.#evaluate(code, entered, { signal, request })
+        return (
+          out.response ?? out.error ?? { name: 'Error', message: 'the handler gave no response' }
+        )
+      } finally {
+        await this.#leaveCwd(entered)
+      }
+    }, this.#reentry)
+  }
+
   // A shell stage shares runCode's capabilities but owns a fresh
   // worker. The surrounding terminal owns the call and its commit.
-  async #evaluate(code: string, entered: CallFS, script?: ScriptInput) {
+  // So does a handler, and whoever asked it owns the call.
+  async #evaluate(
+    code: string,
+    entered: CallFS,
+    own?: ScriptInput | { readonly signal: AbortSignal; readonly request: HandlerRequest },
+  ) {
     const settings = this.#settings.profile.code ?? {}
-    const kernel = script ? new Kernel(settings) : this.#kernelFor()
+    const kernel = own ? new Kernel(settings) : this.#kernelFor()
     const stop = () => kernel.close()
-    if (script?.signal.aborted) stop()
-    script?.signal.addEventListener('abort', stop, { once: true })
+    if (own?.signal.aborted) stop()
+    own?.signal.addEventListener('abort', stop, { once: true })
     try {
       const active = this.#queue.active
       const call: HostCall = { ws: this.#asPartOf(() => active) }
@@ -810,18 +838,18 @@ export class Workspace {
       const config = this.configuration()
       return await kernel.run(code, {
         fs: entered,
-        ...(script && { script }),
+        ...(own && ('request' in own ? { request: own.request } : { script: own })),
         cache: this.#cache,
         env: { ...config.variables },
         secrets: Object.keys(config.secrets).sort(),
         hostObjects: this.#hostObjects,
         values: this.#settings.profile.values ?? {},
         call,
-        settings: script ? { ...settings, ui: false } : settings,
+        settings: own ? { ...settings, ui: false } : settings,
       })
     } finally {
-      if (script) {
-        script.signal.removeEventListener('abort', stop)
+      if (own) {
+        own.signal.removeEventListener('abort', stop)
         kernel.close()
       }
     }

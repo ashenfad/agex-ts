@@ -25,6 +25,8 @@ import { type ResolvedTarget, type WorkerHandle, createWorkerHandle, detectTarge
 import {
   CACHE_METHODS,
   FS_METHODS,
+  type HandlerRequest,
+  type HandlerResponse,
   type Host2Worker,
   type Image,
   type SerializedError,
@@ -60,6 +62,8 @@ export interface KernelOutput {
   /** What the code put in `ui`, for a profile that binds it; null when
    *  it doesn't, or the run was stopped. */
   readonly ui: UiHarvest | null
+  /** What the handler answered, for a run with a `request`. */
+  readonly response?: HandlerResponse
 }
 
 /** Shell script input. Only stdin and argv cross into the worker. */
@@ -73,6 +77,8 @@ export interface ScriptInput {
 /** What a run reaches on the host. */
 export interface RunContext {
   readonly script?: ScriptInput
+  /** For the module the code returns to answer. */
+  readonly request?: HandlerRequest
   readonly fs: FileSystem
   readonly cache: WorkspaceCache | null
   readonly env: Readonly<Record<string, string>>
@@ -179,6 +185,7 @@ export class Kernel {
         value: string | null,
         error: SerializedError | null,
         ui: UiHarvest | null = null,
+        response?: HandlerResponse,
       ): void => {
         if (ended) return
         ended = true
@@ -200,6 +207,7 @@ export class Kernel {
               ui,
             ),
             ...(output.truncated && { truncated: true }),
+            ...(response !== undefined && { response }),
           }),
         )
       }
@@ -229,6 +237,7 @@ export class Kernel {
             msg.value,
             msg.error === null ? null : userStack(msg.error, codeLines),
             msg.ui ?? null,
+            msg.response,
           )
         }
       })
@@ -285,6 +294,7 @@ export class Kernel {
         runId,
         code: prepared.code,
         ...(ctx.script && { script: { stdin: ctx.script.stdin, argv: ctx.script.argv } }),
+        ...(ctx.request && { request: ctx.request }),
         modules: prepared.modules,
         hostObjects: [...ctx.hostObjects].map(([name, entry]) => ({
           name,

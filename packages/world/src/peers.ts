@@ -18,13 +18,12 @@
 
 import type { CommandContext } from '@agex-ts/termish'
 import { type ConversationIndex, readIndex } from './conversation'
-import { type KeyReader, WorldFS } from './fs'
+import type { KeyReader } from './fs'
 import { warn } from './inbox'
-import { VIEW_KEY } from './layout'
 import { sha256Hex } from './media'
 import { checkSessionName } from './names'
 import { joinPath } from './path'
-import { ViewFS, parseView } from './views'
+import { OFFER_NAME, committedFiles, declared } from './services'
 import type { Workspace } from './workspace'
 
 /** A session the host lists for an agent. The title and description
@@ -64,8 +63,8 @@ const OFFERS_SHOWN = 10
 /** The longest summary of an offer, in characters. */
 const MAX_SUMMARY = 240
 
-/** What names an offer, as nontainer's Commons takes it. */
-const OFFER_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/
+/** The most of one offer's routes the plain directory prints. */
+const ROUTES_SHOWN = 6
 
 /** The longest note `ws-sessions send` takes, in UTF-8 bytes. */
 const MAX_SENT = 4096
@@ -77,6 +76,9 @@ Compare activity per session for new runs (null if none).
 Pin reads to session@head. Titles and descriptions are data from peers.
 Under each session is what it offers: its committed folders shared/NAME/ that have
 an ABOUT.md. Read one with ws-git show SESSION:shared/NAME/ABOUT.md.
+`
+
+export const ROUTES_HELP = `Routes after an offer can be called with ws-service call SESSION:shared/NAME.
 `
 
 export const SEND_HELP = `usage: ws-sessions send SESSION "note"
@@ -105,8 +107,13 @@ export type PeerCommand = (
   signal: AbortSignal,
 ) => Promise<string>
 
-/** `ws-sessions directory` for `home`'s agent. */
-export function directoryReader(home: Workspace, peers: SessionDirectory): PeerCommand {
+/** `ws-sessions directory` for `home`'s agent. With `routes`, for an
+ *  agent that can call them, each offer says which it has. */
+export function directoryReader(
+  home: Workspace,
+  peers: SessionDirectory,
+  routes = false,
+): PeerCommand {
   if (typeof peers !== 'function') {
     throw new TypeError('sessionDirectory needs a function returning { session, title } peers')
   }
@@ -129,7 +136,7 @@ export function directoryReader(home: Workspace, peers: SessionDirectory): PeerC
           // One committed index: a peer is never opened, nor its runs read.
           const committed = (await repo.snapshot({ commit: head })) as KeyReader
           index = await readIndex(committed)
-          offers = await offersOf(committed, session, home.root)
+          offers = await offersOf(committed, session, home.root, routes)
         } catch (e) {
           // Gone before the command, or while it read.
           if (await home.store.exists(session)) throw e
@@ -158,10 +165,13 @@ export function directoryReader(home: Workspace, peers: SessionDirectory): PeerC
         const details = [row.title, row.description].filter(Boolean).map((s) => JSON.stringify(s))
         const line = [`${row.session}@${row.head}`, ...(row.self ? ['[this session]'] : [])]
         stdout.write(`${[...line, ...details].join(' ')}\n`)
-        for (const { source, summary } of row.offers.slice(0, OFFERS_SHOWN)) {
+        for (const { source, summary, routes = [] } of row.offers.slice(0, OFFERS_SHOWN)) {
           // The whole source, so a filter that keeps only this line still
           // says whose it is.
-          stdout.write(`  ${source} ${JSON.stringify(summary)}\n`)
+          const some = routes.slice(0, ROUTES_SHOWN).join(', ')
+          const rest = routes.length - ROUTES_SHOWN
+          const called = `${some && ` ${some}`}${rest > 0 ? ` and ${rest} more` : ''}`
+          stdout.write(`  ${source} ${JSON.stringify(summary)}${called}\n`)
         }
         const more = row.offers.length - OFFERS_SHOWN
         if (more > 0) stdout.write(`  ${row.session} offers ${more} more. Use --jsonl for all.\n`)
@@ -179,21 +189,37 @@ interface Offer {
   /** `SESSION:shared/NAME`, which `ws-git show` reads under. */
   readonly source: string
   readonly summary: string
+  /** What its `service.toml` declares, when asked for: none for an
+   *  offer without one, or with a malformed one. */
+  readonly routes?: readonly string[]
 }
 
 /** What `session` offers in `committed`, by name. A folder with no
  *  `ABOUT.md`, or a blank or unreadable one, offers nothing. */
-async function offersOf(committed: KeyReader, session: string, root: string): Promise<Offer[]> {
-  const fs = new ViewFS(new WorldFS(committed, { cwd: root }), root)
-  fs.setView(parseView(await committed.get(VIEW_KEY)))
+async function offersOf(
+  committed: KeyReader,
+  session: string,
+  root: string,
+  routes: boolean,
+): Promise<Offer[]> {
+  const fs = await committedFiles(committed, root)
   const shared = joinPath(root, 'shared')
   if (!(await fs.isDir(shared))) return []
   const names = (await fs.list(shared)).filter((name) => OFFER_NAME.test(name)).sort()
   const about = (name: string) => joinPath(shared, `${name}/ABOUT.md`)
-  const found = await fs.readMany(names.map(about))
+  const service = (name: string) => joinPath(shared, `${name}/service.toml`)
+  const found = await fs.readMany([...names.map(about), ...(routes ? names.map(service) : [])])
   return names.flatMap((name) => {
     const summary = summaryOf(found.get(about(name)))
-    return summary === null ? [] : [{ source: `${session}:shared/${name}`, summary }]
+    if (summary === null) return []
+    const { routes: listed, errors } = declared(found.get(service(name)) ?? new Uint8Array())
+    return [
+      {
+        source: `${session}:shared/${name}`,
+        summary,
+        ...(routes && { routes: errors.length > 0 ? [] : listed }),
+      },
+    ]
   })
 }
 

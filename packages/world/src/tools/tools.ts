@@ -56,7 +56,8 @@ import {
   directoryReader,
   noteSender,
 } from '../peers'
-import type { HostCommand } from '../profile'
+import type { CommandFactory, HostCommand } from '../profile'
+import { type ServiceOptions, serviceCommand } from '../services'
 import { type SessionRunner, type Sessions, sessionsTool } from '../sessions'
 import type { CallMark, Workspace } from '../workspace'
 import { type PeerCommands, sessionsCommand } from '../ws-sessions'
@@ -173,6 +174,10 @@ export interface ToolOptions {
    *  unless the agent passes `--no-wake` (see {@link WakePeer}). Needs
    *  `sendTo`. */
   readonly wakePeer?: WakePeer
+  /** Offer `ws-service` in the terminal, to call the routes other
+   *  sessions' apps offer (see {@link ServiceOptions}), and show those
+   *  routes in `ws-sessions directory`. Not granted to delegates either. */
+  readonly services?: ServiceOptions
   /** Additional terminal commands scoped to these tools. Never inherited by forks or schedules. */
   readonly terminalCommands?: Readonly<Record<string, HostCommand>>
   /** What runs the delegates `sessions` asks for, over the helper's
@@ -440,10 +445,15 @@ export class Toolset {
     this.wakes = opts.wakes === true
     if (opts.wakePeer && !opts.sendTo) throw new TypeError('wakePeer needs sendTo')
     this.#peers = {
-      directory: opts.sessionDirectory ? directoryReader(ws, opts.sessionDirectory) : null,
+      directory: opts.sessionDirectory
+        ? directoryReader(ws, opts.sessionDirectory, opts.services !== undefined)
+        : null,
       send: opts.sendTo ? noteSender(ws, opts.sendTo, opts.wakePeer) : null,
       wakes: opts.wakePeer !== undefined,
+      routes: opts.services !== undefined,
     }
+    // Made now too, so options it refuses fail here and not at a call.
+    if (opts.services) serviceCommand(ws, opts.services)
     this.#tools = new Map(this.#world(opts).map((t) => [t.name, t]))
     for (const tool of opts.extra ?? []) this.#tools.set(tool.name, this.#extra(tool))
   }
@@ -905,17 +915,17 @@ export class Toolset {
     const toolset = this
     const runTs = opts.runTs ?? false
     // The peer commands act for the home session wherever a call runs.
-    const peers = (signal?: AbortSignal) =>
-      this.#peers.directory || this.#peers.send
-        ? {
-            ...opts.terminalCommands,
-            'ws-sessions': sessionsCommand(null, signal ? { signal } : {}, this.#peers),
-          }
+    const peers = (signal?: AbortSignal): ToolOptions['terminalCommands'] => {
+      const granted: Record<string, CommandFactory> = {}
+      if (this.#peers.directory || this.#peers.send)
+        granted['ws-sessions'] = sessionsCommand(null, signal ? { signal } : {}, this.#peers)
+      if (opts.services) granted['ws-service'] = serviceCommand(ws, opts.services, signal)
+      return Object.keys(granted).length > 0
+        ? { ...opts.terminalCommands, ...granted }
         : opts.terminalCommands
+    }
     const local = (signal?: AbortSignal) =>
-      this.#delegate
-        ? { ...opts.terminalCommands, 'ws-sessions': this.#delegate(signal) }
-        : peers(signal)
+      this.#delegate ? { ...peers(signal), 'ws-sessions': this.#delegate(signal) } : peers(signal)
     const tools: Tool[] = [
       {
         name: 'terminal',

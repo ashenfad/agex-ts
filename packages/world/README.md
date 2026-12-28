@@ -652,6 +652,64 @@ indent-flexible ones (the replacement re-indented), "already applied"
 for a retry, and on a miss the closest lines of the file, plus a note
 when the quote missed only by typographic look-alikes or Unicode form.
 
+### Calling another session's app
+
+An app can answer other sessions without waking its agent. Its routes are
+modules under `app/api/`, one export per method, in the web's own
+`Request` and `Response`:
+
+```js
+// app/api/events.js answers /api/events
+import { db } from 'host'
+import { eventsOn } from '../lib/calendar.js'
+
+export async function GET(request) {
+  const day = new URL(request.url).searchParams.get('day')
+  return Response.json({ events: await eventsOn(db, day) })
+}
+```
+
+The session lists the routes others may call beside its offer's `ABOUT.md`:
+
+```toml
+# shared/calendar/service.toml
+[service]
+routes = ["GET /api/events", "POST /api/events"]
+```
+
+Another session's agent then runs `ws-service call family:shared/calendar
+GET '/api/events?day=mon'` and gets the JSON. `--json JSON` or `--json @file`
+sends a body. `ws-service check calendar` looks over the session's own files
+without running them.
+
+A host grants the command with `services`:
+
+```ts
+const tools = worldTools(ws, {
+  services: {
+    sessions: ['family'],
+    open: (ref) => store.resolve(ref, { profile: profileOf(ref.split('@')[0]) }),
+    onCall: ({ source, route, outcome, error }) => log(source, route, outcome, error),
+  },
+})
+```
+
+- **`sessions`** is whose services may be called, as `sendTo` is who may be
+  written to. The agent can use every route they list, writes included.
+- **`open`** opens the commit that answers. Give it the answering session's
+  own profile: its host objects are all a handler can reach. The files are
+  frozen, so a handler changes data through a host object such as a database.
+- **`timeout`** is the longest a call may take, 10 seconds unless given. A
+  call that passes it, or is stopped, may still have changed something, and
+  the caller is told the outcome is unknown.
+- **`onCall`** hears of each call, with the reason one failed. The caller
+  gets only the status, so what a handler throws stays with its session.
+
+With `services`, `ws-sessions directory` lists each offer's routes, and its
+JSON rows gain `routes`. Delegates, forks and schedules don't get the grant.
+A handler named `_name.js` can't be offered. A request body and an answer can
+each be up to 1 MiB.
+
 ## Turns and the conversation
 
 A harness frames each agent run as a turn:

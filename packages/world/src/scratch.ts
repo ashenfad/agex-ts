@@ -45,6 +45,13 @@ export class ScratchFiles {
 
   constructor(readonly limit = SCRATCH_LIMIT) {}
 
+  /** The same files, apart from these. */
+  copy(): ScratchFiles {
+    const out = new ScratchFiles(this.limit)
+    for (const [key, value] of this.values) out.set(key, value)
+    return out
+  }
+
   /** What they would take with `keys` out. */
   without(keys: Iterable<string>): number {
     let bytes = this.#bytes

@@ -32,6 +32,7 @@ import type { SendTo } from './peers'
 import { type CommandFactory, commandFactory } from './profile'
 import { ViewFS, parseView } from './views'
 import type { Workspace } from './workspace'
+import type { TestRun } from './wsenv'
 
 /** One call of a service, as the host is told of it. */
 export interface ServiceCall {
@@ -49,17 +50,20 @@ export interface ServiceCall {
   readonly error: string | null
   /** Seconds it took. */
   readonly elapsed: number
+  /** Made in a test run (`ws-env run`), so on test data. */
+  readonly test: boolean
 }
 
 export interface ServiceOptions {
   /** The sessions whose services may be called, or a function asked at
-   *  each call. The caller's own session is always refused. */
+   *  each call. The caller can call its own in a test run alone. */
   readonly sessions: SendTo
   /**
    * Open `ref` (`session@commit`) to answer a call, usually with
    * `store.resolve(ref, { profile })`. The profile is the answering
    * session's: its host objects are what its handlers can reach. The
-   * workspace is closed after the call.
+   * workspace is closed after the call. Not used in a test run, whose
+   * profiles come from `ToolOptions.environment`.
    */
   readonly open: (ref: string) => Workspace | Promise<Workspace>
   /** The longest a call may take, in seconds (default 10), from opening
@@ -79,10 +83,11 @@ const MAX_HANDLER = 256 * 1024
 const MAX_QUERY = 8192
 const MAX_BODY = 1 << 20
 const DEFAULT_SERVICE_TIMEOUT = 10
+const MAX_SAID = 2000
 
 const CALL = 'ws-service call SESSION:shared/NAME METHOD /api/PATH[?QUERY] [--json JSON|@file]'
 
-const HELP = `usage: ${CALL}
+const help = (testable: boolean) => `usage: ${CALL}
        ws-service check NAME
 call asks another session's app and prints its JSON answer. The app's own code answers
 with its live data. No agent wakes. Find services with ws-sessions directory, and read
@@ -103,6 +108,7 @@ return in shared/NAME/ABOUT.md:
   [service]
   routes = ["GET /api/events", "POST /api/events"]
 Then run check and commit with ws-git, or other sessions can't read ABOUT.md.
+${testable ? `Try a call on test data, your own service's included, with ws-env run --copy-live ${CALL}\n` : ''}\
 Every session that can call your services can use every route listed, writes included.
 `
 
@@ -110,6 +116,10 @@ interface Service {
   readonly routes: readonly string[]
   readonly errors: readonly string[]
 }
+
+/** The command that calls a route on a copy of the live data. */
+const tryIt = (source: string, route: string) =>
+  `ws-env run --copy-live ws-service call ${source} ${route}`
 
 const invalid = (...errors: string[]): Service => ({ routes: [], errors })
 
@@ -195,13 +205,17 @@ async function readService(fs: FileSystem, root: string, name: string): Promise<
 }
 
 /** What `ws-service check` says of the caller's own files. */
-async function check(fs: FileSystem, root: string, name: string): Promise<string> {
+async function check(fs: FileSystem, home: Workspace, name: string, testable: boolean) {
+  const { root } = home
   const { routes, errors } = await readService(fs, root, name)
   const about = await readIf(fs, joinPath(root, `shared/${name}/ABOUT.md`))
   const problems = [...errors]
   if (about === null || !new TextDecoder().decode(about).trim()) problems.push('Missing ABOUT.md')
   if (problems.length > 0) throw new Error([`shared/${name}:`, ...problems].join('\n'))
-  return `shared/${name}:\n${routes.join('\n')}\nThis checked names, not behavior. To try a handler, import it in code and pass it a Request. It uses your live data. Commit with ws-git so other sessions can read ABOUT.md.\n`
+  const attempt = testable
+    ? `To try a route on a copy of your data: ${tryIt(`${home.session}:shared/${name}`, routes[0] as string)}`
+    : 'To try a handler, import it in code and pass it a Request. It uses your live data.'
+  return `shared/${name}:\n${routes.join('\n')}\nThis checked names, not behavior. ${attempt}\nCommit with ws-git so other sessions can read ABOUT.md.\n`
 }
 
 const isError = (answer: HandlerResponse | SerializedError): answer is SerializedError =>
@@ -217,14 +231,21 @@ function orAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
+export interface ServiceCommandOptions {
+  readonly signal?: AbortSignal
+  readonly testable?: boolean
+  readonly run?: TestRun
+}
+
 /** A call this command refuses or that failed, in words for the agent. */
 class ServiceError extends Error {}
 
-/** `ws-service` for `home`'s agent. */
+/** `ws-service` for `home`'s agent. `testable` says it has `ws-env run`
+ *  too. In a test run, `run`, every call uses the run's resources. */
 export function serviceCommand(
   home: Workspace,
   options: ServiceOptions,
-  outer?: AbortSignal,
+  { signal: outer, run, testable = run !== undefined }: ServiceCommandOptions = {},
 ): CommandFactory {
   const seconds = options.timeout ?? DEFAULT_SERVICE_TIMEOUT
   if (!Number.isFinite(seconds) || seconds <= 0) {
@@ -235,24 +256,32 @@ export function serviceCommand(
   }
 
   /** The commit that answers for `source` now, once `route` is found in
-   *  what it offers there. */
-  async function find(source: string, route: string) {
+   *  what it offers there. In a test run the caller's own is the run's
+   *  copy, `trial`, as it is now. */
+  async function find(source: string, route: string, trial: Workspace) {
     const [session = '', name = ''] = source.split(':shared/')
     if (!SESSION_ID_RE.test(session) || !OFFER_NAME.test(name)) {
       throw new ServiceError(
         `Unknown service ${source}. Name one as SESSION:shared/NAME, from ws-sessions directory.`,
       )
     }
-    if (session === home.session) {
-      throw new ServiceError("That is this session's own app. Import its handler in code instead.")
+    const own = session === home.session
+    if (own && !run) {
+      throw new ServiceError(
+        `That is this session's own app. ${testable ? `Try it on a copy of its data: ${tryIt(source, route)}` : 'Import its handler in code instead.'}`,
+      )
     }
-    const { sessions } = options
-    const allowed = new Set(typeof sessions === 'function' ? await sessions() : sessions)
-    if (!allowed.has(session) || !(await home.store.exists(session))) {
-      throw new ServiceError('service unavailable')
+    if (!own) {
+      const { sessions } = options
+      const allowed = new Set(typeof sessions === 'function' ? await sessions() : sessions)
+      if (!allowed.has(session) || !(await home.store.exists(session))) {
+        throw new ServiceError('service unavailable')
+      }
     }
     const { repo } = home.store
-    const commit = await repo.branches.get(session)
+    const commit = own
+      ? await trial.commit({ tool: 'ws-env run' })
+      : await repo.branches.get(session)
     const files = await committedFiles((await repo.snapshot({ commit })) as KeyReader, home.root)
     const { routes, errors } = await readService(files, home.root, name)
     if (errors.length > 0) throw new ServiceError(`Invalid service. ${errors.join('\n')}`)
@@ -260,7 +289,24 @@ export function serviceCommand(
       throw new ServiceError(`unknown route. ${source} offers ${routes.join(', ')}`)
     }
     const handler = await handlerOf(files, home.root, route)
-    return { session, commit, path: (handler as { path: string }).path }
+    return {
+      own,
+      session,
+      commit,
+      ref: `${own ? trial.session : session}@${commit}`,
+      path: (handler as { path: string }).path,
+    }
+  }
+
+  /** Open `ref` to answer: as the host does, or on a test run's
+   *  resources, never the live ones `options.open` gives. */
+  async function open(ref: string, target: string, revision: string, route: string) {
+    if (!run) return options.open(ref)
+    const { runner, scope } = run
+    const caller = home.session
+    const profile = await runner.profile({ scope, target, caller, revision, route })
+    if (profile === null) throw new ServiceError('service unavailable in a test run')
+    return home.store.resolve(ref, { root: home.root, profile })
   }
 
   async function call(
@@ -268,21 +314,21 @@ export function serviceCommand(
     method: string,
     path: string,
     body: string | null,
+    trial: Workspace,
     stop: AbortSignal,
   ) {
     const [pathname = '', ...rest] = path.split('?')
     const query = rest.join('?')
     if (path.includes('#') || query.length > MAX_QUERY) throw new ServiceError('unknown route')
     const route = `${method} ${pathname}`
-    const { session, commit, path: module } = await find(source, route)
+    const { own, session, commit, ref, path: module } = await find(source, route, trial)
     const started = performance.now()
     const deadline = AbortSignal.timeout(seconds * 1000)
     const signal = AbortSignal.any([stop, deadline])
     const told = { status: null as number | null, error: null as string | null }
     let outcome: ServiceCall['outcome'] = 'failed'
     try {
-      const ref = `${session}@${commit}`
-      const opening = Promise.resolve(options.open(ref))
+      const opening = open(ref, session, commit, route)
       let app: Workspace
       try {
         app = await orAborted(opening, signal)
@@ -310,7 +356,9 @@ export function serviceCommand(
         }
         told.status = answer.status
         if (answer.status < 200 || answer.status > 299) {
-          throw new Error(`the handler answered ${answer.status}`)
+          // What it said is for its own session alone.
+          const said = own ? `: ${new TextDecoder().decode(answer.body).slice(0, MAX_SAID)}` : ''
+          throw new Error(`the handler answered ${answer.status}${said}`)
         }
         const value = read(answer)
         outcome = 'ok'
@@ -322,17 +370,28 @@ export function serviceCommand(
       told.error = e instanceof Error ? e.message : String(e)
       if (stop.aborted) outcome = 'cancelled'
       else if (deadline.aborted) outcome = 'timeout'
-      // Never what the handler said: only that it failed.
+      if (e instanceof ServiceError) throw e
+      // Never what another session's handler said: only that it failed.
       if (outcome === 'cancelled') throw new ServiceError('service cancelled, outcome unknown')
       if (outcome === 'timeout') {
         throw new ServiceError('service deadline exceeded, outcome unknown')
       }
       const failed = told.status !== null && (told.status < 200 || told.status > 299)
-      throw new ServiceError(`service request failed${failed ? ` (HTTP ${told.status})` : ''}`)
+      const empty =
+        run && !run.scope.copyLive
+          ? '\nThis run began with empty test data. ws-env run --copy-live copies the live data.'
+          : ''
+      const why = own
+        ? `: ${told.error}`
+        : `${failed ? ` (HTTP ${told.status})` : ''}. Read its guide: ws-git show ${source}/ABOUT.md`
+      throw new ServiceError(`service request failed${why}${empty}`)
     } finally {
       const elapsed = (performance.now() - started) / 1000
       try {
-        options.onCall?.({ caller: home.session, source, route, commit, outcome, ...told, elapsed })
+        options.onCall?.({
+          ...{ caller: home.session, source, route, commit, outcome, ...told, elapsed },
+          test: run !== undefined,
+        })
       } catch (e) {
         warn('services.onCall failed', e)
       }
@@ -340,23 +399,23 @@ export function serviceCommand(
   }
 
   return commandFactory(
-    () =>
+    ({ ws }) =>
       async ({ args, fs, stdout, signal }) => {
         const [verb, ...rest] = args
         if (verb === undefined || rest.at(-1) === '--help' || ['help', '--help'].includes(verb)) {
-          stdout.write(HELP)
+          stdout.write(help(testable))
           return { exitCode: 0, stderr: '' }
         }
         const stop = outer ? AbortSignal.any([outer, signal]) : signal
         try {
           const [name = '', given = '', path = '', flag, json] = rest
           if (verb === 'check' && rest.length === 1 && OFFER_NAME.test(name)) {
-            stdout.write(await check(fs, home.root, name))
+            stdout.write(await check(fs, home, name, testable))
             return { exitCode: 0, stderr: '' }
           }
           const plain = rest.length === 3
           if (verb !== 'call' || !(plain || (rest.length === 5 && flag === '--json'))) {
-            throw new ServiceError(HELP)
+            throw new ServiceError(help(testable))
           }
           const method = given.toUpperCase()
           if (method === 'GET' && !plain) {
@@ -364,7 +423,7 @@ export function serviceCommand(
           }
           const body = plain ? null : await jsonBody(fs, json as string)
           stop.throwIfAborted()
-          stdout.write(`${JSON.stringify(await call(name, method, path, body, stop))}\n`)
+          stdout.write(`${JSON.stringify(await call(name, method, path, body, ws, stop))}\n`)
           return { exitCode: 0, stderr: '' }
         } catch (e) {
           return {

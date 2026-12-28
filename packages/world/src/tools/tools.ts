@@ -61,6 +61,7 @@ import { type ServiceOptions, serviceCommand } from '../services'
 import { type SessionRunner, type Sessions, sessionsTool } from '../sessions'
 import type { CallMark, Workspace } from '../workspace'
 import { type PeerCommands, sessionsCommand } from '../ws-sessions'
+import { type EnvironmentRunner, environmentCommand } from '../wsenv'
 import {
   FILE_EDIT_DESCRIPTION,
   FILE_WRITE_DESCRIPTION,
@@ -178,6 +179,11 @@ export interface ToolOptions {
    *  sessions' apps offer (see {@link ServiceOptions}), and show those
    *  routes in `ws-sessions directory`. Not granted to delegates either. */
   readonly services?: ServiceOptions
+  /** Offer `ws-env run` in the terminal: one command on a throwaway copy
+   *  of the session, with the resources this gives it, which services it
+   *  calls share (see {@link EnvironmentRunner}). Not granted to
+   *  delegates either. */
+  readonly environment?: EnvironmentRunner
   /** Additional terminal commands scoped to these tools. Never inherited by forks or schedules. */
   readonly terminalCommands?: Readonly<Record<string, HostCommand>>
   /** What runs the delegates `sessions` asks for, over the helper's
@@ -919,7 +925,21 @@ export class Toolset {
       const granted: Record<string, CommandFactory> = {}
       if (this.#peers.directory || this.#peers.send)
         granted['ws-sessions'] = sessionsCommand(null, signal ? { signal } : {}, this.#peers)
-      if (opts.services) granted['ws-service'] = serviceCommand(ws, opts.services, signal)
+      const { services, environment } = opts
+      if (services)
+        granted['ws-service'] = serviceCommand(ws, services, {
+          ...(signal && { signal }),
+          testable: environment !== undefined,
+        })
+      if (environment)
+        granted['ws-env'] = environmentCommand(ws, environment, {
+          runTs,
+          services: services !== undefined,
+          // Not a note, a delegate or a run of its own: those are live.
+          commands: (run, stop): Record<string, CommandFactory> =>
+            services ? { 'ws-service': serviceCommand(ws, services, { signal: stop, run }) } : {},
+          ...(signal && { signal }),
+        })
       return Object.keys(granted).length > 0
         ? { ...opts.terminalCommands, ...granted }
         : opts.terminalCommands

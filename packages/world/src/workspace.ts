@@ -38,6 +38,7 @@ import {
 } from './agentgit'
 import { AttachFS, CallFS, type Stance, SubtreeFS } from './attach'
 import { WorkspaceCache } from './cache'
+import { scratchName } from './calls'
 import type { CallTable } from './calltable'
 import { WorkspaceCompaction } from './compaction'
 import {
@@ -1900,14 +1901,67 @@ export class Workspace {
 
   /** @internal Copy this shell's staged keys onto a new disposable
    * branch without committing the shell's work to its own session. */
-  async _stageTest(scratch: Workspace): Promise<void> {
-    const from = this.#live('ws-cron run')
-    const to = scratch.#live('ws-cron run')
+  async _stageTest(scratch: Workspace, tool = 'ws-cron run'): Promise<void> {
+    const from = this.#live(tool)
+    const to = scratch.#live(tool)
     const { updated, removed } = from.status()
     for (const [key, value] of await from.getMany(updated)) to.set(key, value)
     for (const key of removed) await to.delete(key)
-    await scratch.#commitPending({ tool: 'ws-cron run' })
+    await scratch.#commitPending({ tool })
     await scratch.#loadState()
+  }
+
+  /** @internal A throwaway session with this one's state as it is, this
+   *  call's pending edits included, on the profile `given` for its
+   *  commit; null when that is refused. Its caller drops it
+   *  ({@link _dropTrial}). */
+  async _openTrial(
+    given: (revision: string) => Promise<Profile | null>,
+  ): Promise<Workspace | null> {
+    const tool = 'ws-env run'
+    this.#live(tool)
+    // staged with nothing of the host's, since the profile is chosen for
+    // the commit this makes
+    const staged = await this.store.scratch(this.ref, scratchName(this), {
+      ...this.settings,
+      profile: {},
+    })
+    let revision: string
+    try {
+      await this._stageTest(staged, tool)
+      revision = staged.head
+    } catch (e) {
+      await this._dropTrial(staged)
+      throw e
+    }
+    await staged.close()
+    try {
+      const profile = await given(revision)
+      if (profile === null) {
+        await this.store._dropScratch(staged.session)
+        return null
+      }
+      const trial = await this.store.open(staged.session, {
+        ...this.settings,
+        autocommit: false,
+        profile,
+      })
+      // a copy: what it writes there is dropped too
+      trial.#scratchFiles = this.#scratchFiles.copy()
+      return trial
+    } catch (e) {
+      await this.store._dropScratch(staged.session)
+      throw e
+    }
+  }
+
+  /** @internal Close a trial and delete its session. */
+  async _dropTrial(trial: Workspace): Promise<void> {
+    try {
+      await trial.close()
+    } finally {
+      await this.store._dropScratch(trial.session)
+    }
   }
 
   /** @internal A fire gets private temporary storage even on a frozen view. */

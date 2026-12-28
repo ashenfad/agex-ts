@@ -30,7 +30,9 @@ export interface KeyWriter extends KeyReader {
   set(key: string, value: unknown): void | Promise<void>
   delete(key: string): Promise<boolean>
   /** Throws, having changed nothing, when a change that deletes
-   *  `removed` and sets `written` can't be held. `set` doesn't refuse. */
+   *  `removed` and sets `written` can't be held. `set` doesn't refuse, so
+   *  set at once, before anything waits: another change is asked about
+   *  with these counted. */
   fits?(removed: readonly string[], written: readonly (readonly [string, unknown])[]): void
 }
 
@@ -336,8 +338,8 @@ export class WorldFS implements FileSystem {
         [metaKey(absDst), rec],
       ] as const
       view.fits?.(removed, written)
-      for (const key of removed) await view.delete(key)
       await setAll(view, written)
+      for (const key of removed) await view.delete(key)
       return
     }
 
@@ -361,8 +363,8 @@ export class WorldFS implements FileSystem {
       return [isMeta ? metaKey(moved) : fileKey(moved), value] as const
     })
     view.fits?.(moving, written)
-    for (const key of moving) await view.delete(key)
     await setAll(view, written)
+    for (const key of moving) await view.delete(key)
     if (within(this.#cwd, absSrc)) this.#cwd = absDst + this.#cwd.slice(absSrc.length)
   }
 

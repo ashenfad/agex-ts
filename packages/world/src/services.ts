@@ -613,7 +613,7 @@ const STUB = `(remote) => {
     const query = given.toString()
     return query ? path + '?' + query : path
   }
-  const call = async (method, name, path, body, options) => {
+  const ask = async (method, name, path, body, options) => {
     const extra = Object.keys(options ?? {}).filter((key) => key !== 'params')
     if (extra.length > 0) {
       throw new TypeError('services.' + method.toLowerCase() + ' takes { params }, not ' + extra.join(', '))
@@ -623,6 +623,13 @@ const STUB = `(remote) => {
     if ('value' in answer) return answer.value
     if (answer.status === null) throw new Error(answer.error)
     throw new ServiceError(answer.error, answer.status)
+  }
+  // Like any call to the host, one that code doesn't wait for may fail
+  // without ending the worker.
+  const call = (...given) => {
+    const answer = ask(...given)
+    answer.catch(() => undefined)
+    return answer
   }
   const services = { ServiceError, get: (name, path, options) => call('GET', name, path, undefined, options) }
   for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {

@@ -996,6 +996,32 @@ describe('fetch from the files', () => {
   })
 })
 
+describe('a call its run ends before', () => {
+  it('leaves the worker running, however code wrapped it', async () => {
+    const slow = { go: () => new Promise((resolve) => setTimeout(resolve, 200)) }
+    const wrapped = withStub(slow, '(remote) => ({ go: async () => { await remote.go() } })')
+    const ws = await open({ hostObjects: { slow, wrapped } })
+    await ws.runCode('globalThis.kept = 1')
+    for (const call of [
+      'slow.go()',
+      'wrapped.go()',
+      'const save = async () => { await slow.go() }; save()',
+      'slow.go().then(() => 1)',
+    ]) {
+      expect((await ws.runCode(call)).error, call).toBeNull()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect((await ws.runCode('return kept')).value, call).toBe('1')
+    }
+    // any other rejection nothing handles still ends it
+    const failed = await ws.runCode(
+      `Promise.reject(new Error('mine')); await new Promise((r) => setTimeout(r, 100))`,
+    )
+    expect(failed.error?.message).toContain('mine')
+    expect((await ws.runCode('return typeof kept')).value).toBe('undefined')
+    await ws.close()
+  })
+})
+
 describe.each(BACKENDS)('on %s', (_, make) => {
   it('a frozen workspace runs code that reads, and refuses writes', async () => {
     const store = await newStore(make)

@@ -41,7 +41,7 @@ import {
 } from './messages'
 import { isWorldPath, resolveVfsPath } from './modules'
 import { type UiHarvest, harvestUi } from './ui-values'
-import type { WorkerPort } from './worker-port'
+import { AbandonedCall, type WorkerPort } from './worker-port'
 
 type RunMessage = Extract<Host2Worker, { type: 'run' }>
 
@@ -129,9 +129,7 @@ class Bridge {
    *  holds on to them. */
   abandon(): void {
     for (const { reject } of this.#pending.values()) {
-      const e = new Error('the run ended before this call was answered')
-      e.name = 'CancelledError'
-      reject(e)
+      reject(new AbandonedCall())
     }
     this.#pending.clear()
   }

@@ -19,6 +19,17 @@ export interface WorkerPort {
   loadModule(url: string): Promise<unknown>
 }
 
+/** How a call to the host ends when its run did first. Code that didn't
+ *  wait for the call may hold it in a promise of its own, so no port may
+ *  let one that nothing handles end the worker. */
+export class AbandonedCall extends Error {
+  override readonly name = 'CancelledError'
+
+  constructor() {
+    super('the run ended before this call was answered')
+  }
+}
+
 /** `import(url)` behind `new Function`, so a bundler doesn't rewrite
  *  the dynamic import for a main-thread runtime the worker lacks. */
 export const rawImport = new Function('url', 'return import(url)') as (

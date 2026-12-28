@@ -26,7 +26,8 @@ export interface KeyReader {
 
 /** A reader that also takes pending writes: a worktree. */
 export interface KeyWriter extends KeyReader {
-  set(key: string, value: unknown): void
+  /** A promise when the write isn't done on return. */
+  set(key: string, value: unknown): void | Promise<void>
   delete(key: string): Promise<boolean>
 }
 
@@ -42,6 +43,12 @@ export interface WorldFSOptions {
 
 const EPOCH = new Date(0).toISOString()
 const ROOT: FileRecord = { size: 0, createdAt: EPOCH, modifiedAt: EPOCH, isDir: true }
+
+/** Set keys together: every one is set, or refused, before anything
+ *  waits, so nothing sees a file without its record. */
+async function setAll(view: KeyWriter, entries: readonly [string, unknown][]): Promise<void> {
+  await Promise.all(entries.map(([key, value]) => view.set(key, value)))
+}
 
 function isWriter(view: KeyReader): view is KeyWriter {
   return typeof (view as Partial<KeyWriter>).set === 'function'
@@ -242,13 +249,16 @@ export class WorldFS implements FileSystem {
       next = new Uint8Array(content)
     }
     const now = new Date().toISOString()
-    view.set(fileKey(abs), next)
-    view.set(metaKey(abs), {
+    const record: FileRecord = {
       size: next.byteLength,
       createdAt: rec?.createdAt ?? now,
       modifiedAt: now,
       isDir: false,
-    } satisfies FileRecord)
+    }
+    await setAll(view, [
+      [fileKey(abs), next],
+      [metaKey(abs), record],
+    ])
   }
 
   async mkdir(path: string, opts: { parents?: boolean; existOk?: boolean } = {}): Promise<void> {
@@ -269,12 +279,12 @@ export class WorldFS implements FileSystem {
           if (!at.isDir) throw new FsError('ENOTDIR', path)
           continue
         }
-        this.#addDir(view, prefix)
+        await this.#addDir(view, prefix)
       }
       return
     }
     await this.#requireParent(abs)
-    this.#addDir(view, abs)
+    await this.#addDir(view, abs)
   }
 
   async remove(path: string): Promise<void> {
@@ -314,8 +324,10 @@ export class WorldFS implements FileSystem {
       const content = await this.#content(absSrc)
       await view.delete(fileKey(absSrc))
       await view.delete(metaKey(absSrc))
-      view.set(fileKey(absDst), content)
-      view.set(metaKey(absDst), rec)
+      await setAll(view, [
+        [fileKey(absDst), content],
+        [metaKey(absDst), rec],
+      ])
       return
     }
 
@@ -340,7 +352,7 @@ export class WorldFS implements FileSystem {
       const isMeta = key.startsWith(META_PREFIX)
       const prefix = isMeta ? metaKey(absSrc) : fileKey(absSrc)
       const moved = absDst + key.slice(prefix.length)
-      view.set(isMeta ? metaKey(moved) : fileKey(moved), value)
+      await setAll(view, [[isMeta ? metaKey(moved) : fileKey(moved), value]])
     }
     if (within(this.#cwd, absSrc)) this.#cwd = absDst + this.#cwd.slice(absSrc.length)
   }
@@ -380,9 +392,9 @@ export class WorldFS implements FileSystem {
     }
   }
 
-  #addDir(view: KeyWriter, abs: string): void {
+  async #addDir(view: KeyWriter, abs: string): Promise<void> {
     const now = new Date().toISOString()
-    view.set(metaKey(abs), { size: 0, createdAt: now, modifiedAt: now, isDir: true })
+    await setAll(view, [[metaKey(abs), { size: 0, createdAt: now, modifiedAt: now, isDir: true }]])
   }
 
   /** The entries under directory `abs`, as paths relative to it:

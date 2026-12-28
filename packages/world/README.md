@@ -1438,6 +1438,15 @@ outside the root: ws-git, diffs and merges leave them out (a merge keeps
 this side's copy), and a directory take skips them unless named. They're
 still written and read back. Forks inherit them.
 
+**Scratch folders** (`store.open(id, {scratch: ['tmp/']})`, the same
+patterns, matched from `/`, so `/tmp` too) hold files that are never
+saved: they stay in memory while the workspace is open, 256 MB at most,
+and no commit has them, so no fork, merge or checkout does. An ignored
+file is in every commit's history, one version per rewrite, and a
+scratch file in none. A background call shares its session's. A file
+saved before its folder was scratch leaves the session when it is next
+written.
+
 ## Skills
 
 Packaged instructions, as Claude Code lays them out:

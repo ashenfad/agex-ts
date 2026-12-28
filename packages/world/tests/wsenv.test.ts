@@ -124,6 +124,51 @@ async function sh(command: string, tools = toolset(), signal?: AbortSignal) {
 const ADD = `await db.add('new'); console.log((await db.list()).join())`
 
 for (const mode of ['in-place', 'fork'] as const) {
+  describe('several commands in one run', () => {
+    const rows = 'ws-service call home:shared/notes'
+    const both = `${rows} POST /api/rows --json '{"row":"new"}' && ${rows} GET /api/rows`
+
+    it('runs them with sh, on the same test data', async () => {
+      const tools = toolset()
+      await home.files.write('steps.sh', `${both}\n`)
+      await home.commit()
+      const { head } = home
+      for (const command of [
+        `ws-env run --copy-live sh -c "${both.replaceAll('"', '\\"')}"`,
+        'ws-env run --copy-live bash steps.sh',
+        `ws-env run --copy-live sh <<'E'\n${both}\nE`,
+      ]) {
+        expect((await sh(command, tools)).text, command).toContain('["mine","new"]')
+      }
+      expect((live.home as Rows).rows).toEqual(['mine'])
+      expect(home.head).toBe(head)
+      // its files too, and its exit code
+      const files = `ws-env run sh -c 'echo x > made.txt && cat made.txt | tr x y; cat none.txt'`
+      const out = (await sh(files, tools)).text
+      expect(out).toContain('y')
+      expect(out).toContain('none.txt')
+      expect(out).toContain('[exit code 1]')
+      expect(await home.files.exists('made.txt')).toBe(false)
+    })
+
+    it('says how sh is used, and leaves a host its own', async () => {
+      for (const args of ['', '-c', '-x steps.sh', '-c true more']) {
+        expect((await sh(`ws-env run sh ${args}`)).text, args).toContain("sh takes -c 'COMMANDS'")
+      }
+      expect((await sh('ws-env run sh none.sh')).text).toContain('none.sh')
+      const profile = (ctx: EnvironmentContext): Profile => ({
+        ...trial(ctx),
+        commands: {
+          sh: async ({ args, stdout }) => {
+            stdout.write(`theirs: ${args.join()}`)
+          },
+        },
+      })
+      const tools = toolset({ environment: { profile } })
+      expect((await sh(`ws-env run sh -c 'echo no'`, tools)).text).toContain('theirs: -c,echo no')
+    })
+  })
+
   describe(`ws-env run, with calls ${mode}`, () => {
     const run = (command: string) => sh(command, toolset({ calls: mode }))
 

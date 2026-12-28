@@ -542,6 +542,10 @@ class Caller {
   async #linked(ws: Workspace, local: string, path: readonly string[]): Promise<Link> {
     const link = (await linksIn(ws.files.fs, this.home.root)).get(local)
     if (link !== undefined) return link
+    if (path.length === 1) {
+      const own = await this.#ownOffer(ws, local)
+      if (own !== null) return own
+    }
     const offers = path.length === 1 ? await this.#offering(local) : []
     const uses = offers.map((source) => `\n  ws-service use ${source}`).join('')
     throw new ServiceError(
@@ -549,6 +553,18 @@ class Caller {
         ? `No service is linked as '${local}'. To link ${offers.length > 1 ? 'one' : 'it'}, run${uses}`
         : `No service is linked as '${local}'. Find it with ws-sessions directory, then run ws-service use SESSION:shared/NAME${OFFER_NAME.test(local) ? ` --as ${local}` : ''}`,
     )
+  }
+
+  /** What the agent's own app offers as `local`, so that a test run can
+   *  try it from code as another session would call it. Outside one the
+   *  call says so, and is refused. */
+  async #ownOffer(ws: Workspace, local: string): Promise<Link | null> {
+    const { root, session } = this.home
+    if (!OFFER_NAME.test(local)) return null
+    if (!(await ws.files.exists(joinPath(root, `shared/${local}/service.toml`)))) return null
+    const { routes, errors } = await readService(ws.files.fs, root, local)
+    if (errors.length > 0) throw new ServiceError(`Invalid service. ${errors.join('\n')}`)
+    return { source: `${session}:shared/${local}`, routes }
   }
 
   /** The services offered as `name`, for a caller that hasn't linked one. */
@@ -788,7 +804,9 @@ async function editLinks(
 
   if (verb === 'use' && (args.length === 1 || (args.length === 3 && flag === '--as'))) {
     if (caller.own(first)) {
-      throw new ServiceError("That is this session's own app. Import its modules instead.")
+      throw new ServiceError(
+        `That is this session's own app. ${caller.testable ? `It needs no link: code in a test run (ws-env run --copy-live) reaches it as services.get('${sourceOf(first)?.name ?? 'NAME'}', '/api/PATH')` : 'Import its modules instead.'}`,
+      )
     }
     const { routes } = await caller.offer(first, session)
     const local = named ?? (sourceOf(first) as { name: string }).name

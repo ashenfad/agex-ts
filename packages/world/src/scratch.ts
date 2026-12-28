@@ -13,7 +13,8 @@
  * than the one below the workspace's root, so `tmp/` is `/tmp` too. The
  * folder itself is a directory like any other, and is saved; what is in
  * it isn't. Nothing brought in from another state takes it away while it
- * holds some.
+ * holds some. `/tmp` alone needs no making: where it is scratch it is
+ * always there, as on any machine, and in no commit for that.
  *
  * It works below the filesystem, on keys, so everything above it (the
  * shell, code, the file tools) sees one tree.
@@ -22,7 +23,7 @@
 import { FsError } from '@agex-ts/termish'
 import type { KeyReader, KeyWriter } from './fs'
 import type { Patterns } from './ignore'
-import { FILE_PREFIX, META_PREFIX } from './layout'
+import { FILE_PREFIX, type FileRecord, META_PREFIX, metaKey } from './layout'
 
 /** The bytes a session's scratch files may take together. */
 export const SCRATCH_LIMIT = 256 * 1024 * 1024
@@ -31,6 +32,10 @@ export const SCRATCH_LIMIT = 256 * 1024 * 1024
 export function isScratch(path: string, patterns: Patterns): boolean {
   return !patterns.empty && patterns.match(path.replace(/^\/+/, ''))
 }
+
+const TMP = metaKey('/tmp')
+const EPOCH = new Date(0).toISOString()
+const TMP_DIR: FileRecord = { size: 0, createdAt: EPOCH, modifiedAt: EPOCH, isDir: true }
 
 /** Why a scratch path is never work, as `whyIgnored` says it. */
 export const WHY_SCRATCH = 'it is in a scratch folder, whose files are not saved'
@@ -100,11 +105,14 @@ export class ScratchView implements KeyWriter {
   readonly #base: KeyWriter
   readonly #patterns: Patterns
   readonly #files: () => ScratchFiles
+  /** Whether `/tmp` is a scratch folder, so there without being made. */
+  readonly #tmp: boolean
 
   constructor(base: KeyWriter, patterns: Patterns, files: () => ScratchFiles) {
     this.#base = base
     this.#patterns = patterns
     this.#files = files
+    this.#tmp = isScratch('/tmp/x', patterns)
   }
 
   /** The path of a scratch file's key, or null for any other key. */
@@ -117,7 +125,8 @@ export class ScratchView implements KeyWriter {
 
   async get(key: string): Promise<unknown> {
     const { values } = this.#files()
-    return values.has(key) ? values.get(key) : this.#base.get(key)
+    const value = values.has(key) ? values.get(key) : await this.#base.get(key)
+    return value === undefined && this.#tmp && key === TMP ? TMP_DIR : value
   }
 
   async getMany(keys: Iterable<string>): Promise<Map<string, unknown>> {
@@ -128,11 +137,14 @@ export class ScratchView implements KeyWriter {
       if (values.has(key)) own.set(key, values.get(key))
       else rest.push(key)
     }
-    return new Map([...(await (this.#base as KeyReader).getMany(rest)), ...own])
+    const found = new Map([...(await (this.#base as KeyReader).getMany(rest)), ...own])
+    if (this.#tmp && rest.includes(TMP) && !found.has(TMP)) found.set(TMP, TMP_DIR)
+    return found
   }
 
   async keys(): Promise<string[]> {
-    return [...new Set([...(await this.#base.keys()), ...this.#files().values.keys()])]
+    const tmp = this.#tmp ? [TMP] : []
+    return [...new Set([...(await this.#base.keys()), ...this.#files().values.keys(), ...tmp])]
   }
 
   /** Asked before a change rather than found out in the middle of one:

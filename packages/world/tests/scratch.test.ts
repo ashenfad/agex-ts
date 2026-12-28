@@ -52,6 +52,29 @@ describe('scratch folders', () => {
     await ws.close()
   })
 
+  it('has /tmp from the start, in no commit', async () => {
+    const { store, ws } = await opened()
+    const { head } = ws
+    const out = await ws.terminal(
+      'ls -d /tmp && cat > /tmp/a <<E\nhi\nE\ncat /tmp/a && mkdir -p /tmp && cd /tmp && ls && ls /',
+    )
+    expect([out.exitCode, out.stdout]).toEqual([0, '/tmp\nhi\na\ntmp\nworkspace\n'])
+    expect((await ws.terminal('rm -r /tmp; echo again > /tmp/b && ls /tmp')).stdout).toBe('b\n')
+    expect(ws.head).toBe(head)
+    expect(ws.uncommitted).toBe(false)
+    expect((await everSaved(store, 's')).filter((key) => key.includes('tmp'))).toEqual([])
+    await ws.close()
+
+    // only where it is scratch: elsewhere it would be saved
+    for (const scratch of [[], ['build/'], ['/workspace/tmp/']]) {
+      const other = await store.open(`other-${scratch.length}-${scratch.join().length}`, {
+        scratch,
+      })
+      expect(await other.files.exists('/tmp')).toBe(false)
+      await other.close()
+    }
+  })
+
   it('saves what is moved or copied out', async () => {
     const { store, ws } = await opened()
     await ws.terminal('mkdir -p tmp/d && echo done > tmp/d/x && mv tmp/d kept && cp kept/x tmp/x')
@@ -279,7 +302,7 @@ describe('scratch folders', () => {
     }
     const files = new ScratchFiles(10)
     const fs = new WorldFS(new ScratchView(base, new Patterns(['tmp/']), () => files))
-    await fs.mkdir('/tmp')
+    await fs.mkdir('/tmp', { existOk: true })
     await fs.write('/tmp/a', bytes('12345678'))
     await expect(fs.write('/tmp/b', bytes('123'))).rejects.toThrow(/doesn't fit/)
     expect(await fs.exists('/tmp/b')).toBe(false)

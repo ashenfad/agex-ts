@@ -62,7 +62,9 @@ interface HeadReader {
 
 /**
  * The writes that bring the change from `base` to `theirs` onto the
- * state `ours` reads; empty when the head already holds all of it.
+ * state `ours` reads; empty when the head already holds all of it. What
+ * it writes at a path `left` names is left out, and what it removes there
+ * isn't: a call that rewrites a scratch file takes the saved one out.
  *
  * @throws LandConflictError naming what both sides changed differently.
  */
@@ -72,6 +74,7 @@ export async function planLand(
   theirs: string,
   ours: HeadReader,
   session: string,
+  left: (path: string) => boolean = () => false,
 ): Promise<LandPlan> {
   const diff = await repo.diff(base, theirs)
   const keys = [...diff.added, ...diff.removed, ...diff.modified].filter(landsKey).sort()
@@ -88,6 +91,7 @@ export async function planLand(
     const t = atTheirs.get(key)
     const o = atOurs.get(key)
     if (same(o, t)) continue
+    if (t !== undefined && left(pathOf(key) ?? '/')) continue
     if (same(o, b)) {
       plan.set(key, t === undefined ? GONE : t)
       continue
@@ -182,7 +186,7 @@ async function treeBreaks(plan: LandPlan, ours: HeadReader): Promise<Set<string>
 
 /** The path a file's content or metadata key is for; null for any
  *  other key. */
-function pathOf(key: string): string | null {
+export function pathOf(key: string): string | null {
   if (key.startsWith(FILE_PREFIX)) return key.slice(FILE_PREFIX.length)
   if (key.startsWith(META_PREFIX)) return key.slice(META_PREFIX.length)
   return null

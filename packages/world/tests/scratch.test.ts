@@ -115,6 +115,54 @@ describe('scratch folders', () => {
     await ws.close()
   })
 
+  it('brings none in with a merge, a landed change or a restored state', async () => {
+    const store = await Store.open(await newKV())
+    const plain = await store.open('s')
+    await plain.terminal('mkdir -p tmp && echo saved > tmp/old')
+    const early = plain.head
+    await plain.terminal('rm tmp/old')
+    await plain.close()
+    const ws = await store.open('s', opts)
+    const base = ws.head
+    // Another session on this one's history, without the setting.
+    await store.repo.branches.create('loose', base)
+    const loose = await store.open('loose')
+    await loose.terminal('echo in > tmp/a && echo in > landed')
+    const change = loose.head
+    await loose.index.commit('work')
+
+    await ws.land(base, change)
+    expect(await ws.files.fs.list('/workspace')).toContain('landed')
+    expect(await ws.files.fs.list('/workspace/tmp')).toEqual([])
+    await loose.terminal('echo more > merged && echo more > tmp/b')
+    await loose.index.commit('more')
+    await ws.index.commit('landed')
+    await ws.merge('loose')
+    expect(await ws.files.fs.list('/workspace')).toContain('merged')
+    expect(await ws.files.fs.list('/workspace/tmp')).toEqual([])
+    await ws.terminal('echo mine > tmp/mine')
+    await ws.checkout(early)
+    expect(await ws.files.fs.list('/workspace')).not.toContain('landed')
+    expect(await ws.files.fs.list('/workspace/tmp')).toEqual(['mine'])
+    await loose.close()
+    await ws.close()
+  })
+
+  it('takes a saved file out when a call on a session of its own rewrites it', async () => {
+    const store = await Store.open(await newKV())
+    const plain = await store.open('s')
+    await plain.terminal('mkdir -p tmp && echo old > tmp/a')
+    await plain.close()
+    const ws = await store.open('s', opts)
+    ws.attachCalls(store.calls('s'))
+    await runForked(ws, 'terminal', (f) => f.terminal('echo new > tmp/a'))
+    await ws.terminal('true')
+    expect((await ws.terminal('cat tmp/a')).stdout).toBe('new\n')
+    const snap = await store.repo.snapshot({ commit: ws.head })
+    expect(await snap.keys()).not.toContain('__file__/workspace/tmp/a')
+    await ws.close()
+  })
+
   it('shares them with a call run on a session of its own', async () => {
     const { ws } = await opened()
     ws.attachCalls(ws.store.calls('s'))
@@ -168,6 +216,14 @@ describe('scratch folders', () => {
     await fs.write('/big', bytes('123'))
     await expect(fs.rename('/big', '/tmp/a2')).rejects.toThrow(/doesn't fit/)
     expect(await fs.read('/big')).toEqual(bytes('123'))
+    // Two at once, each of which fits alone, are counted together.
+    await fs.write('/x', bytes('66'))
+    await fs.write('/y', bytes('77'))
+    await fs.remove('/tmp/2')
+    const [x, y] = await Promise.allSettled([fs.rename('/x', '/tmp/x'), fs.rename('/y', '/tmp/y')])
+    expect([x.status, y.status]).toEqual(['fulfilled', 'rejected'])
+    expect(await fs.exists('/y')).toBe(true)
+    await fs.rename('/tmp/x', '/tmp/2')
     // Within the folder it takes no more than before.
     await fs.rename('/tmp/a', '/tmp/b')
     await fs.rename('/tmp/b', '/tmp/a')

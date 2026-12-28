@@ -63,7 +63,7 @@ import { Patterns, whyIgnored } from './ignore'
 import type { Inbox } from './inbox'
 import { DEFAULT_MAX_OBSERVATION, Kernel, type ScriptInput } from './kernel/kernel'
 import type { Image, SerializedError } from './kernel/messages'
-import { GONE, type LandPlan, planLand, shownKey } from './land'
+import { GONE, type LandPlan, pathOf, planLand, shownKey } from './land'
 import {
   CACHE_PREFIX,
   COMPACTION_PREFIX,
@@ -1566,7 +1566,8 @@ export class Workspace {
         unclaimed = null
         if (!lands) return null
       }
-      const plan = await planLand(repo, from.commit, to.commit, wt, this.session)
+      const scratch = (path: string) => isScratch(path, this.#scratchPatterns)
+      const plan = await planLand(repo, from.commit, to.commit, wt, this.session, scratch)
       if (plan.size === 0) return null
       try {
         await this.#admit(plan)
@@ -2061,7 +2062,11 @@ export class Workspace {
     for (let attempt = 0; attempt < 5; attempt++) {
       await wt.refresh()
       const d = await repo.diff(wt.head, target)
-      const differing = [...d.added, ...d.removed, ...d.modified]
+      // Scratch files are no part of a state, though an old one saved some.
+      const differing = [...d.added, ...d.removed, ...d.modified].filter((key) => {
+        const path = pathOf(key)
+        return path === null || !isScratch(path, this.#scratchPatterns)
+      })
       if (differing.length === 0) {
         await this.#loadState()
         return wt.head

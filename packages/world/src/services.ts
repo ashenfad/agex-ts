@@ -102,6 +102,7 @@ List the routes others may call in shared/NAME/service.toml, and say what they t
 return in shared/NAME/ABOUT.md:
   [service]
   routes = ["GET /api/events", "POST /api/events"]
+Then run check and commit with ws-git, or other sessions can't read ABOUT.md.
 Every session that can call your services can use every route listed, writes included.
 `
 
@@ -200,7 +201,7 @@ async function check(fs: FileSystem, root: string, name: string): Promise<string
   const problems = [...errors]
   if (about === null || !new TextDecoder().decode(about).trim()) problems.push('Missing ABOUT.md')
   if (problems.length > 0) throw new Error([`shared/${name}:`, ...problems].join('\n'))
-  return `shared/${name}:\n${routes.join('\n')}\nThis checked names, not behavior. To try a handler, import it in code and pass it a Request. It uses your live data.\n`
+  return `shared/${name}:\n${routes.join('\n')}\nThis checked names, not behavior. To try a handler, import it in code and pass it a Request. It uses your live data. Commit with ws-git so other sessions can read ABOUT.md.\n`
 }
 
 const isError = (answer: HandlerResponse | SerializedError): answer is SerializedError =>

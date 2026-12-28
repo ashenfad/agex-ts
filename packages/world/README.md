@@ -680,7 +680,8 @@ routes = ["GET /api/events", "POST /api/events"]
 Another session's agent then runs `ws-service call family:shared/calendar
 GET '/api/events?day=mon'` and gets the JSON. `--json JSON` or `--json @file`
 sends a body. `ws-service check calendar` looks over the session's own files
-without running them.
+without running them. A route answers from the session's newest saved state,
+but `ws-git show` reads its last `ws-git` commit, so commit the `ABOUT.md`.
 
 A host grants the command with `services`:
 

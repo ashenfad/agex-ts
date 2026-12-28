@@ -125,6 +125,9 @@ export interface HostCall {
    * forever. A fork commits the call's changes so far.
    */
   readonly ws: Workspace
+  /** Aborts when the run that made the call ends, however it ends:
+   *  nobody is left to read an answer. */
+  readonly signal: AbortSignal
 }
 
 /** A host method declared with {@link withCall}. */

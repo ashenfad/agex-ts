@@ -77,7 +77,8 @@ export interface EnvironmentContext {
   /** The session whose code will run: the caller's own, or one whose
    *  service the run calls. */
   readonly target: string
-  /** The session whose agent started the run. */
+  /** The session that asked: the one whose agent started the run, or
+   *  one whose handler calls another service to answer. */
   readonly caller: string
   /** The commit whose code will run. */
   readonly revision: string
@@ -144,6 +145,8 @@ export interface EnvironmentCommandOptions {
   readonly services: boolean
   /** The commands offered inside a run, beside its profile's. */
   readonly commands: (run: TestRun, signal: AbortSignal) => Readonly<Record<string, HostCommand>>
+  /** What code run inside one gets, beside its profile's host objects. */
+  readonly hostObjects: (run: TestRun) => NonNullable<Profile['hostObjects']>
   readonly signal?: AbortSignal
 }
 
@@ -187,6 +190,7 @@ export function environmentCommand(
             stop.throwIfAborted()
             const out = await trial.terminal(script, {
               commands: opts.commands({ runner, scope }, stop),
+              hostObjects: opts.hostObjects({ runner, scope }),
               runTs: opts.runTs,
               signal: stop,
             })

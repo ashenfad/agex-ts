@@ -84,6 +84,7 @@ import {
   type HostCall,
   type HostEntry,
   type Profile,
+  checkProfile,
   configurationOf,
   makeCommands,
   makeHostObjects,
@@ -224,6 +225,9 @@ export interface ExecOptions extends CallMark {
    *  root (default: the root). Nothing keeps a working directory
    *  between calls: a `cd` lasts for the call that made it. */
   readonly cwd?: string
+  /** Extra host objects for the code of this call only. Never added to
+   *  the profile; one named like the profile's replaces it. */
+  readonly hostObjects?: NonNullable<Profile['hostObjects']>
 }
 
 export interface TerminalOptions extends ExecOptions {
@@ -759,12 +763,12 @@ export class Workspace {
    */
   async runCode(code: string, opts: ExecOptions = {}): Promise<CodeResult> {
     return this.#queue.run(
-      async () => this.#marked(opts, () => this.#runCode(code, opts.cwd)),
+      async () => this.#marked(opts, () => this.#runCode(code, opts)),
       this.#reentry,
     )
   }
 
-  async #runCode(code: string, cwd: string | undefined): Promise<CodeResult> {
+  async #runCode(code: string, { cwd, hostObjects }: ExecOptions): Promise<CodeResult> {
     this.#checkOpen()
     const entered = await this.#enterCwd(cwd)
     if (typeof entered === 'string') {
@@ -785,7 +789,7 @@ export class Workspace {
     let ended: string
     let out: Awaited<ReturnType<Kernel['run']>>
     try {
-      out = await this.#evaluate(code, entered)
+      out = await this.#evaluate(code, entered, undefined, hostObjects)
     } finally {
       ended = await this.#leaveCwd(entered)
     }
@@ -802,6 +806,7 @@ export class Workspace {
     path: string,
     request: HandlerRequest,
     signal: AbortSignal,
+    hostObjects?: Profile['hostObjects'],
   ): Promise<HandlerResponse | SerializedError> {
     return this.#queue.run(async () => {
       this.#checkOpen()
@@ -809,7 +814,7 @@ export class Workspace {
       if (typeof entered === 'string') return { name: 'Error', message: entered }
       try {
         const code = `import * as handler from ${JSON.stringify(path)}\nreturn handler`
-        const out = await this.#evaluate(code, entered, { signal, request })
+        const out = await this.#evaluate(code, entered, { signal, request }, hostObjects)
         return (
           out.response ?? out.error ?? { name: 'Error', message: 'the handler gave no response' }
         )
@@ -826,15 +831,26 @@ export class Workspace {
     code: string,
     entered: CallFS,
     own?: ScriptInput | { readonly signal: AbortSignal; readonly request: HandlerRequest },
+    extra?: Profile['hostObjects'],
   ) {
     const settings = this.#settings.profile.code ?? {}
     const kernel = own ? new Kernel(settings) : this.#kernelFor()
     const stop = () => kernel.close()
     if (own?.signal.aborted) stop()
     own?.signal.addEventListener('abort', stop, { once: true })
+    const ended = new AbortController()
     try {
       const active = this.#queue.active
-      const call: HostCall = { ws: this.#asPartOf(() => active) }
+      const ws = this.#asPartOf(() => active)
+      const call: HostCall = { ws, signal: ended.signal }
+      let hostObjects = this.#hostObjects
+      if (extra !== undefined) {
+        const profile = checkProfile({ hostObjects: extra })
+        hostObjects = new Map([
+          ...hostObjects,
+          ...makeHostObjects(profile, ws, { secrets: this.#secrets }),
+        ])
+      }
       // one read: the run's env and its secrets' names checked together
       const config = this.configuration()
       return await kernel.run(code, {
@@ -843,12 +859,13 @@ export class Workspace {
         cache: this.#cache,
         env: { ...config.variables },
         secrets: Object.keys(config.secrets).sort(),
-        hostObjects: this.#hostObjects,
+        hostObjects,
         values: this.#settings.profile.values ?? {},
         call,
         settings: own ? { ...settings, ui: false } : settings,
       })
     } finally {
+      ended.abort()
       if (own) {
         own.signal.removeEventListener('abort', stop)
         kernel.close()
@@ -1095,7 +1112,14 @@ export class Workspace {
 
   async #terminal(
     command: string,
-    { cwd, scheduled = false, runTs: scripts = false, signal, commands: extra }: TerminalOptions,
+    {
+      cwd,
+      scheduled = false,
+      runTs: scripts = false,
+      signal,
+      commands: extra,
+      hostObjects,
+    }: TerminalOptions,
   ): Promise<TerminalResult> {
     this.#checkOpen()
     let commands = this.#commands
@@ -1131,7 +1155,7 @@ export class Workspace {
           const fs = await this.#enterCwd(cwd)
           if (typeof fs === 'string') throw new TerminalError(fs)
           try {
-            const out = await this.#evaluate(code, fs, script)
+            const out = await this.#evaluate(code, fs, script, hostObjects)
             truncated ||= out.truncated
             return out
           } finally {

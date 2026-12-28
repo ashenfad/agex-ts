@@ -20,10 +20,11 @@ import type { CommandContext } from '@agex-ts/termish'
 import { type ConversationIndex, readIndex } from './conversation'
 import type { KeyReader } from './fs'
 import { warn } from './inbox'
+import { OFFER_NAME } from './links'
 import { sha256Hex } from './media'
 import { checkSessionName } from './names'
 import { joinPath } from './path'
-import { OFFER_NAME, committedFiles, declared } from './services'
+import { committedFiles, declared } from './services'
 import type { Workspace } from './workspace'
 
 /** A session the host lists for an agent. The title and description

@@ -683,7 +683,29 @@ sends a body. `ws-service check calendar` looks over the session's own files
 without running them. A route answers from the session's newest saved state,
 but `ws-git show` reads its last `ws-git` commit, so commit the `ABOUT.md`.
 
-A host grants the command with `services`:
+Code calls a service by a name its session links to it. `ws-service use
+family:shared/calendar` links `calendar` (`--as NAME` picks another), and then
+in `run_ts`, a `run-ts` script or a handler:
+
+```js
+import { services } from 'host'
+
+const { events } = await services.get('calendar', '/api/events', { params: { day: 'mon' } })
+await services.post('calendar', '/api/events', { title: 'Lunch', day: 'mon' })
+```
+
+`put`, `patch` and `delete` take the same arguments as `post`. The answer is
+the parsed JSON. A status outside 200 to 299 throws `services.ServiceError`,
+whose `status` has it, and anything else that goes wrong throws an `Error`.
+Links are kept in `ws-services.toml`, the same file as nontainer's, with the
+routes offered when each was made. `ws-service ls` shows what changed since,
+`refresh NAME` takes on the routes offered now, and `remove NAME` unlinks one.
+
+A handler that calls services uses its own session's links. What one call
+leads to shares its deadline, makes at most 32 calls, goes at most four
+sessions deep, and can't ask a session that is waiting for the answer.
+
+A host grants the command and `services` in code together:
 
 ```ts
 const tools = worldTools(ws, {
@@ -696,7 +718,9 @@ const tools = worldTools(ws, {
 ```
 
 - **`sessions`** is whose services may be called, as `sendTo` is who may be
-  written to. The agent can use every route they list, writes included.
+  written to. The agent can use every route they list, writes included. A
+  function is given the session that asks, which is another than the agent's
+  when a handler calls a service.
 - **`open`** opens the commit that answers. Give it the answering session's
   own profile: its host objects are all a handler can reach. The files are
   frozen, so a handler changes data through a host object such as a database.
@@ -705,7 +729,8 @@ const tools = worldTools(ws, {
   the caller is told the outcome is unknown.
 - **`onCall`** hears of each call, with the reason one failed. The caller
   gets only the status, so what a handler throws stays with its session.
-  `test` says a call was made in a test run.
+  `origin` is the agent's session, `caller` the one that asked, and `test`
+  says the call was made in a test run.
 
 With `services`, `ws-sessions directory` lists each offer's routes, and its
 JSON rows gain `routes`. Delegates, forks and schedules don't get the grant.
@@ -759,7 +784,8 @@ const tools = worldTools(ws, {
   one is live. Leave out whatever would change something real. Code can still
   use the network as the profile's `code` settings allow.
 
-A run has `ws-service` and, with `runTs`, `run-ts`. It has no `ws-sessions`, so
+A run has `ws-service`, `services` in code and, with `runTs`, `run-ts`, so an
+agent tests an integration by running the code that uses it. It has no `ws-sessions`, so
 it can't send a note or start a delegate, and no `ws-env`. Like `services`, the
 grant isn't passed to delegates, forks or schedules.
 

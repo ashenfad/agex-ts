@@ -56,8 +56,8 @@ import {
   directoryReader,
   noteSender,
 } from '../peers'
-import type { CommandFactory, HostCommand } from '../profile'
-import { type ServiceOptions, serviceCommand } from '../services'
+import type { CommandFactory, HostCommand, Profile } from '../profile'
+import { SERVICES_NOTE, type ServiceOptions, serviceCommand, servicesHost } from '../services'
 import { type SessionRunner, type Sessions, sessionsTool } from '../sessions'
 import type { CallMark, Workspace } from '../workspace'
 import { type PeerCommands, sessionsCommand } from '../ws-sessions'
@@ -175,9 +175,11 @@ export interface ToolOptions {
    *  unless the agent passes `--no-wake` (see {@link WakePeer}). Needs
    *  `sendTo`. */
   readonly wakePeer?: WakePeer
-  /** Offer `ws-service` in the terminal, to call the routes other
-   *  sessions' apps offer (see {@link ServiceOptions}), and show those
-   *  routes in `ws-sessions directory`. Not granted to delegates either. */
+  /** Offer `ws-service` in the terminal, and `services` in code, to
+   *  call the routes other sessions' apps offer (see
+   *  {@link ServiceOptions}), and show those routes in `ws-sessions
+   *  directory`. Not granted to delegates either. The profile can have
+   *  no `services` of its own. */
   readonly services?: ServiceOptions
   /** Offer `ws-env run` in the terminal: one command on a throwaway copy
    *  of the session, with the resources this gives it, which services it
@@ -460,6 +462,9 @@ export class Toolset {
     }
     // Made now too, so options it refuses fail here and not at a call.
     if (opts.services) serviceCommand(ws, opts.services)
+    const { hostObjects, values } = ws.settings.profile
+    if (opts.services && (hostObjects?.services !== undefined || values?.services !== undefined))
+      throw new TypeError("the profile's own `services` would hide the toolset's: rename it")
     this.#tools = new Map(this.#world(opts).map((t) => [t.name, t]))
     for (const tool of opts.extra ?? []) this.#tools.set(tool.name, this.#extra(tool))
   }
@@ -938,11 +943,16 @@ export class Toolset {
           // Not a note, a delegate or a run of its own: those are live.
           commands: (run, stop): Record<string, CommandFactory> =>
             services ? { 'ws-service': serviceCommand(ws, services, { signal: stop, run }) } : {},
+          hostObjects: (run): NonNullable<Profile['hostObjects']> =>
+            services ? { services: servicesHost(ws, services, { run }) } : {},
           ...(signal && { signal }),
         })
       return Object.keys(granted).length > 0
         ? { ...opts.terminalCommands, ...granted }
         : opts.terminalCommands
+    }
+    const hostObjects = opts.services && {
+      services: servicesHost(ws, opts.services, { testable: opts.environment !== undefined }),
     }
     const local = (signal?: AbortSignal) =>
       this.#delegate ? { ...peers(signal), 'ws-sessions': this.#delegate(signal) } : peers(signal)
@@ -970,6 +980,7 @@ export class Toolset {
               const commands = on === ws ? local(call.signal) : peers(recorded.signal)
               const result = await on.terminal(command, {
                 ...(commands && { commands }),
+                ...(hostObjects && { hostObjects }),
                 runTs,
                 ...mark(recorded),
                 ...(cwd !== undefined && { cwd }),
@@ -1081,7 +1092,10 @@ export class Toolset {
     tools.push({
       name: 'run_ts',
       get description() {
-        return codeDescription(ws, opts.codePrimer) + toolset.#forkedDetachNote
+        return (
+          codeDescription(ws, opts.codePrimer, opts.services ? [SERVICES_NOTE] : []) +
+          toolset.#forkedDetachNote
+        )
       },
       parameters: object({ code: { type: 'string' }, cwd: { type: 'string' } }, ['code']),
       call: guarded('run_ts', async (args, call) => {
@@ -1095,6 +1109,7 @@ export class Toolset {
           async (recorded, on) => {
             const result = await on.runCode(code, {
               ...mark(recorded),
+              ...(hostObjects && { hostObjects }),
               ...(cwd !== undefined && { cwd }),
             })
             return {

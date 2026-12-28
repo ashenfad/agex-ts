@@ -407,6 +407,7 @@ export {
   runFire,
 } from './schedules/fires'
 export type { ServiceCall, ServiceOptions } from './services'
+export { type EnvironmentContext, type EnvironmentRunner, EnvironmentScope } from './wsenv'
 export type { PeerWake, SendTo, SessionDirectory, SessionPeer, WakePeer } from './peers'
 export {
   type FireAlert,

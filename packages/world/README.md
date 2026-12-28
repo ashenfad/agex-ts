@@ -705,11 +705,63 @@ const tools = worldTools(ws, {
   the caller is told the outcome is unknown.
 - **`onCall`** hears of each call, with the reason one failed. The caller
   gets only the status, so what a handler throws stays with its session.
+  `test` says a call was made in a test run.
 
 With `services`, `ws-sessions directory` lists each offer's routes, and its
 JSON rows gain `routes`. Delegates, forks and schedules don't get the grant.
 A handler named `_name.js` can't be offered. A request body and an answer can
 each be up to 1 MiB.
+
+### Trying a command on test data
+
+`ws-env run COMMAND` runs one terminal command on a throwaway copy of the
+session, with test data of its own:
+
+```sh
+ws-env run --copy-live run-ts check.ts
+ws-env run --copy-live ws-service call family:shared/calendar GET /api/events
+```
+
+The copy has the session's files as they are, uncommitted edits included.
+Test data starts empty, or as a copy of the live data with `--copy-live`.
+Every service called in the run uses test data too, and the session can call
+its own there, which it can't outside one. Changes to files and data are
+discarded when the command ends. nontainer has the same command.
+
+A host grants it with `environment`, whose `profile` gives the resources for
+the command and for each service it calls:
+
+```ts
+const tools = worldTools(ws, {
+  runTs: true,
+  services,
+  environment: {
+    profile({ scope, target }) {
+      const db = scope.resource(
+        target,
+        () => testDatabase(scope.copyLive ? databases[target] : null),
+        (db) => db.close(),
+      )
+      return { code, hostObjects: { db } }
+    },
+  },
+})
+```
+
+- **`scope.resource(key, make, close)`** makes a resource on first use and
+  closes it when the run ends. Key it by the session it belongs to, so the
+  command and the services it calls share it.
+- **`target`** is the session whose code will run, `caller` the one that
+  asked, `revision` the commit, and `route` a service's route, or null for the
+  command itself. Return null to refuse.
+- **The host decides what a run can reach.** It gets only the host objects,
+  commands and variables this profile names, and the world can't tell whether
+  one is live. Leave out whatever would change something real. Code can still
+  use the network as the profile's `code` settings allow.
+
+A run has `ws-service` and, with `runTs`, `run-ts`. It has no `ws-sessions`, so
+it can't send a note or start a delegate, and no `ws-env`. Like `services`, the
+grant isn't passed to delegates, forks or schedules.
 
 ## Turns and the conversation
 

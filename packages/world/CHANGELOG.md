@@ -1,5 +1,18 @@
 # @agex-ts/world
 
+## 0.19.0
+
+### Minor Changes
+
+- b0ee9e7: **An agent can call another session's app.** An app's routes are modules `app/api/NAME.js` that export `GET(request)`, `POST(request)` and so on, and return a `Response`. A session offers some of them by listing them in `shared/NAME/service.toml`, and `ws-service call SESSION:shared/NAME GET /api/NAME` gets the JSON answer. The app's own committed code answers with its own data, and no agent wakes. A host grants this with `ToolOptions.services`, which says whose services may be called and opens the session that answers. `ws-sessions directory` then lists each offer's routes.
+- c09fe43: **Code can call another session's app.** `ws-service use SESSION:shared/NAME` links a service under a local name, kept in `ws-services.toml` as nontainer keeps it, and `services.get('NAME', '/api/PATH', { params })`, `post`, `put`, `patch` and `delete` from `'host'` call it in `run_ts`, `run-ts` scripts and handlers. A status outside 200 to 299 throws `services.ServiceError` with its `status`. `ws-service ls`, `refresh` and `remove` manage the links. In `ws-env run` the same code uses test data. A handler's calls use its own session's links and share the first call's deadline and budget, and a `services.sessions` function is given the session that asks. `ToolOptions.services` grants it with the command, so a profile can no longer have a `services` of its own beside it. Also new: `hostObjects` for one `runCode` or `terminal` call, and `HostCall.signal`, which aborts when the run that made a call ends.
+- 8f8df1d: **An agent can try a command on test data.** `ws-env run [--copy-live] COMMAND` runs one terminal command on a throwaway copy of the session, uncommitted edits included, and discards its changes to files and data. Test data starts empty, or as a copy of the live data with `--copy-live`. Services called in the run use test data too, and a session can call its own there. A host grants it with `ToolOptions.environment`, whose `profile` gives each run its resources through an `EnvironmentScope`, as nontainer's does. A failed `ws-service call` now names the guide to read, and `ServiceCall.test` marks calls made in a test run.
+- afded2f: **A test run takes several commands.** `ws-env run --copy-live sh -c 'COMMAND && COMMAND'` runs them on the same test data, so an agent can write a row and then look for it. `sh FILE` and a script on stdin work too, and `bash` is the same. In a test run, code reaches the session's own service as `services.get('NAME', …)` with no link. Where `/tmp` is a scratch folder it is always there: writing to it failed until something made it.
+
+### Patch Changes
+
+- 8f65a83: In Node, code that ends without waiting for a call to the host no longer ends its worker when it made the call through an async function, its own or a stub's. The next run failed with "the kernel's worker failed: the run ended before this call was answered", and what code kept between runs was lost.
+
 ## 0.18.0
 
 ### Minor Changes

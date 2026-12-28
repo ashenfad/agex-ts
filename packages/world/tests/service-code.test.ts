@@ -433,4 +433,32 @@ describe('the grant', () => {
       'services',
     )
   })
+
+  it('never hides what a profile already calls services', async () => {
+    const theirs = { rows: async () => ['theirs'] }
+    const own: Profile[] = [
+      { code, hostObjects: { services: theirs } },
+      { code, values: { services: 1 } },
+    ]
+    for (const profile of own) {
+      calls = []
+      const tools = toolset(
+        { environment: { profile: () => profile } },
+        { open: (ref) => store.resolve(ref, { profile }) },
+      )
+      const call = 'ws-service call cal:shared/calendar GET /api/rows'
+      expect(await sh(call, tools)).toContain('service request failed')
+      expect(calls[0]?.error).toContain("the profile's own `services`")
+      expect(await sh('ws-env run run-ts -e 1', tools)).toContain("the profile's own `services`")
+
+      const ws = await store.open('theirs', { profile })
+      opened.set('theirs', ws)
+      const given = { hostObjects: { services: {} } }
+      await expect(ws.runCode('1', given)).rejects.toThrow("the profile's own `services`")
+      // and it runs on as before
+      expect((await ws.runCode('return typeof services')).value).not.toBe('undefined')
+      await ws.close()
+      opened.delete('theirs')
+    }
+  })
 })

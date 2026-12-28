@@ -846,6 +846,14 @@ export class Workspace {
       let hostObjects = this.#hostObjects
       if (extra !== undefined) {
         const profile = checkProfile({ hostObjects: extra })
+        const values = this.#settings.profile.values ?? {}
+        for (const name of Object.keys(extra)) {
+          if (hostObjects.has(name) || Object.hasOwn(values, name)) {
+            throw new TypeError(
+              `the profile's own \`${name}\` would be hidden by the one given for this call: rename it`,
+            )
+          }
+        }
         hostObjects = new Map([
           ...hostObjects,
           ...makeHostObjects(profile, ws, { secrets: this.#secrets }),

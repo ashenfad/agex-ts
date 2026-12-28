@@ -717,6 +717,9 @@ const tools = worldTools(ws, {
 })
 ```
 
+- **The name `services`** is the toolset's here. The agent's profile, those
+  `open` gives and those of a test run can't have a host object or value of
+  that name: rename it.
 - **`sessions`** is whose services may be called, as `sendTo` is who may be
   written to. The agent can use every route they list, writes included. A
   function is given the session that asks, which is another than the agent's

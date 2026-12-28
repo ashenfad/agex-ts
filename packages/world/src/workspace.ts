@@ -445,6 +445,8 @@ export class Workspace {
   readonly #scratchPatterns: Patterns
   /** Not saved, and shared with the calls run on scratch sessions. */
   #scratchFiles: ScratchFiles
+  /** The worktree's files with the scratch ones; null for a frozen view. */
+  readonly #tree: KeyWriter | null = null
   readonly #cache: WorkspaceCache | null
   readonly #queue = new Queue()
   readonly #hostObjects: Map<string, HostEntry>
@@ -503,11 +505,12 @@ export class Workspace {
     const open = () => !this.#closed
     this.#scratchPatterns = new Patterns(settings.scratch)
     this.#scratchFiles = new ScratchFiles()
-    const files =
-      'wt' in source && !this.#scratchPatterns.empty
-        ? new ScratchView(source.wt, this.#scratchPatterns, () => this.#scratchFiles)
-        : reader
-    this.#fs = new WorldFS(files, { writable: open })
+    if ('wt' in source) {
+      this.#tree = this.#scratchPatterns.empty
+        ? source.wt
+        : new ScratchView(source.wt, this.#scratchPatterns, () => this.#scratchFiles)
+    }
+    this.#fs = new WorldFS(this.#tree ?? reader, { writable: open })
     const wt = this.#wt
     this.#view =
       wt === null
@@ -2139,7 +2142,10 @@ export class Workspace {
         if (k.startsWith(META_PREFIX) && within(k.slice(META_PREFIX.length), path)) keys.push(k)
       }
     }
-    const [mine, wanted] = await Promise.all([wt.getMany(keys), snapshot.getMany(keys)])
+    // A scratch file, taken by name, is one here too.
+    const tree: KeyWriter = this.#tree ?? wt
+    const [mine, wanted] = await Promise.all([tree.getMany(keys), snapshot.getMany(keys)])
+    const written: [string, unknown][] = []
     for (const key of new Set(keys)) {
       const want = wanted.get(key)
       const have = mine.get(key)
@@ -2147,8 +2153,10 @@ export class Workspace {
       const isFile = key.startsWith(FILE_PREFIX) || take.has(key.slice(META_PREFIX.length))
       // Besides the files taken, only directories come along.
       if (!isFile && !(isFileRecord(want) && want.isDir)) continue
-      if (have === undefined || (isFile && !sameValue(have, want))) wt.set(key, want)
+      if (have === undefined || (isFile && !sameValue(have, want))) written.push([key, want])
     }
+    tree.fits?.([], written)
+    for (const [key, value] of written) await tree.set(key, value)
     for (const p of drop) {
       await wt.delete(fileKey(p))
       await wt.delete(metaKey(p))

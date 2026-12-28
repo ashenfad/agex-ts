@@ -101,6 +101,20 @@ describe('scratch folders', () => {
     await ws.close()
   })
 
+  it('keeps one taken by name from another session a scratch file', async () => {
+    const { store, ws } = await opened()
+    const other = await store.open('other')
+    await other.terminal('mkdir -p tmp && echo theirs > tmp/a && echo x > kept')
+    await ws.terminal('mkdir -p tmp && echo mine > tmp/a')
+    await ws.checkout('other', { paths: ['tmp/a', 'kept'] })
+    expect((await ws.terminal('cat tmp/a kept')).stdout).toBe('theirs\nx\n')
+    const saved = await everSaved(store, 's')
+    expect(saved).toContain('__file__/workspace/kept')
+    expect(saved).not.toContain('__file__/workspace/tmp/a')
+    await other.close()
+    await ws.close()
+  })
+
   it('shares them with a call run on a session of its own', async () => {
     const { ws } = await opened()
     ws.attachCalls(ws.store.calls('s'))
@@ -142,6 +156,22 @@ describe('scratch folders', () => {
     await fs.write('/tmp/a', bytes('12345678'))
     await expect(fs.write('/tmp/b', bytes('123'))).rejects.toThrow(/doesn't fit/)
     expect(await fs.exists('/tmp/b')).toBe(false)
+    // What is moved in stays where it was, a folder whole.
+    await fs.mkdir('/d')
+    await fs.write('/d/1', bytes('1'))
+    await fs.write('/d/2', bytes('22'))
+    await expect(fs.rename('/d/2', '/tmp/2').then(() => fs.rename('/d', '/tmp/d'))).rejects.toThrow(
+      /doesn't fit/,
+    )
+    expect(await fs.list('/d')).toEqual(['1'])
+    expect(await fs.list('/tmp')).toEqual(['2', 'a'])
+    await fs.write('/big', bytes('123'))
+    await expect(fs.rename('/big', '/tmp/a2')).rejects.toThrow(/doesn't fit/)
+    expect(await fs.read('/big')).toEqual(bytes('123'))
+    // Within the folder it takes no more than before.
+    await fs.rename('/tmp/a', '/tmp/b')
+    await fs.rename('/tmp/b', '/tmp/a')
+    await fs.remove('/tmp/2')
     await fs.write('/tmp/a', bytes('1'))
     await fs.write('/tmp/b', bytes('123'))
     expect(await fs.list('/tmp')).toEqual(['a', 'b'])

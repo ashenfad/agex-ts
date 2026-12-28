@@ -331,6 +331,27 @@ export const GET = async () => {
     )
   })
 
+  it('reaches its own service from code, in a test run alone', async () => {
+    await put('home', offer('notes'))
+    const code = `import { services } from 'host'
+await services.post('notes', '/api/rows', { row: 'too' })
+console.log((await services.get('notes', '/api/rows')).join())`
+    await home.files.write('check.ts', code)
+    expect(await sh('ws-env run --copy-live run-ts check.ts')).toContain('mine,too')
+    expect(await sh('run-ts check.ts')).toContain('Try it on a copy of its data')
+    expect(live.home).toEqual(['mine'])
+    const linked = await link('home:shared/notes')
+    expect(linked).toContain("reaches it as services.get('notes', '/api/PATH')")
+    expect(await home.files.exists('ws-services.toml')).toBe(false)
+    // a link to another session's comes first
+    await link('cal:shared/calendar', 'notes')
+    expect(await sh('ws-env run --copy-live run-ts check.ts')).toContain('Dentist,Swim,too')
+    // and one that isn't right says why
+    await sh('ws-service remove notes')
+    await home.files.write('shared/notes/service.toml', '[service]\nroutes = ["GET /api/none"]')
+    expect(await sh('ws-env run run-ts check.ts')).toContain('missing handler module')
+  })
+
   it("lets a session try its own handler's calls", async () => {
     await relay('home', 'cal', 'calendar')
     expect(

@@ -748,12 +748,15 @@ session, with test data of its own:
 ```sh
 ws-env run --copy-live run-ts check.ts
 ws-env run --copy-live ws-service call family:shared/calendar GET /api/events
+ws-env run --copy-live sh -c 'COMMAND && COMMAND'
 ```
 
-The copy has the session's files as they are, uncommitted edits included.
+`sh` runs several commands on the same test data, given with `-c`, in a file
+or on stdin. A pipe or `&&` outside the quotes is the outer shell's, on live
+data. The copy has the session's files as they are, uncommitted edits included.
 Test data starts empty, or as a copy of the live data with `--copy-live`.
 Every service called in the run uses test data too, and the session can call
-its own there, which it can't outside one. Changes to files and data are
+its own there, from code too and with no link, which it can't outside one. Changes to files and data are
 discarded when the command ends. nontainer has the same command.
 
 A host grants it with `environment`, whose `profile` gives the resources for
@@ -1585,7 +1588,7 @@ and no commit has them, so no fork, merge or checkout does. An ignored
 file is in every commit's history, one version per rewrite, and a
 scratch file in none. A background call shares its session's. A file
 saved before its folder was scratch leaves the session when it is next
-written.
+written. Where `/tmp` is scratch it is always there, without being made.
 
 ## Skills
 

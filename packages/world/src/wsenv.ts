@@ -116,7 +116,8 @@ ${
     : ''
 }  ws-env run --copy-live run-ts check.ts
 Pipes, && and redirections belong to the shell outside, on live data. To do several
-things on the same test data, do them in one script.
+things on the same test data, quote them for sh, or do them in one script:
+  ws-env run --copy-live sh -c 'COMMAND && COMMAND'
 `
 
 /** `arg` as one word of a shell script, whatever is in it. */
@@ -137,6 +138,33 @@ function parse(args: readonly string[]): { copyLive: boolean; argv: readonly str
   }
   const argv = args.slice(i)
   return argv[0] ? { copyLive, argv } : null
+}
+
+const SH = "sh takes -c 'COMMANDS', a FILE of commands, or commands on stdin"
+
+/**
+ * The shell script a run is given with `sh` (or `bash`), which the
+ * terminal hasn't got as a command: the run's own shell runs it. Null
+ * for any other command.
+ */
+async function shellScript(
+  trial: Workspace,
+  [name, ...args]: readonly string[],
+  stdin: string,
+): Promise<string | null> {
+  if (name !== 'sh' && name !== 'bash') return null
+  if (trial.settings.profile.commands?.[name] !== undefined) return null
+  const [first, script] = args
+  if (args.length === 0 && stdin !== '') return stdin
+  if (stdin === '' && first === '-c' && script !== undefined && args.length === 2) return script
+  if (stdin === '' && first !== undefined && !first.startsWith('-') && args.length === 1) {
+    try {
+      return await trial.files.readText(first)
+    } catch (e) {
+      throw new Error(`${name}: ${first}: ${(e as Error).message}`)
+    }
+  }
+  throw new Error(SH)
 }
 
 export interface EnvironmentCommandOptions {
@@ -181,9 +209,10 @@ export function environmentCommand(
           })
           if (trial === null) return { exitCode: 1, stderr: 'test runs are unavailable here' }
           try {
-            let script = given.argv.map(quote).join(' ')
             const input = stdin.text()
-            if (input !== '') {
+            const shell = await shellScript(trial, given.argv, input)
+            let script = shell ?? given.argv.map(quote).join(' ')
+            if (input !== '' && shell === null) {
               await trial.files.write(STDIN, input)
               script += ` < ${STDIN}`
             }

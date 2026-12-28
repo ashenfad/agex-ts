@@ -55,13 +55,14 @@ export class Patterns {
   }
 
   /** Whether `rel`, a path relative to the root, matches a pattern, or
-   *  one of the directories above it does. */
-  match(rel: string): boolean {
+   *  one of the directories above it does. `dir` says it is a directory
+   *  itself, which a pattern ending in `/` needs. */
+  match(rel: string, dir = false): boolean {
     if (this.#rules.length === 0 || rel === '') return false
     const parts = rel.split('/')
     for (let i = parts.length; i > 0; i--) {
       const candidate = parts.slice(0, i).join('/')
-      const isDir = i < parts.length
+      const isDir = dir || i < parts.length
       for (const { regex, dirOnly } of this.#rules) {
         if (dirOnly && !isDir) continue
         if (regex.test(candidate)) return true

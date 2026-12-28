@@ -130,7 +130,7 @@ for (const mode of ['in-place', 'fork'] as const) {
 
     it('runs them with sh, on the same test data', async () => {
       const tools = toolset()
-      await home.files.write('steps.sh', `${both}\n`)
+      await home.files.write('steps.sh', `#!/bin/sh\n${both}\n`)
       await home.commit()
       const { head } = home
       for (const command of [

@@ -112,7 +112,7 @@ export class ScratchView implements KeyWriter {
     this.#base = base
     this.#patterns = patterns
     this.#files = files
-    this.#tmp = isScratch('/tmp/x', patterns)
+    this.#tmp = patterns.match('tmp', true)
   }
 
   /** The path of a scratch file's key, or null for any other key. */

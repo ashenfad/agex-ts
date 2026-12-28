@@ -1,5 +1,16 @@
 # agex-ts
 
+## 0.23.0
+
+### Minor Changes
+
+- **Requires `@agex-ts/world` 0.18:** a session can have scratch folders, whose files are never saved. agex-ts itself doesn't change.
+
+### Patch Changes
+
+- Updated dependencies [dfce555]
+  - @agex-ts/world@0.18.0
+
 ## 0.22.0
 
 ### Minor Changes

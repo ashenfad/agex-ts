@@ -303,6 +303,7 @@ describe('ws-service check', () => {
     const out = await check(CALENDAR)
     expect(out.exitCode).toBe(0)
     expect(out.stdout).toContain('DELETE /api/events\nGET /api/events\nPOST /api/events\n')
+    expect(out.stdout).toContain('Commit with ws-git')
     const now = await sh(
       `echo '[service]' > shared/calendar/service.toml; ws-service check calendar`,
     )

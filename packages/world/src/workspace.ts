@@ -1572,8 +1572,18 @@ export class Workspace {
         unclaimed = null
         if (!lands) return null
       }
-      const scratch = (path: string) => isScratch(path, this.#scratchPatterns)
-      const plan = await planLand(repo, from.commit, to.commit, wt, this.session, scratch)
+      const plan = await planLand(
+        repo,
+        from.commit,
+        to.commit,
+        wt,
+        this.session,
+        // A scratch file it removes is a saved one, which the call that
+        // rewrote it took out.
+        (path, change) =>
+          (change === 'write' && isScratch(path, this.#scratchPatterns)) ||
+          this.#scratchFiles.under(path),
+      )
       if (plan.size === 0) return null
       try {
         await this.#admit(plan)
@@ -1764,9 +1774,11 @@ export class Workspace {
   }
 
   /** Whether `path` is never work. A directory's own record follows the
-   *  files: only the root's way down counts as work. */
+   *  files: only the root's way down counts as work. One that holds
+   *  scratch files stays as it is here. */
   #ignored(path: string): boolean {
-    return this.#whyIgnored(path) !== null && !within(this.root, path)
+    if (within(this.root, path)) return false
+    return this.#whyIgnored(path) !== null || this.#scratchFiles.under(path)
   }
 
   #requireNothingPending(wt: Worktree<unknown>, verb: string): void {
@@ -2068,10 +2080,13 @@ export class Workspace {
     for (let attempt = 0; attempt < 5; attempt++) {
       await wt.refresh()
       const d = await repo.diff(wt.head, target)
-      // Scratch files are no part of a state, though an old one saved some.
+      // Scratch files are no part of a state, though an old one saved
+      // some, and the folders of those there are stay.
       const differing = [...d.added, ...d.removed, ...d.modified].filter((key) => {
         const path = pathOf(key)
-        return path === null || !isScratch(path, this.#scratchPatterns)
+        if (path === null) return true
+        if (isScratch(path, this.#scratchPatterns)) return false
+        return !(d.removed.has(key) && this.#scratchFiles.under(path))
       })
       if (differing.length === 0) {
         await this.#loadState()
@@ -2082,6 +2097,8 @@ export class Workspace {
         const value = values.get(key)
         if (value === undefined) await wt.delete(key)
         else wt.set(key, value)
+        // a file where a folder of them was
+        if (key.startsWith(FILE_PREFIX)) this.#scratchFiles.dropUnder(pathOf(key) as string)
       }
       await reclaimConversation(wt, this.session, lineage)
       try {

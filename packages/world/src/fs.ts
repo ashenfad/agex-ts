@@ -51,7 +51,7 @@ const ROOT: FileRecord = { size: 0, createdAt: EPOCH, modifiedAt: EPOCH, isDir: 
 
 /** Set keys together: all are set before anything waits, so nothing
  *  sees a file without its record. */
-async function setAll(
+export async function setAll(
   view: KeyWriter,
   entries: readonly (readonly [string, unknown])[],
 ): Promise<void> {

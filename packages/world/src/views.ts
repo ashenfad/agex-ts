@@ -89,11 +89,23 @@ export function normalizeView(paths: readonly string[] | string, root: string): 
   return [...out].sort()
 }
 
+/** What a view needs to know of scratch folders (`scratch.ts`). */
+export interface ViewScratch {
+  /** Whether what is written at `path` is a scratch file. */
+  is(path: string): boolean
+  /** Those there are. */
+  paths(): Iterable<string>
+}
+
 /**
  * A filesystem narrowed to some paths of the one beneath it. Outside
  * the view reads as absent; the root, and the way down to each view
  * entry, stay visible as directories. Writes follow the rule above.
  * With no view (null) it is the filesystem beneath, unchanged.
+ *
+ * The scratch files there are, are always seen: they were made while
+ * the session was open, by it or by a call of its own. So they don't
+ * join the record, which is saved.
  */
 export class ViewFS implements FileSystem {
   readonly #fs: FileSystem
@@ -101,11 +113,18 @@ export class ViewFS implements FileSystem {
   #view: string[] | null = null
   #seed: string[] = []
   readonly #extend: (record: ViewRecord) => void
+  readonly #scratch: ViewScratch | null
 
-  constructor(fs: FileSystem, root: string, extend: (record: ViewRecord) => void = () => {}) {
+  constructor(
+    fs: FileSystem,
+    root: string,
+    extend: (record: ViewRecord) => void = () => {},
+    scratch: ViewScratch | null = null,
+  ) {
     this.#fs = fs
     this.#root = normalize(root)
     this.#extend = extend
+    this.#scratch = scratch
   }
 
   /** What the session sees now; null for the whole tree. */
@@ -140,6 +159,9 @@ export class ViewFS implements FileSystem {
     for (const entry of view) {
       if (abs === entry || abs.startsWith(`${entry}/`)) return true
       if (entry.startsWith(`${abs}/`)) return true
+    }
+    for (const path of this.#scratch?.paths() ?? []) {
+      if (path === abs || path.startsWith(`${abs}/`)) return true
     }
     return false
   }
@@ -179,7 +201,7 @@ export class ViewFS implements FileSystem {
   }
 
   #widen(abs: string): void {
-    if (this.#view === null) return
+    if (this.#view === null || this.#scratch?.is(abs)) return
     this.#view = [...new Set([...this.#view, abs])].sort()
     this.#extend({ paths: this.#view, seed: this.#seed })
   }

@@ -163,6 +163,24 @@ describe('scratch folders', () => {
     await ws.close()
   })
 
+  it('shows a narrowed session its own, and those of its calls, without widening it', async () => {
+    const { ws } = await opened()
+    await ws.terminal('mkdir -p tmp && echo a > a.txt && echo b > b.txt && echo parent > tmp/p')
+    const child = await ws.fork('child', { paths: ['a.txt'] })
+    child.attachCalls(child.store.calls('child'))
+    const head = child.head
+    await child.terminal('echo mine > tmp/mine')
+    await runForked(child, 'terminal', (f) => f.terminal('mkdir tmp/d && echo out > tmp/d/out'))
+    expect((await child.terminal('cat tmp/mine tmp/d/out')).stdout).toBe('mine\nout\n')
+    expect((await child.terminal('echo again > tmp/d/out; cat tmp/d/out; ls . tmp')).stdout).toBe(
+      'again\n.:\na.txt\ntmp\n\ntmp:\nd\nmine\n',
+    )
+    expect(child.head).toBe(head)
+    expect(child.view).toEqual(['/workspace/a.txt'])
+    await child.close()
+    await ws.close()
+  })
+
   it('shares them with a call run on a session of its own', async () => {
     const { ws } = await opened()
     ws.attachCalls(ws.store.calls('s'))

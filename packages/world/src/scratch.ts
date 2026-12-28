@@ -56,6 +56,13 @@ export class ScratchFiles {
     this.values.set(key, value)
   }
 
+  /** The files and folders held. */
+  *paths(): Iterable<string> {
+    for (const key of this.values.keys()) {
+      if (key.startsWith(META_PREFIX)) yield key.slice(META_PREFIX.length)
+    }
+  }
+
   delete(key: string): boolean {
     this.#bytes -= sizeOf(this.values.get(key))
     return this.values.delete(key)

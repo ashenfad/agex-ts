@@ -65,14 +65,20 @@ describe('scratch folders', () => {
     expect((await everSaved(store, 's')).filter((key) => key.includes('tmp'))).toEqual([])
     await ws.close()
 
-    // only where it is scratch: elsewhere it would be saved
-    for (const scratch of [[], ['build/'], ['/workspace/tmp/']]) {
-      const other = await store.open(`other-${scratch.length}-${scratch.join().length}`, {
-        scratch,
-      })
-      expect(await other.files.exists('/tmp')).toBe(false)
+    // only where it is scratch itself: elsewhere it would be saved
+    const there = async (...scratch: string[]) => {
+      const other = await store.open('other', { scratch })
+      const found = await other.files.exists('/tmp')
       await other.close()
+      return found
     }
+    for (const pattern of ['tmp/', 'tmp', '/tmp/', 't*/']) {
+      expect(await there(pattern), pattern).toBe(true)
+    }
+    for (const pattern of ['build/', '/workspace/tmp/', 'x', '/tmp/x', '/tmp/*']) {
+      expect(await there(pattern), pattern).toBe(false)
+    }
+    expect(await there()).toBe(false)
   })
 
   it('saves what is moved or copied out', async () => {

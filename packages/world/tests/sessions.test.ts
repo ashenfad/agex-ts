@@ -835,6 +835,27 @@ describe('what an answer names', () => {
     await sessions.close()
   })
 
+  it('a resumed answer lists what the parent went back past', async () => {
+    const byTask: SessionRunner = {
+      async run(session, task) {
+        const child = await store.open(session)
+        await child.files.write(`/workspace/${task}`, `${task}\n`)
+        await child.close()
+        return 'done'
+      },
+    }
+    const sessions = helper(byTask)
+    const before = parent.head
+    const first = await sessions.ask('api.py', { wait: true })
+    await parent.merge(first.branch as string)
+    await parent.checkout(before)
+    const second = await sessions.ask('export.py', { resume: first.branch as string, wait: true })
+    const both = ['/workspace/api.py', '/workspace/export.py']
+    expect(second.changed.seed).toEqual(both)
+    expect((await parent.merge(first.branch as string)).autoMerged).toEqual(both)
+    await sessions.close()
+  })
+
   it('an unmerged resume still lists everything since the fork', async () => {
     const byTask: SessionRunner = {
       async run(session, task) {
@@ -1255,6 +1276,19 @@ describe('forking from elsewhere', () => {
     expect(await sessions.base(answer.branch as string)).toBe(commit)
     expect(answer.provenance.outside).toBeUndefined()
     expect(renderAnswer(answer)).toContain(`ws-git merge ${answer.branch} (take all of it)`)
+    await sessions.close()
+  })
+
+  it('a fork point the asker went back past is outside', async () => {
+    const before = parent.head
+    await parent.files.write('/workspace/tried.md', 'tried\n')
+    await store.tags.add(parent, 'tried')
+    await parent.checkout(before)
+    const sessions = helper(new Scripted({ '/workspace/x.md': 'x\n' }))
+    const answer = await sessions.ask('go', { forkFrom: 'tried', wait: true })
+    expect(answer.provenance.outside).toBe(true)
+    const out = await parent.merge(answer.branch as string)
+    expect(out.autoMerged).toEqual(['/workspace/tried.md', '/workspace/x.md'])
     await sessions.close()
   })
 

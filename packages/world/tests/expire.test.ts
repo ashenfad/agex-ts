@@ -345,4 +345,44 @@ describe('store.expire', () => {
     )
     expect((await reader.terminal('ws-git show v1:a.txt')).stdout).toBe('b')
   })
+
+  describe('where a session that went back would merge from', () => {
+    /** `main` merged `worker`, went back past it and moved on. */
+    async function wentBack() {
+      const main = await store.open('main', { profile: { commands: { 'ws-git': wsGit } } })
+      await write(main, 'a')
+      const base = main.head
+      const worker = await main.fork('worker')
+      await write(worker, 'w', 'w.txt')
+      await main.merge('worker')
+      await main.checkout(base)
+      await write(main, 'xyz', 'mine.txt')
+      await worker.close()
+      return { main, base }
+    }
+
+    it('stays whole', async () => {
+      const { main, base } = await wentBack()
+      for (let i = 0; i < 2; i++) await store.expire(all)
+      expect(await expired('main')).not.toContain(base)
+      expect((await main.merge('worker')).autoMerged).toEqual(['/workspace/w.txt'])
+    })
+
+    it('refuses the merge and the diff if it has expired anyway', async () => {
+      const { main, base } = await wentBack()
+      await store.repo.expire(all) // not told of the checkout
+      expect(await expired('main')).toContain(base)
+      const head = main.head
+      const said = (verb: string) =>
+        `can't ${verb} worker: where the two last met (${base.slice(0, 7)}) has expired.\nws-git checkout worker -- <paths> takes its files.`
+      await expect(main.merge('worker')).rejects.toThrow(CommitExpiredError)
+      for (const verb of ['merge', 'diff']) {
+        const out = await main.terminal(`ws-git ${verb} worker`)
+        expect([out.exitCode, out.stdout]).toEqual([1, ''])
+        expect(out.stderr).toBe(`ws-git: ${said(verb)}`)
+      }
+      expect(main.head).toBe(head)
+      expect((await main.terminal('ws-git checkout worker -- w.txt')).exitCode).toBe(0)
+    })
+  })
 })

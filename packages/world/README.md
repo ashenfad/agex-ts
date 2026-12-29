@@ -108,7 +108,8 @@ your own, one process at a time, at a quiet moment.
   the same in every state that `olderThan`, a tag or `keep` holds, so
   `ws-git` works after restoring one; a delegate's fork point and latest
   answer, until its branch is swept; and where any two of these would
-  merge from.
+  merge from. If that has expired anyway, `merge` and `ws-git diff`
+  refuse, and say how to take the files.
 - **What isn't a session's keeps its whole history:** any other branch in
   the repository, and the tags on it. `@agex-ts/kvsql` rebuilds a
   database from every commit of its log, so call `store.expire`, never
@@ -1577,7 +1578,9 @@ Work comes back across sessions by three verbs, one three-way engine:
 - **`ws.merge(session)`** brings another session's committed work: at
   its agent's last commit, refused while either side has ws-git work
   uncommitted. It brings files only; the cache, the conversation and the
-  agent's git stay this session's.
+  agent's git stay this session's. After a checkout past an earlier merge,
+  or `abortMerge`, it brings that merge's work again, as git does after a
+  reset.
 - **`ws.revert(commit)`** undoes one commit's change as a new commit;
   **`ws.cherryPick('session@commit')`** brings one. A commit's change is
   measured in the agent's graph, so a delegate's commit brings its own

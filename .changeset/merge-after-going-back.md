@@ -2,4 +2,4 @@
 "@agex-ts/world": patch
 ---
 
-**`ws-git diff SESSION` lists what `ws-git merge SESSION` brings.** After a checkout past an earlier merge, the diff also listed that merge's files, which the next merge leaves out. Both now name those files and the checkout that takes them, and so does a merge made again after `merge --abort`. `ws-git stash pop` keeps the stash when the pop brings nothing: popping again after an abort dropped it without bringing its work back. A merge with nothing new to bring prints `Already up to date.`
+**`ws-git merge SESSION` brings everything git would after going back.** After a checkout past an earlier merge, by the agent or by `ws.checkout`, it left out the work merged before, which `ws-git diff SESSION` still listed. Merging again after `merge --abort` now gives the same conflict again, and popping a stash again brings its change: it used to bring nothing and drop the stash. Merging a session that went back past a merge of your work keeps your work, where it used to delete it. A merge with nothing new to bring prints `Already up to date.` Needs `@agex-ts/kvgit` 0.6.1.

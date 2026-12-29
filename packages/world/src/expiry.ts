@@ -5,8 +5,7 @@
  * own branches and tags stand on: every head, every tag, and the commit
  * any two of them would merge from. It takes each commit it is asked to
  * keep for one more head, so it also spares where two of those would
- * merge: two sessions' ws-git heads can meet at an older commit than
- * their branches do, once one checks out an earlier merge.
+ * merge, reading a checkout as the world's merges do (`RESTORES`).
  *
  * The world also points at commits from places kvgit doesn't read: a
  * session's ws-git state and the records of its delegates. nontainer

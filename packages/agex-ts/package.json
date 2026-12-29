@@ -46,7 +46,7 @@
     "zod": "4.6.5"
   },
   "dependencies": {
-    "@agex-ts/kvgit": "^0.6.0",
+    "@agex-ts/kvgit": "^0.7.0",
     "@agex-ts/world": "workspace:^",
     "@ai-sdk/provider": "^4.0.27",
     "@standard-schema/spec": "^1.1.0"

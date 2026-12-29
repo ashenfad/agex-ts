@@ -119,9 +119,10 @@ your own, one process at a time, at a quiet moment.
   so pass it every time.
 - **Upgrade first.** The first commit to expire marks the store, and
   kvgit before 0.6 refuses to open it.
-- **Sending a session elsewhere:** a store that doesn't have an expired
-  commit can't be sent it, so a session with expired history can't be
-  pushed whole to a new store.
+- **Sending a session elsewhere:** an expired commit is sent as its log
+  entry, and is expired there too. A store that has it whole keeps what it
+  held, so each device can expire on its own schedule. This needs kvgit
+  0.7 on every device: earlier ones refuse such a transfer.
 - **Disk:** SQLite reuses the freed space, so the file stops growing. It
   shrinks only when `VACUUM` is run on it.
 

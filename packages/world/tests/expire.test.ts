@@ -4,7 +4,7 @@
  * for one is nontainer's, held by its corpus.
  */
 
-import { type KVStore, ROOT_COMMIT } from '@agex-ts/kvgit'
+import { type KVStore, MemoryRemote, ROOT_COMMIT, pullBranch, pushBranch } from '@agex-ts/kvgit'
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   CommitExpiredError,
@@ -384,5 +384,62 @@ describe('store.expire', () => {
       expect(main.head).toBe(head)
       expect((await main.terminal('ws-git checkout worker -- w.txt')).exitCode).toBe(0)
     })
+  })
+})
+
+describe('sending a session whose old commits have expired', () => {
+  /** Another device's store, which takes `main` from `remote`. */
+  async function device(remote: MemoryRemote): Promise<{ kv: KVStore; store: Store }> {
+    const there = await newKV()
+    await pullBranch(there, remote, 'main')
+    return { kv: there, store: await Store.open(there, { now: tick }) }
+  }
+
+  it('gives a new store the session as it is here', async () => {
+    const ws = await store.open('main')
+    await ws.files.write('a.txt', 'start')
+    await ws.index.commit('begin')
+    const [first] = (await write(ws, 'abcd')) as [string]
+    await store.expire(all)
+    const gone = await expired('main')
+    expect(gone.has(first)).toBe(true)
+
+    const remote = new MemoryRemote(await newKV(), { id: 'hub' })
+    expect((await pushBranch(kv, remote, 'main')).status).toBe('created')
+    const there = await device(remote)
+    expect(await there.store.sessions()).toEqual(['main'])
+    const theirs = await there.store.open('main')
+    expect(await theirs.log()).toEqual(await ws.log())
+    expect(await theirs.files.readText('a.txt')).toBe('d')
+    await expect(theirs.checkout(first)).rejects.toThrow(CommitExpiredError)
+
+    // Work goes on there, and comes back.
+    await theirs.files.write('b.txt', 'from there')
+    await theirs.index.commit('more')
+    await there.store.expire(all)
+    expect((await pushBranch(there.kv, remote, 'main')).status).toBe('pushed')
+    expect((await pullBranch(kv, remote, 'main')).status).toBe('fast-forwarded')
+    const back = await (await Store.open(kv, { now: tick })).open('main')
+    expect(await back.files.readText('b.txt')).toBe('from there')
+  })
+
+  it('leaves what a device that keeps everything has', async () => {
+    const ws = await store.open('main')
+    const [first] = (await write(ws, 'abcd')) as [string]
+    const remote = new MemoryRemote(await newKV(), { id: 'hub' })
+    await pushBranch(kv, remote, 'main')
+    const there = await device(remote)
+    const theirs = await there.store.open('main')
+    await theirs.files.write('a.txt', 'e')
+    await there.store.expire(all)
+    await expect(theirs.checkout(first)).rejects.toThrow(CommitExpiredError)
+    await pushBranch(there.kv, remote, 'main')
+    await pullBranch(kv, remote, 'main')
+
+    expect(await expired('main')).toEqual(new Set())
+    const here = await (await Store.open(kv, { now: tick })).open('main')
+    expect(await here.files.readText('a.txt')).toBe('e')
+    await here.checkout(first)
+    expect(await here.files.readText('a.txt')).toBe('a')
   })
 })

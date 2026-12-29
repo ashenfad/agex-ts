@@ -11,6 +11,7 @@ import { CallTable, type CallTableOptions, KvCallStore, dropCalls } from './call
 import { unexpired } from './commits'
 import { SessionExistsError, UnknownRefError, UnknownSessionError, WorldError } from './errors'
 import { othersHistory, pointedAt } from './expiry'
+import { RESTORES } from './history'
 import { Patterns } from './ignore'
 import { Inbox, type InboxOptions, KvInboxStore, dropInboxes } from './inbox'
 import { WORLD_MERGE_FNS, WORLD_MERGE_PREFIXES, isFileRecord, metaKey } from './layout'
@@ -382,7 +383,7 @@ export class Store {
     const pointed = await pointedAt(this.repo, this.#kv, sessions, cutoff, held)
     for (const commit of pointed) held.add(commit)
     for (const commit of await othersHistory(this.repo, new Set(sessions))) held.add(commit)
-    return this.repo.expire({ olderThan, keep: held, minAge })
+    return this.repo.expire({ olderThan, keep: held, restores: RESTORES, minAge })
   }
 
   /** The whole commit an entry of `keep` names, or null for one gone. */

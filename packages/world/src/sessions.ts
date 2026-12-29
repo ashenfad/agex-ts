@@ -82,6 +82,7 @@ import {
   SessionsError,
   WorldError,
 } from './errors'
+import { mergeBase } from './history'
 import type { Inbox, NoteState } from './inbox'
 import { WAKE_HINT, warn } from './inbox'
 import { SESSION_ID_RE } from './names'
@@ -1447,8 +1448,8 @@ export class Sessions {
     let start = base
     const ours = await this.#parentHead()
     if (ours !== null) {
-      const met = await repo.mergeBase(ours, head)
-      if (met !== null && met !== base && (await repo.mergeBase(base, met)) === base) start = met
+      const met = await mergeBase(repo, ours, head)
+      if (met !== null && met !== base && (await mergeBase(repo, base, met)) === base) start = met
     }
     const diff = await child.diff(start, head)
     return { seed: diff.inSeed, elsewhere: diff.elsewhere }
@@ -1490,7 +1491,7 @@ export class Sessions {
       const ours = await this.#parentHead()
       const holds =
         ours !== null &&
-        (await this.#ws.store.repo.mergeBase(record.origin[1], ours)) === record.origin[1]
+        (await mergeBase(this.#ws.store.repo, record.origin[1], ours)) === record.origin[1]
       if (!holds) extra.outside = true
     }
     return {

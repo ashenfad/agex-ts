@@ -45,6 +45,38 @@ describe('ws.merge', () => {
     await ws.close()
   })
 
+  it('brings again what a checkout went back past', async () => {
+    const ws = await open()
+    await ws.terminal('echo base > a.txt')
+    const before = ws.head
+    const fork = await ws.fork('worker')
+    await fork.terminal('echo one > one.txt')
+    await ws.merge('worker')
+    await ws.checkout(before)
+    await ws.terminal('echo mine > mine.txt')
+    const mine = ws.head
+    await fork.terminal('echo two > two.txt')
+    const out = await ws.merge('worker')
+    expect(out.autoMerged).toEqual(['/workspace/one.txt', '/workspace/two.txt'])
+    const merge = await ws.store.repo.getCommit(out.commit as string)
+    expect(merge.parents).toEqual([mine, fork.head])
+    const head = ws.head
+    expect(await ws.merge('worker')).toMatchObject({ merged: true, commit: head, autoMerged: [] })
+
+    // Taking some paths of a commit goes back past nothing.
+    await ws.terminal('echo changed > a.txt')
+    await ws.index.commit('changed')
+    await ws.checkout(before, { paths: ['a.txt'] })
+    await ws.index.commit('taken')
+    expect(await ws.merge('worker')).toMatchObject({
+      merged: true,
+      commit: ws.head,
+      autoMerged: [],
+    })
+    await fork.close()
+    await ws.close()
+  })
+
   it('unions disjoint work from both sides', async () => {
     const ws = await open()
     await ws.terminal('echo one > a.txt')

@@ -62,6 +62,7 @@ import {
   WorldError,
 } from './errors'
 import { type KeyReader, type KeyWriter, WorldFS, setAll, writeWithParents } from './fs'
+import { mergeBase, requireBase } from './history'
 import { Patterns, whyIgnored } from './ignore'
 import type { Inbox } from './inbox'
 import { DEFAULT_MAX_OBSERVATION, Kernel, type ScriptInput } from './kernel/kernel'
@@ -1525,7 +1526,11 @@ export class Workspace {
         )
       }
       const before = wt.head
-      const base = await repo.mergeBase(before, from.commit)
+      const base = await mergeBase(repo, before, from.commit)
+      // Held already: a merge from a named base always lands, so kvgit
+      // is left to find that itself, and lands nothing.
+      const held = base === null || base === from.commit
+      if (!held) await requireBase(repo, 'merge', source, base)
       const rules = await threeWayRules(repo, { base, ours: before, theirs: from.commit }, (p) =>
         this.#ignored(p),
       )
@@ -1537,6 +1542,7 @@ export class Workspace {
             { commit: from.commit },
             {
               ...rules,
+              ...(!held && { base }),
               fastForward: false,
               info: {
                 tool: MERGE_TOOL,

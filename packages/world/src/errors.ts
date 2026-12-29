@@ -44,17 +44,19 @@ export class UnknownRefError extends WorldError {
 export class CommitExpiredError extends UnknownRefError {
   override readonly name: string = 'CommitExpiredError'
   /** With `before`, for what `commit` changed when that one, which it
-   *  followed, has expired. */
+   *  followed, has expired. `message` is the whole message. */
   constructor(
     readonly commit: string,
     before?: string,
+    message?: string,
   ) {
     super(
       commit,
       '',
-      before === undefined
-        ? `commit ${commit.slice(0, 7)} has expired: only its log entry is left`
-        : `what ${commit.slice(0, 7)} changed can't be read any more: the commit before it, ${before.slice(0, 7)}, has expired`,
+      message ??
+        (before === undefined
+          ? `commit ${commit.slice(0, 7)} has expired: only its log entry is left`
+          : `what ${commit.slice(0, 7)} changed can't be read any more: the commit before it, ${before.slice(0, 7)}, has expired`),
     )
   }
 }

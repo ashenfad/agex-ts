@@ -24,8 +24,8 @@ importers:
   packages/agex-ts:
     dependencies:
       '@agex-ts/kvgit':
-        specifier: ^0.6.0
-        version: 0.6.1
+        specifier: ^0.7.0
+        version: 0.7.0
       '@agex-ts/world':
         specifier: workspace:^
         version: link:../world
@@ -67,8 +67,8 @@ importers:
   packages/kvsql:
     dependencies:
       '@agex-ts/kvgit':
-        specifier: ^0.6.0
-        version: 0.6.1
+        specifier: ^0.7.0
+        version: 0.7.0
       '@sqlite.org/sqlite-wasm':
         specifier: 3.53.4-build1
         version: 3.53.4-build1
@@ -95,8 +95,8 @@ importers:
   packages/world:
     dependencies:
       '@agex-ts/kvgit':
-        specifier: ^0.6.1
-        version: 0.6.1
+        specifier: ^0.7.0
+        version: 0.7.0
       '@agex-ts/termish':
         specifier: ^0.10.0
         version: 0.10.0
@@ -131,8 +131,8 @@ importers:
 
 packages:
 
-  '@agex-ts/kvgit@0.6.1':
-    resolution: {integrity: sha512-EgvG9thbureaaT0Plx0PF3oiyIFykkwf17zzyOlVRNiyTcaw/BdMH6i5VZxwQ9czEGKIud12DYY9wf6VXvePwQ==}
+  '@agex-ts/kvgit@0.7.0':
+    resolution: {integrity: sha512-DOq/aaihFs8MgxaUK0egg002NMLHdB+psJuk3zQuKYGIkhnvIPwistOmKJfKyZE9ZVId8j53fhlyzjnamJ11VA==}
     engines: {node: '>=22'}
 
   '@agex-ts/termish@0.10.0':
@@ -1839,7 +1839,7 @@ packages:
 
 snapshots:
 
-  '@agex-ts/kvgit@0.6.1':
+  '@agex-ts/kvgit@0.7.0':
     dependencies:
       cbor-x: 1.6.6
 

@@ -1,5 +1,21 @@
 # @agex-ts/world
 
+## 0.20.0
+
+### Minor Changes
+
+- 20cfde8: **`store.expire({ olderThan })` removes what old commits held and keeps the commits,** so a long-lived session stops growing without losing its log. Every state from the last `olderThan` seconds stays, and so does what sessions, tags, `ws-git`, stashes and delegates point at. `keep` adds commits of your own. What isn't a session's, such as `@agex-ts/kvsql` databases, keeps its whole history. Nothing calls it for you, and it can't be undone.
+
+  An expired commit reads `(expired)` in `ws-git log`. `ws-git show` gives its message and paths, and opening, restoring or forking it throws `CommitExpiredError`.
+
+  **This needs kvgit 0.6.** The first commit to expire marks the store, and kvgit before 0.6 then refuses to open it: upgrade everything that uses the store first.
+
+- 20cfde8: **On `@agex-ts/kvgit` 0.6,** which reads stores whose old commits have expired. An app that imports kvgit itself moves to 0.6 with these packages, so one copy is installed.
+
+### Patch Changes
+
+- 159fcf1: **`ws-git merge SESSION` brings everything git would after going back.** After a checkout past an earlier merge, by the agent or by `ws.checkout`, it left out the work merged before, which `ws-git diff SESSION` still listed. Merging again after `merge --abort` now gives the same conflict again, and popping a stash again brings its change: it used to bring nothing and drop the stash. Merging a session that went back past a merge of your work keeps your work, where it used to delete it. A merge with nothing new to bring prints `Already up to date.` Needs `@agex-ts/kvgit` 0.6.1.
+
 ## 0.19.0
 
 ### Minor Changes

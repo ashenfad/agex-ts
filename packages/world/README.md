@@ -36,8 +36,9 @@ await ws.close() // stops its code worker: a Node process waits on it
   IndexedDB, SQLite). Each session is a branch named by its id, and
   exists exactly when its branch does. `store.sessions()`, `exists`,
   `delete` (the session's name, tags, inbox and calls), `clean` (collect
-  the commits deletes leave, when the embedder chooses), `fork`, and
-  `resolve('session@ref')` for a frozen view.
+  the commits deletes leave, when the embedder chooses), `expire`
+  ([below](#expiring-old-commits)), `fork`, and `resolve('session@ref')`
+  for a frozen view.
 - **A workspace** is one session, opened with `store.open(id)`. A new
   session starts with its root directory (`/workspace` by default),
   committed as `{tool: 'init'}`. No commit holds a working directory:
@@ -80,6 +81,46 @@ await ws.close() // stops its code worker: a Node process waits on it
   the one that loses a race merges onto the other's commit, and throws
   `CommitConflictError` only when the two changed the same thing in
   ways no merge rule settles.
+
+## Expiring old commits
+
+A session keeps every state it was ever in, so one that lives long keeps
+every version of everything it wrote. `store.expire` removes what old
+commits held and keeps the commits:
+
+```ts
+const WEEK = 7 * 24 * 3600
+const count = await store.expire({ olderThan: WEEK })
+await store.expire({ olderThan: WEEK, keep: ['alice@3f2a9c1'] })
+```
+
+Nothing calls it for you, and it can't be undone. Run it on a schedule of
+your own, one process at a time, at a quiet moment.
+
+- **What stays for `olderThan` seconds:** every state a session was in
+  during that time, to open, restore or fork.
+- **What is left after that:** the log still lists the commit, with
+  `expired` true (`ws-git log` marks it), and its message and paths.
+  Opening it throws `CommitExpiredError`, an `UnknownRefError`.
+- **What stays at any age:** every session as it is now; every tag; what
+  `ws-git` points at (its tags, its last commit and the one before it,
+  where a fork or stash began, where `merge --abort` goes back to); a
+  delegate's fork point and latest answer, until its branch is swept; and
+  where any two of these would merge from.
+- **What isn't a session's keeps its whole history:** any other branch in
+  the repository, and the tags on it. `@agex-ts/kvsql` rebuilds a
+  database from every commit of its log, so call `store.expire`, never
+  `repo.expire`, on a store that holds one.
+- **`keep`** is for commits you have written down where the store can't
+  see them: `session@commit`, or a whole commit id. It holds for one call,
+  so pass it every time.
+- **Upgrade first.** The first commit to expire marks the store, and
+  kvgit before 0.6 refuses to open it.
+- **Sending a session elsewhere:** a store that doesn't have an expired
+  commit can't be sent it, so a session with expired history can't be
+  pushed whole to a new store.
+- **Disk:** SQLite reuses the freed space, so the file stops growing. It
+  shrinks only when `VACUUM` is run on it.
 
 ## TypeScript in the terminal
 
@@ -1440,6 +1481,8 @@ runs and `ws-git show analyst:.trace/index.md` reads one file.
 - **What a run changed** comes from the branch's history: the commits
   after the run before it landed, through its own landing, the host's
   among them, and nothing from before the session's fork.
+  A run with an [expired](#expiring-old-commits) commit among them has
+  no count of files (`-`), and `changed.md` says how many can't be read.
 - **`since`** marks the runs new since a state with `+` (a ref, or a bare
   commit of the session traced): a run that landed before it and again
   after is new.

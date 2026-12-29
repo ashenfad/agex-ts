@@ -1,5 +1,6 @@
 import type { Repo } from '@agex-ts/kvgit'
 import type { FileSystem } from '@agex-ts/termish'
+import { openCommit } from '../commits'
 import { InvalidNameError, UnknownRefError } from '../errors'
 import { WorldFS, readManyOf } from '../fs'
 import { sha256Hex } from '../media'
@@ -42,7 +43,7 @@ export async function readSchedules(
   ref?: string,
 ): Promise<ScheduleSnapshot> {
   const commit = ref === undefined || ref === head ? head : await commitOn(repo, head, ref)
-  const fs = new WorldFS(await repo.snapshot({ commit }), { cwd: root })
+  const fs = new WorldFS(await openCommit(repo, commit), { cwd: root })
   return { commit, ...(await readScheduleFiles(fs, session, root)) }
 }
 

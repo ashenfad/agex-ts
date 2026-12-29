@@ -20,6 +20,7 @@
  */
 
 import type { Repo } from '@agex-ts/kvgit'
+import { diffCommits } from './commits'
 import { LandConflictError } from './errors'
 import {
   CACHE_PREFIX,
@@ -76,7 +77,7 @@ export async function planLand(
   session: string,
   left: (path: string, value: unknown) => boolean = () => false,
 ): Promise<LandPlan> {
-  const diff = await repo.diff(base, theirs)
+  const diff = await diffCommits(repo, base, theirs)
   const keys = [...diff.added, ...diff.removed, ...diff.modified].filter(landsKey).sort()
   const plan: LandPlan = new Map()
   if (keys.length === 0) return plan

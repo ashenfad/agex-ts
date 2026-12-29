@@ -39,6 +39,26 @@ export class UnknownRefError extends WorldError {
   }
 }
 
+/** A ref to a commit whose contents have expired (`store.expire`): the
+ *  history still lists it, and what it held is gone. */
+export class CommitExpiredError extends UnknownRefError {
+  override readonly name: string = 'CommitExpiredError'
+  /** With `before`, for what `commit` changed when that one, which it
+   *  followed, has expired. */
+  constructor(
+    readonly commit: string,
+    before?: string,
+  ) {
+    super(
+      commit,
+      '',
+      before === undefined
+        ? `commit ${commit.slice(0, 7)} has expired: only its log entry is left`
+        : `what ${commit.slice(0, 7)} changed can't be read any more: the commit before it, ${before.slice(0, 7)}, has expired`,
+    )
+  }
+}
+
 /** A change asked of a workspace that can't take one: a frozen view of
  *  a commit, or a closed workspace. */
 export class ReadOnlyError extends WorldError {

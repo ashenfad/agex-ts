@@ -28,7 +28,14 @@ import {
   tagsAt,
   virtualParents,
 } from '../agentgit'
-import { SessionExistsError, UnknownRefError, UnknownSessionError, WorldError } from '../errors'
+import { diffCommits } from '../commits'
+import {
+  CommitExpiredError,
+  SessionExistsError,
+  UnknownRefError,
+  UnknownSessionError,
+  WorldError,
+} from '../errors'
 import { Patterns, whyIgnored } from '../ignore'
 import { FILE_PREFIX, GIT_KEY, VIEW_KEY } from '../layout'
 import { STORE_TAG_SCOPE } from '../names'
@@ -223,7 +230,7 @@ class Verb {
 
   /** The files that differ between two commits, by path. */
   async diffPaths(a: string, b: string): Promise<string[]> {
-    const d = await this.repo.diff(a, b)
+    const d = await diffCommits(this.repo, a, b)
     return [...d.added, ...d.removed, ...d.modified]
       .filter((k) => k.startsWith(FILE_PREFIX))
       .map((k) => k.slice(FILE_PREFIX.length))
@@ -1431,38 +1438,63 @@ async function showCommit(
   // Measured from the state it was composed on, as revert and
   // cherry-pick measure it: a fork's first commit has no parent in the
   // agent's graph, and its change is from the fork's base.
-  const parent = await changeBase(v.ws.store, entry)
-  const files = entry.info?.files
-  const after = await git.filesAt(id)
-  const before = await git.filesAt(parent)
-  const want = Array.isArray(files)
-    ? new Set(files.filter((f): f is string => typeof f === 'string'))
-    : new Set([...after.keys(), ...before.keys()])
+  const parent = await changeBase(v.repo, entry)
   const lines = [`commit ${entry.hash}${decoration}`]
   const message = entry.info?.message
   if (typeof message === 'string' && message !== '') lines.push('', `    ${message}`)
   lines.push('')
   v.write(`${lines.join('\n')}\n`)
-  const body = renderDiff(v, [...want].sort(), before, after)
+  let after: Map<string, unknown>
+  let before: Map<string, unknown>
+  try {
+    after = await git.filesAt(id)
+    before = await git.filesAt(parent)
+  } catch (e) {
+    if (!(e instanceof CommitExpiredError)) throw e
+    showExpired(v, entry, parent)
+    return
+  }
+  const want = filesOf(entry) ?? [...new Set([...after.keys(), ...before.keys()])]
+  const body = renderDiff(v, want.sort(), before, after)
   if (body.length > 0) v.write(`${body.join('\n')}\n`)
   return
+}
+
+/** The paths an agent commit's record says it took, or null. */
+function filesOf(entry: Commit): string[] | null {
+  const files = entry.info?.files
+  if (!Array.isArray(files)) return null
+  return [...new Set(files.filter((f): f is string => typeof f === 'string'))]
+}
+
+/** The rest of `show` where the change can't be read any more: why, and
+ *  the paths the commit's record says it took. */
+function showExpired(v: Verb, entry: Commit, before: string | null): void {
+  const gone = new CommitExpiredError(entry.hash, entry.expired ? undefined : (before ?? undefined))
+  v.write(`# ${gone.message}\n`)
+  for (const path of (filesOf(entry) ?? []).sort()) v.write(`# changed: ${path}\n`)
 }
 
 async function showTagged(v: Verb, name: string, id: string): Promise<Out> {
   const blob = parseBlob(await (await v.repo.snapshot({ commit: id })).get(GIT_KEY))
   const head = blob.head ?? id
   const entry = await v.repo.getCommit(head)
-  const base = await changeBase(v.ws.store, entry)
+  const base = await changeBase(v.repo, entry)
   const after = await v.filesAt(entry.hash)
-  const before = await v.filesAt(base)
   const lines = [`commit ${entry.hash} (tag: ${name})`]
   const message = entry.info?.message
   if (typeof message === 'string' && message !== '') lines.push('', `    ${message}`)
   lines.push('')
   v.write(`${lines.join('\n')}\n`)
-  const changed = base !== null ? await v.diffPaths(base, entry.hash) : [...after.keys()]
-  const body = renderDiff(v, changed.sort(), before, after)
-  if (body.length > 0) v.write(`${body.join('\n')}\n`)
+  try {
+    const before = await v.filesAt(base)
+    const changed = base !== null ? await v.diffPaths(base, entry.hash) : [...after.keys()]
+    const body = renderDiff(v, changed.sort(), before, after)
+    if (body.length > 0) v.write(`${body.join('\n')}\n`)
+  } catch (e) {
+    if (!(e instanceof CommitExpiredError)) throw e
+    showExpired(v, entry, base)
+  }
   const tail = (await v.diffPaths(entry.hash, id)).sort()
   if (tail.length > 0) {
     const rest = renderDiff(v, tail, after, await v.filesAt(id))
@@ -1915,7 +1947,7 @@ async function walk(
 ): Promise<[Commit, string | null][]> {
   if (every) return (await git.history()).map((c) => [c, c.parents[0] ?? null])
   const out: [Commit, string | null][] = []
-  for (const c of await git.log()) out.push([c, await changeBase(v.ws.store, c)])
+  for (const c of await git.log()) out.push([c, await changeBase(v.repo, c)])
   return out
 }
 
@@ -1947,10 +1979,16 @@ async function logOut(
     return
   }
   const found: [Commit, string][] = []
+  let unread = 0
   if (!(limit !== null && limit <= 0)) {
     for (const [entry, parent] of steps) {
-      const sign = await pickaxe(v, entry, parent, needle)
-      if (sign !== null) found.push([entry, sign])
+      try {
+        const sign = await pickaxe(v, entry, parent, needle)
+        if (sign !== null) found.push([entry, sign])
+      } catch (e) {
+        if (!(e instanceof CommitExpiredError)) throw e
+        unread++
+      }
       if (limit !== null && found.length >= limit) break
     }
   }
@@ -1960,6 +1998,9 @@ async function logOut(
     tags,
     new Map(found.map(([c, s]) => [c.hash, s])),
   )
+  if (unread > 0) {
+    v.write(`# not searched, expired: ${unread} older commit${unread === 1 ? '' : 's'}\n`)
+  }
   return
 }
 
@@ -2010,7 +2051,9 @@ function logLines(
     const subject = typeof info.message === 'string' && info.message !== '' ? info.message : tool
     const mark = signs !== null ? `${signs.get(entry.hash)} ` : ''
     const named = tags.get(entry.hash)
-    const deco = named !== undefined ? ` (tag: ${named.join(', ')})` : ''
+    const deco =
+      (named !== undefined ? ` (tag: ${named.join(', ')})` : '') +
+      (entry.expired ? ' (expired)' : '')
     let line = `${entry.hash.slice(0, 7)}${deco} ${mark}${subject}`
     if (tool === MERGE_TOOL && typeof info.source === 'string' && info.source !== '') {
       line += ` from ${info.source}`

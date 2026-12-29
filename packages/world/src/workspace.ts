@@ -40,6 +40,7 @@ import { AttachFS, CallFS, type Stance, SubtreeFS } from './attach'
 import { WorkspaceCache } from './cache'
 import { scratchName } from './calls'
 import type { CallTable } from './calltable'
+import { diffCommits, openCommit, unexpired } from './commits'
 import { WorkspaceCompaction } from './compaction'
 import {
   WorkspaceConversation,
@@ -52,6 +53,7 @@ import {
 import { EditError, type EditMode, applyEdit } from './editing'
 import {
   CommitConflictError,
+  CommitExpiredError,
   HeadMovedError,
   ReadOnlyError,
   SessionExistsError,
@@ -611,7 +613,7 @@ export class Workspace {
     settings: WorkspaceSettings,
     commit: string,
   ): Promise<Workspace> {
-    const snapshot = await store.repo.snapshot({ commit })
+    const snapshot = await openCommit(store.repo, commit)
     const ws = new Workspace(store, session, settings, { snapshot })
     await ws.#mountSkills()
     await ws.#loadState()
@@ -1291,7 +1293,7 @@ export class Workspace {
       b === undefined ? { commit: this.head } : this.#resolveAny(b),
     ])
     const repo = this.store.repo
-    const d = await repo.diff(from.commit, to.commit)
+    const d = await diffCommits(repo, from.commit, to.commit)
     // Paths that are never work don't count as changes.
     const paths = (keys: ReadonlySet<string>) =>
       [...keys]
@@ -1302,7 +1304,7 @@ export class Workspace {
     const added = paths(d.added)
     const removed = paths(d.removed)
     const modified = paths(d.modified)
-    const view = parseView(await (await repo.snapshot({ commit: to.commit })).get(VIEW_KEY))
+    const view = parseView(await (await openCommit(repo, to.commit)).get(VIEW_KEY))
     const seed = view?.seed ?? []
     const all = [...added, ...removed, ...modified].sort()
     // No view: everything is the session's. An empty one was given
@@ -1469,7 +1471,7 @@ export class Workspace {
         at = wt.head
       }
       try {
-        await this.store.repo.branches.create(name, at)
+        await unexpired(this.store.repo.branches.create(name, at))
       } catch (e) {
         if (await this.store.exists(name)) throw new SessionExistsError(name)
         throw e
@@ -1707,7 +1709,7 @@ export class Workspace {
       const subject = target.info?.message
       return this.#applyChange(wt, {
         base: target.hash,
-        theirs: await this.#changeBase(target),
+        theirs: await this.#changeFrom(target),
         source: `${this.session}@${target.hash.slice(0, 7)}`,
         verb: 'revert',
         info: {
@@ -1745,7 +1747,7 @@ export class Workspace {
       )
       const message = target.info?.message
       return this.#applyChange(wt, {
-        base: await this.#changeBase(target),
+        base: await this.#changeFrom(target),
         theirs: target.hash,
         source: `${session}@${target.hash.slice(0, 7)}`,
         verb: 'cherry-pick',
@@ -1763,9 +1765,16 @@ export class Workspace {
 
   /** The commit one commit's change is measured from: its parent in
    *  the agent's graph for an agent commit (or where its session was
-   *  forked, for its first; or nothing), else its first parent. */
-  #changeBase(entry: Commit): Promise<string | null> {
-    return changeBase(this.store, entry)
+   *  forked, for its first; or nothing), else its first parent. Refused
+   *  where either has expired. */
+  async #changeFrom(entry: Commit): Promise<string | null> {
+    if (entry.expired) throw new CommitExpiredError(entry.hash)
+    const repo = this.store.repo
+    const base = await changeBase(repo, entry)
+    if (base !== null && (await repo.getCommit(base)).expired) {
+      throw new CommitExpiredError(entry.hash, base)
+    }
+    return base
   }
 
   /** A commit `session`'s history holds: by its own `ws-git` tag, by id
@@ -2194,7 +2203,7 @@ export class Workspace {
     // and merge into the restore; diff again until nothing differs.
     for (let attempt = 0; attempt < 5; attempt++) {
       await wt.refresh()
-      const d = await repo.diff(wt.head, target)
+      const d = await diffCommits(repo, wt.head, target)
       // Scratch files are no part of a state, though an old one saved
       // some, and the folders of those there are stay.
       const differing = [...d.added, ...d.removed, ...d.modified].filter((key) => {
@@ -2236,7 +2245,7 @@ export class Workspace {
     from: { commit: string; label: string },
     named: readonly string[],
   ): Promise<string> {
-    const snapshot = await this.store.repo.snapshot({ commit: from.commit })
+    const snapshot = await openCommit(this.store.repo, from.commit)
     const filesOf = async (keys: Promise<string[]>) =>
       new Set(
         (await keys)
@@ -2415,7 +2424,7 @@ export class Workspace {
     namesOnly = false,
   ): Promise<{ fs: TraceFS; runs: number; new: number | null } | null> {
     const repo = this.store.repo
-    const snapshot = await repo.snapshot({ commit: from.commit })
+    const snapshot = await openCommit(repo, from.commit)
     const index = await readIndex(snapshot)
     if (index === null) return null
     const source = this.store.traces.get(index.harness)
@@ -2485,7 +2494,7 @@ export class Workspace {
     since: { commit: string },
   ): Promise<Set<string>> {
     const seen = new Set((await this.#oldestFirst(since.commit)).map((c) => c.hash))
-    const known = await readIndex(await this.store.repo.snapshot({ commit: since.commit }))
+    const known = await readIndex(await openCommit(this.store.repo, since.commit))
     const named = new Set(known?.runs ?? [])
     const ranges = runRanges(
       runs,
@@ -2502,7 +2511,8 @@ export class Workspace {
   }
 
   /** The commits at `span` in `commits` that changed a file, each
-   *  against the commit before it, with paths relative to `root`. */
+   *  against the commit before it, with paths relative to `root`. One
+   *  that can't be compared, because either has expired, is marked so. */
   async #changes(
     commits: readonly Commit[],
     [start, end]: readonly [number, number],
@@ -2523,20 +2533,27 @@ export class Workspace {
       let added: string[]
       let modified: string[] = []
       let removed: string[] = []
-      if (before === null) {
-        // a root commit: everything in it is added
-        added = files(await (await repo.snapshot({ commit: commit.hash })).keys())
-      } else {
-        const d = await repo.diff(before, commit.hash)
-        added = files(d.added)
-        modified = files(d.modified)
-        removed = files(d.removed)
+      const id = commit.hash.slice(0, 7)
+      const tool = typeof commit.info?.tool === 'string' ? commit.info.tool : null
+      try {
+        if (before === null) {
+          // a root commit: everything in it is added
+          added = files(await (await openCommit(repo, commit.hash)).keys())
+        } else {
+          const d = await diffCommits(repo, before, commit.hash)
+          added = files(d.added)
+          modified = files(d.modified)
+          removed = files(d.removed)
+        }
+      } catch (e) {
+        if (!(e instanceof CommitExpiredError)) throw e
+        out.push({ id, tool, expired: true })
+        continue
       }
       if (added.length + modified.length + removed.length === 0) continue
-      const tool = commit.info?.tool
       out.push({
-        id: commit.hash.slice(0, 7),
-        tool: typeof tool === 'string' ? tool : null,
+        id,
+        tool,
         added,
         modified,
         removed,
@@ -2753,7 +2770,9 @@ export class WorkspaceTags {
         await this.#inner.commitPending({ tool: 'tag', name })
         target = wt.head
       }
-      await repo.tags.create(stored, target, opts.info === undefined ? {} : { info: opts.info })
+      await unexpired(
+        repo.tags.create(stored, target, opts.info === undefined ? {} : { info: opts.info }),
+      )
       return target
     })
   }

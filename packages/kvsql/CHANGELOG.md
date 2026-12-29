@@ -1,5 +1,11 @@
 # @agex-ts/kvsql
 
+## 0.3.0
+
+### Minor Changes
+
+- 20cfde8: **On `@agex-ts/kvgit` 0.6,** which reads stores whose old commits have expired. An app that imports kvgit itself moves to 0.6 with these packages, so one copy is installed.
+
 ## 0.2.1
 
 ### Patch Changes

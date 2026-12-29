@@ -1,5 +1,18 @@
 # agex-ts
 
+## 0.25.0
+
+### Minor Changes
+
+- 20cfde8: **On `@agex-ts/kvgit` 0.6,** which reads stores whose old commits have expired. An app that imports kvgit itself moves to 0.6 with these packages, so one copy is installed.
+
+### Patch Changes
+
+- Updated dependencies [20cfde8]
+- Updated dependencies [20cfde8]
+- Updated dependencies [159fcf1]
+  - @agex-ts/world@0.20.0
+
 ## 0.24.0
 
 ### Minor Changes

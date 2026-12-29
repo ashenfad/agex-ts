@@ -104,7 +104,8 @@ your own, one process at a time, at a quiet moment.
   Opening it throws `CommitExpiredError`, an `UnknownRefError`.
 - **What stays at any age:** every session as it is now; every tag; what
   `ws-git` points at (its tags, its last commit and the one before it,
-  where a fork or stash began, where `merge --abort` goes back to); a
+  where a fork or stash began, where `merge --abort` goes back to), in
+  every state that stays, so `ws-git` works after restoring one; a
   delegate's fork point and latest answer, until its branch is swept; and
   where any two of these would merge from.
 - **What isn't a session's keeps its whole history:** any other branch in

@@ -234,6 +234,71 @@ describe('store.expire', () => {
     for await (const c of store.repo.log({ commit: at })) expect(gone.has(c.hash)).toBe(false)
   })
 
+  it("tells another layer's tag from a session's of the same name", async () => {
+    // kvsql names its checkpoints `kvsql/checkpoint/...`.
+    const { repo } = store
+    const ws = await store.open('kvsql')
+    const [first] = (await write(ws, 'ab')) as [string]
+    await ws.tags.add('checkpoint/mine')
+    await write(ws, 'cdef')
+    await repo.branches.create('db/app/0', ROOT_COMMIT)
+    const wt = await repo.worktree('db/app/0')
+    for (const entry of 'uvwxyz') {
+      wt.set('entry', entry)
+      await wt.commit()
+    }
+    await repo.tags.create('kvsql/checkpoint/app/3', wt.head)
+    await repo.branches.delete('db/app/0')
+    await store.expire(all)
+    for await (const c of repo.log({ commit: wt.head })) expect(c.expired).toBe(false)
+    expect((await expired('kvsql')).has(first)).toBe(true)
+  })
+
+  describe('leaves ws-git working in a restored state', () => {
+    const git = { profile: { commands: { 'ws-git': wsGit } } }
+
+    /** Restore `ref`, then see that the agent's git still works there. */
+    async function works(ws: Workspace, ref: string) {
+      await ws.checkout(ref)
+      for (const command of ['ws-git status', 'echo z > z.txt; ws-git commit -m z']) {
+        const out = await ws.terminal(command)
+        expect([command, out.stderr, out.exitCode]).toEqual([command, '', 0])
+      }
+    }
+
+    it('at a tag, or a commit it was asked to keep', async () => {
+      const ws = await store.open('main', git)
+      let kept = ''
+      for (const text of 'abcdefgh') {
+        await write(ws, text)
+        await ws.index.commit(text)
+        if (text === 'b') await ws.tags.add('saved')
+        if (text === 'd') kept = ws.head
+      }
+      await store.expire({ ...all, keep: [kept] })
+      await works(ws, 'saved')
+      await works(ws, kept)
+    })
+
+    it('at a recent state whose last ws-git commit is old', async () => {
+      const ws = await store.open('main', git)
+      await write(ws, '1')
+      await ws.index.commit('one')
+      now += 5 * DAY
+      await write(ws, 'm', 'n.txt')
+      const recent = ws.head
+      now += 5 * DAY
+      for (const text of 'xyz') {
+        await write(ws, text)
+        await ws.index.commit(text)
+      }
+      now += DAY
+      await write(ws, 'n', 'n.txt')
+      expect(await store.expire({ olderThan: 7 * DAY })).toBeGreaterThan(0)
+      await works(ws, recent)
+    })
+  })
+
   it('sweeps what nothing reaches, past the minimum age', async () => {
     const ws = await store.open('gone')
     const head = (await write(ws, 'abc')).at(-1) as string

@@ -703,14 +703,12 @@ async function stashPush(v: Verb, rest: string[]): Promise<Out> {
 async function stashPop(v: Verb, word: string | null): Promise<Out> {
   await v.git.requireUnmerged('stash pop')
   const [index, name] = await stashPick(v, word)
-  await v.settle()
-  const result = merged(
-    v,
-    await v.ws.merge(name),
-    name,
-    ` The stash is kept as stash@{${index}}: drop it (ws-git stash drop) once you are done with it.`,
-  )
+  const kept = `The stash is kept as stash@{${index}}: drop it (ws-git stash drop) once you are done with it.`
+  const { result, landed } = await landMerge(v, name, ` ${kept}`)
   if (result !== undefined) return result
+  // Popped before, so this pop brought nothing: dropping the stash now
+  // could drop the only copy of what an abort took back out.
+  if (!landed) return fail(1, kept)
   await v.ws.store.delete(name)
   v.write(`Dropped stash@{${index}} (${name})\n`)
   return
@@ -790,19 +788,87 @@ async function merge(v: Verb, rest: string[]): Promise<Out> {
     return usage('merge', 'merge takes one session name (ws-git branch lists them), or --abort.')
   }
   const source = rest[0] as string
-  await v.settle()
-  let out: MergeOutcome
   try {
-    out = await v.ws.merge(source)
+    return (await landMerge(v, source)).result
   } catch (e) {
     if (e instanceof UnknownSessionError) throw new Refusal(`unknown branch ${repr(source)}`)
     throw e
   }
-  return merged(v, out, source)
+}
+
+/** Merge `source` and write what that did: the result (undefined when
+ *  nothing conflicted), and whether a merge landed at all. */
+async function landMerge(
+  v: Verb,
+  source: string,
+  note = '',
+): Promise<{ result: Out; landed: boolean }> {
+  await v.settle()
+  // Read before the merge moves them: what it left out is judged from
+  // where it started.
+  const ours = await v.git.head()
+  const tip = v.ws.head
+  const out = await v.ws.merge(source)
+  const landed = out.merged && out.commit !== tip
+  let result: Out = undefined
+  if (out.merged && !landed) v.write('Already up to date.\n')
+  else result = merged(v, out, source, note)
+  if (out.merged) {
+    const left = await undone(v, source, ours, tip)
+    if (left.length > 0) v.write(`${undoneNote(v, source, left)}\n`)
+  }
+  return { result, landed }
+}
+
+/**
+ * Files of `source`'s work that a merge of it leaves out, because this
+ * session merged them before and then went back past that merge (a
+ * checkout, `merge --abort`).
+ *
+ * Going back is a new commit on the branch, so the store still holds
+ * the merge stepped off and a merge measures from there. The agent's
+ * own graph doesn't hold it, and that difference is the answer: the
+ * work up to where the store says the two last met, where no merge the
+ * agent's head reaches brought it, and where the file here isn't
+ * `source`'s. `ours` and `tip` are the agent's head and the store's.
+ */
+async function undone(
+  v: Verb,
+  source: string,
+  ours: string | null,
+  tip: string,
+): Promise<string[]> {
+  const repo = v.repo
+  const holds = async (commit: string, met: string) => (await repo.mergeBase(commit, met)) === met
+  const { commit: theirs, began } = await v.git.sourceState(source, await repo.branches.get(source))
+  const met = await repo.mergeBase(tip, theirs)
+  if (met === null) return []
+  // The two have only a beginning in common: nothing was merged.
+  for (const start of [began, await v.git.base()]) {
+    if (start !== null && (await holds(start, met))) return []
+  }
+  let at = ours
+  while (at !== null) {
+    const entry = await repo.getCommit(at)
+    for (const parent of entry.parents.slice(1)) if (await holds(parent, met)) return []
+    at = virtualParents(entry.info)[0] ?? null
+  }
+  const before = began !== null ? await v.diffPaths(began, met) : (await v.filesAt(met)).keys()
+  const missing = new Set(await v.diffPaths(ours ?? tip, theirs))
+  const coming = new Set(await v.diffPaths(met, theirs))
+  return v
+    .dropIgnored(before)
+    .filter((p) => missing.has(p) && !coming.has(p))
+    .sort()
+}
+
+/** The files a merge of `source` leaves out, and how to get them. */
+function undoneNote(v: Verb, source: string, paths: readonly string[]): string {
+  return `# merged before, then undone here: ${paths.map((p) => v.show(p)).join(', ')} (\`ws-git checkout ${source} -- <paths>\` takes its copies)`
 }
 
 /** What a merge did, in one shape for every merge; undefined: clean. */
-function merged(v: Verb, out: MergeOutcome, source: string, note = ''): Out {
+function merged(v: Verb, out: MergeOutcome, source: string, note: string): Out {
   if (!out.merged) {
     const lines = out.conflicts.map((p) => `CONFLICT: ${v.show(p)}`)
     lines.push(`Merge of ${source} refused: contested state no rule resolves. Nothing changed.`)
@@ -1623,8 +1689,19 @@ async function diffBranch(
   let base: string | null = null
   let unrelated = false
   let began: string | null = null
+  let left: string[] = []
   if (tagged === null) {
-    base = await repo.mergeBase(ours, theirs)
+    // Where the STORE says the two last met, as the merge reads it: a
+    // checkout moves the agent's head back and stays a commit on the
+    // branch, so work merged and then stepped off isn't brought again.
+    base = await repo.mergeBase(v.ws.head, theirs)
+    left = await undone(v, name, await v.git.head(), v.ws.head)
+    // Named by a commit of the agent's own where that holds the same
+    // files: the store's may be one its log never shows.
+    const own = await repo.mergeBase(ours, theirs)
+    if (base !== null && own !== null && v.dropIgnored(await v.diffPaths(own, base)).length === 0) {
+      base = own
+    }
     unrelated = base === null
     began = await beganElsewhere(v, name, theirHead as string, base)
   }
@@ -1678,9 +1755,16 @@ async function diffBranch(
     bothLabel = '# also changed here since then'
     bothNote = '(the merge combines both sides, or marks a conflict)'
   }
-  if (paths.length > 0) changed = changed.filter((p) => underAny(p, paths))
-  if (changed.length === 0) return
   const lines: string[] = []
+  if (paths.length > 0) {
+    changed = changed.filter((p) => underAny(p, paths))
+    left = left.filter((p) => underAny(p, paths))
+  }
+  if (left.length > 0) lines.push(undoneNote(v, name, left))
+  if (changed.length === 0) {
+    if (lines.length > 0) v.write(`${lines.join('\n')}\n`)
+    return
+  }
   if (header !== '') {
     lines.push(header)
     const both = changed.filter((p) => here.has(p))

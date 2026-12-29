@@ -336,7 +336,8 @@ export class Store {
    * - what `ws-git` points at in each session: its tags, its last commit
    *   and the one before it, where a fork began (stashes included), and
    *   where `merge --abort` goes back to. The same for every state that
-   *   stays, so restoring one leaves `ws-git` working;
+   *   `olderThan`, a tag or `keep` holds, so restoring one leaves
+   *   `ws-git` working;
    * - where a delegate was forked and what it last answered from, until
    *   its branch is swept;
    * - the whole history of every branch that isn't a session's, such as

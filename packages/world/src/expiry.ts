@@ -88,8 +88,10 @@ export async function pointedAt(
     for (const commit of await delegateCommits(kv, session)) held.add(commit)
   }
   for (const commit of await lastChanges(repo, heads)) held.add(commit)
-  // A checkout of any state that stays brings its ws-git state back
-  // too, and that can name a much older commit.
+  // A checkout of a recent, tagged or kept state brings its ws-git
+  // state back too, and that can name a much older commit. What only
+  // survives as a commit named here isn't followed in turn: each ws-git
+  // commit names the one before it, so nothing would ever expire.
   const states = await statesSince(repo, heads, cutoff)
   for (const commit of [...kept, ...(await repo.tags.entries()).values()]) states.add(commit)
   const list = [...states]

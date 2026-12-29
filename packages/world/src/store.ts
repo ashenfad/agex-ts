@@ -8,7 +8,9 @@ import {
   UnknownTagError,
 } from '@agex-ts/kvgit'
 import { CallTable, type CallTableOptions, KvCallStore, dropCalls } from './calltable'
-import { SessionExistsError, UnknownSessionError, WorldError } from './errors'
+import { unexpired } from './commits'
+import { SessionExistsError, UnknownRefError, UnknownSessionError, WorldError } from './errors'
+import { othersHistory, pointedAt } from './expiry'
 import { Patterns } from './ignore'
 import { Inbox, type InboxOptions, KvInboxStore, dropInboxes } from './inbox'
 import { WORLD_MERGE_FNS, WORLD_MERGE_PREFIXES, isFileRecord, metaKey } from './layout'
@@ -21,6 +23,7 @@ import {
   normalizeRoot,
 } from './names'
 import { checkProfile } from './profile'
+import { repr } from './repr'
 import { type ScheduleSnapshot, readSchedules } from './schedules/read'
 import type { TraceSource } from './traces'
 import {
@@ -308,6 +311,92 @@ export class Store {
     return this.repo.gc({ minAge: opts.minAge ?? DEFAULT_MIN_AGE })
   }
 
+  /**
+   * Remove what old commits held and keep the commits; returns how many
+   * expired. Sweeps what {@link clean} does as well.
+   *
+   * A session keeps every state it was ever in, so one that lives long
+   * keeps every version of everything it wrote. This lets the old ones
+   * go. A commit's contents stay until `olderThan` seconds after the
+   * session moved on from it, so anything a session was in that time can
+   * still be opened, restored or forked. After that the log still lists
+   * the commit, with `expired` true, and opening it throws
+   * `CommitExpiredError`.
+   *
+   * **Nothing calls this for you, and it can't be undone.** Run it on a
+   * schedule of your own, one process at a time.
+   *
+   * These stay whole at any age:
+   * - every session as it is now, every tag, and the commit any two of
+   *   them would merge from;
+   * - what `ws-git` points at in each session: its tags, its last commit
+   *   and the one before it, where a fork began (stashes included), and
+   *   where `merge --abort` goes back to;
+   * - where a delegate was forked and what it last answered from, until
+   *   its branch is swept;
+   * - the whole history of every branch that isn't a session's, such as
+   *   the logs `@agex-ts/kvsql` keeps, and of the tags on them;
+   * - the commits in `keep`.
+   *
+   * `keep` is for commits you have written down somewhere this store
+   * can't see: `session@commit`, short or whole, or a whole commit id.
+   * It holds for this call only, so pass it every time. One that is gone
+   * already is passed over; a word that names no commit throws.
+   *
+   * What to spare is read as the call starts. An agent that points at an
+   * old commit while it runs can find it expired afterwards, so a quiet
+   * moment is a good one.
+   *
+   * The first commit to expire marks the store, and kvgit before 0.6
+   * then refuses to open it: upgrade everything that uses the store
+   * first. In SQLite the freed space is reused, not returned: the file
+   * stops growing, and shrinks only when `VACUUM` is run on it.
+   *
+   * @param opts.olderThan Seconds, 0 or more.
+   * @param opts.minAge {@link clean}'s.
+   */
+  async expire(opts: {
+    olderThan: number
+    keep?: Iterable<string>
+    minAge?: number
+  }): Promise<number> {
+    const { olderThan, keep = [], minAge = DEFAULT_MIN_AGE } = opts
+    if (typeof olderThan !== 'number' || !(olderThan >= 0)) {
+      throw new TypeError('olderThan must be a number of seconds, 0 or more')
+    }
+    if (typeof keep === 'string') {
+      throw new TypeError('keep takes a list of refs or commit ids, not one')
+    }
+    const held = new Set<string>()
+    for (const commit of await Promise.all([...keep].map((ref) => this.#kept(ref)))) {
+      if (commit !== null) held.add(commit)
+    }
+    const sessions = await this.sessions()
+    for (const commit of await pointedAt(this.repo, this.#kv, sessions)) held.add(commit)
+    for (const commit of await othersHistory(this.repo, new Set(sessions))) held.add(commit)
+    return this.repo.expire({ olderThan, keep: held, minAge })
+  }
+
+  /** The whole commit an entry of `keep` names, or null for one gone. */
+  async #kept(ref: string): Promise<string | null> {
+    const at = ref.lastIndexOf('@')
+    const commit = ref.slice(at + 1)
+    if (/^[0-9a-f]{40}$/.test(commit)) return commit
+    if (at <= 0 || !/^[0-9a-f]{7,39}$/.test(commit)) {
+      throw new TypeError(
+        `keep names commits (session@commit, or a whole commit id), and ${repr(ref)} is not one`,
+      )
+    }
+    const session = ref.slice(0, at)
+    if (!(await this.exists(session))) return null
+    const found = new Set<string>()
+    for await (const { hash } of this.repo.log({ branch: session })) {
+      if (hash.startsWith(commit)) found.add(hash)
+    }
+    if (found.size > 1) throw new UnknownRefError(ref, 'names several commits')
+    return [...found][0] ?? null
+  }
+
   /** Fork session `src` as `dst` and return `dst`, open with `opts`. */
   async fork(
     src: string,
@@ -423,7 +512,9 @@ export class StoreTags {
     } else {
       commit = source.head
     }
-    await repo.tags.create(STORE_TAG_SCOPE + name, commit, opts.info === undefined ? {} : opts)
+    await unexpired(
+      repo.tags.create(STORE_TAG_SCOPE + name, commit, opts.info === undefined ? {} : opts),
+    )
     return commit
   }
 

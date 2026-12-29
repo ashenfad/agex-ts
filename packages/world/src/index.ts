@@ -36,6 +36,7 @@ export { ViewFS, type ViewRecord, normalizeView } from './views'
 export {
   CallLostError,
   CommitConflictError,
+  CommitExpiredError,
   HeadMovedError,
   InvalidNameError,
   LandConflictError,

@@ -1,0 +1,283 @@
+/**
+ * `store.expire`: old commits keep their log entry and lose what they
+ * held, but for those something still points at. What `ws-git` prints
+ * for one is nontainer's, held by its corpus.
+ */
+
+import { type KVStore, ROOT_COMMIT } from '@agex-ts/kvgit'
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+  CommitExpiredError,
+  LandConflictError,
+  NeutralTraces,
+  Sessions,
+  Store,
+  UnknownRefError,
+  type Workspace,
+  wsGit,
+} from '../src/index'
+import { newKV } from './backends'
+
+const DAY = 24 * 3600
+
+let kv: KVStore
+let store: Store
+let now: number
+
+/** The time, a moment later at each look. */
+const tick = () => {
+  now += 0.001
+  return now
+}
+
+beforeEach(async () => {
+  kv = await newKV()
+  now = 1_700_000_000
+  store = await Store.open(kv, {
+    now: tick,
+    traces: { neutral: new NeutralTraces() },
+  })
+})
+
+/** One commit per text, oldest first. */
+async function write(ws: Workspace, texts: string, path = 'a.txt'): Promise<string[]> {
+  const out: string[] = []
+  for (const text of texts) {
+    await ws.files.write(path, text)
+    out.push(ws.head)
+  }
+  return out
+}
+
+/** A session's expired commits, by id. */
+async function expired(session: string): Promise<Set<string>> {
+  const out = new Set<string>()
+  for await (const c of store.repo.log({ branch: session })) if (c.expired) out.add(c.hash)
+  return out
+}
+
+const all = { olderThan: 0, minAge: 0 }
+
+describe('store.expire', () => {
+  it('keeps an old commit in the log and removes what it held', async () => {
+    const ws = await store.open('main')
+    const [first, , third] = (await write(ws, 'abcd')) as [string, string, string]
+    expect(await store.expire(all)).toBeGreaterThan(0)
+
+    const log = await ws.log()
+    expect(log.map((c) => c.hash)).toContain(first)
+    expect(log.find((c) => c.hash === first)).toMatchObject({ expired: true })
+    expect(log.find((c) => c.hash === third)).toMatchObject({ expired: false })
+    expect(await ws.files.readText('a.txt')).toBe('d')
+
+    const gone = `commit ${first.slice(0, 7)} has expired: only its log entry is left`
+    const refused = [
+      () => store.resolve(`main@${first}`),
+      () => ws.diff(first),
+      () => ws.checkout(first),
+      () => ws.checkout(first, { paths: ['a.txt'] }),
+      () => ws.tags.add('v1', { at: first }),
+      () => ws.fork('copy', { at: first }),
+      () => ws.revert(first),
+      () => ws.cherryPick(`main@${first}`),
+      () => ws.land(`main@${first}`, `main@${third}`),
+      () => store.scratch(`main@${first}`, 'main.scratch'),
+    ]
+    for (const ask of refused) {
+      const error = await ask().then(
+        () => null,
+        (e: unknown) => e,
+      )
+      expect([String(ask), error]).toEqual([String(ask), expect.any(CommitExpiredError)])
+      expect(error).toBeInstanceOf(UnknownRefError)
+      expect(error).not.toBeInstanceOf(LandConflictError)
+      expect((error as Error).message).toBe(gone)
+    }
+    expect(await store.sessions()).toEqual(['main'])
+  })
+
+  it('leaves every state the session was in within the time', async () => {
+    const ws = await store.open('main')
+    const [a, b] = (await write(ws, 'ab')) as [string, string]
+    now += 5 * DAY
+    const [c] = (await write(ws, 'c')) as [string]
+    now += 5 * DAY
+    const [d] = (await write(ws, 'd')) as [string]
+    now += DAY
+    await store.expire({ olderThan: 7 * DAY })
+    const gone = await expired('main')
+    expect(gone.has(a)).toBe(true)
+    // The session was at b until c, six days ago.
+    for (const hash of [b, c, d]) expect(gone.has(hash)).toBe(false)
+  })
+
+  it('takes every spelling of a commit to keep, for one call', async () => {
+    const ws = await store.open('main')
+    const [a, b, c, d] = (await write(ws, 'abcdefg')) as [string, string, string, string]
+    await store.expire({ ...all, keep: [`main@${a}`, `main@${b.slice(0, 9)}`, c] })
+    const gone = await expired('main')
+    for (const hash of [a, b, c]) expect(gone.has(hash)).toBe(false)
+    expect(gone.has(d)).toBe(true)
+    await store.expire(all)
+    expect((await expired('main')).has(a)).toBe(true)
+  })
+
+  it('passes over a kept commit that is gone, and refuses a word that names none', async () => {
+    const ws = await store.open('main')
+    const [first] = (await write(ws, 'abcd')) as [string]
+    await store.expire(all)
+    const gone = [`main@${first}`, `deleted@${first.slice(0, 7)}`, 'main@0123456', '0'.repeat(40)]
+    await store.expire({ ...all, keep: gone })
+    for (const word of ['main', 'main@v1', first.slice(0, 7), '']) {
+      await expect(store.expire({ ...all, keep: [word] })).rejects.toThrow(TypeError)
+    }
+    await expect(store.expire({ ...all, keep: `main@${first}` })).rejects.toThrow(/takes a list/)
+    for (const olderThan of [-1, Number.NaN, '7d', null, undefined]) {
+      await expect(store.expire({ olderThan: olderThan as number })).rejects.toThrow(TypeError)
+    }
+  })
+
+  it('leaves tags of a session and of the store whole', async () => {
+    const ws = await store.open('main')
+    await write(ws, '1')
+    await ws.tags.add('mine')
+    await write(ws, '2')
+    await store.tags.add(ws, 'ours')
+    await write(ws, '345')
+    await store.expire(all)
+    const mine = await store.resolve('main@mine')
+    expect(await mine.files.readText('a.txt')).toBe('1')
+    const ours = await store.tags.at('ours')
+    expect(await ours.files.readText('a.txt')).toBe('2')
+  })
+
+  it("leaves a delegate's fork point and answer whole", async () => {
+    const seen: string[] = []
+    const run = async (session: string, task: string) => {
+      const child = await store.open(session)
+      seen.push(await child.files.readText('a.txt'))
+      await child.files.write('answer.txt', task)
+      await child.index.commit(task)
+      await child.close()
+      return task
+    }
+    const other = await store.open('other')
+    const [point] = (await write(other, 'slm')) as [string]
+    const ws = await store.open('home')
+    const helper = new Sessions(ws, { run }, { inbox: ws.inbox(), calls: store.calls('home') })
+    const job = await helper.ask('look', { name: 'fix', forkFrom: `other@${point}`, wait: true })
+    const branch = (await store.sessions()).find((name) => name.endsWith('.fix')) as string
+    const child = await store.open(branch)
+    const answered = (job.ref as string).slice(-40)
+    for (const text of 'pqr') {
+      await write(child, text, 'after.txt')
+      await child.index.commit(text)
+    }
+    await write(ws, 'xyz')
+    await write(other, 'xyz')
+    for (let i = 0; i < 2; i++) await store.expire(all)
+
+    expect((await expired('other')).has(point)).toBe(false)
+    expect((await expired(branch)).has(answered)).toBe(false)
+    expect((await child.diff(point, answered)).added).toContain('/workspace/answer.txt')
+    const again = await helper.ask('again', { resume: 'fix', wait: true })
+    expect(again.status).toBe('answered')
+    expect(seen).toEqual(['s', 's'])
+    const from = [...(await expired('home'))][0] as string
+    await expect(helper.ask('late', { forkFrom: `home@${from}`, wait: true })).rejects.toThrow(
+      /has expired/,
+    )
+  })
+
+  it("leaves the whole history of what isn't a session's", async () => {
+    // As kvsql keeps a database: rebuilt from every commit of its log.
+    const { repo } = store
+    const log = async (branch: string, entries: string) => {
+      await repo.branches.create(branch, ROOT_COMMIT)
+      const wt = await repo.worktree(branch)
+      for (const entry of entries) {
+        wt.set('entry', entry)
+        await wt.commit()
+      }
+      return wt.head
+    }
+    const head = await log('db/app/1', 'abcdef')
+    const old = await log('db/app/0', 'uvwxyz')
+    await repo.tags.create('kvsql/checkpoint/app/3', old)
+    await repo.branches.delete('db/app/0')
+    const ws = await store.open('main')
+    const [first] = (await write(ws, 'abcd')) as [string]
+    for (let i = 0; i < 2; i++) await store.expire(all)
+
+    expect((await expired('main')).has(first)).toBe(true)
+    for (const [tip, entries] of [
+      [head, 'fedcba'],
+      [old, 'zyxwvu'],
+    ] as const) {
+      let read = ''
+      for await (const c of repo.log({ commit: tip })) {
+        read += (await (await repo.snapshot({ commit: c.hash })).get('entry')) ?? ''
+      }
+      expect(read).toBe(entries)
+    }
+  })
+
+  it('leaves a tag another layer named with no session in the way', async () => {
+    const ws = await store.open('main')
+    await write(ws, 'ab')
+    // `gone/x` looks like a session's tag, but no session is `gone`.
+    await store.repo.tags.create('gone/x', ws.head)
+    const at = ws.head
+    await write(ws, 'cdef')
+    await store.expire(all)
+    const gone = await expired('main')
+    for await (const c of store.repo.log({ commit: at })) expect(gone.has(c.hash)).toBe(false)
+  })
+
+  it('sweeps what nothing reaches, past the minimum age', async () => {
+    const ws = await store.open('gone')
+    const head = (await write(ws, 'abc')).at(-1) as string
+    await store.delete('gone')
+    await store.expire({ olderThan: 7 * DAY })
+    await store.repo.getCommit(head)
+    await store.expire({ olderThan: 7 * DAY, minAge: 0 })
+    await expect(store.repo.getCommit(head)).rejects.toThrow()
+  })
+
+  it('shows what is left of a run whose commits expired', async () => {
+    const ws = await store.open('main')
+    for (const id of ['r1', 'r2']) {
+      const turn = await ws.turn(id, { harness: 'neutral' })
+      await write(ws, 'abc')
+      await turn.end('completed', { body: { id, status: 'completed', events: [] } })
+    }
+    await store.expire(all)
+    const reader = await store.open('reader', { profile: { commands: { 'ws-git': wsGit } } })
+    const index = await reader.terminal('ws-git show main:.trace/index.md')
+    expect([index.exitCode, index.stderr]).toEqual([0, ''])
+    expect(index.stdout).toMatch(/r1.*files:-/)
+    const changed = await reader.terminal('ws-git show main:.trace/runs/001-r1/changed.md')
+    expect(changed.stdout).toMatch(
+      /Not all known: \d+ commits of the run can't be compared any more, since old files have expired\./,
+    )
+  })
+
+  it("says why a tagged commit's change can't be shown", async () => {
+    const git = { profile: { commands: { 'ws-git': wsGit } } }
+    const ws = await store.open('main', git)
+    const ids: string[] = []
+    for (const text of 'abcd') {
+      await write(ws, text)
+      ids.push(await ws.index.commit(text))
+      if (text === 'b') await store.tags.add(ws, 'v1')
+    }
+    await store.expire(all)
+    const reader = await store.open('reader', git)
+    const [first, second] = ids.map((id) => id.slice(0, 7)) as [string, string]
+    const shown = await reader.terminal('ws-git show v1')
+    expect(shown.stdout).toContain(
+      `# what ${second} changed can't be read any more: the commit before it, ${first}, has expired\n# changed: /workspace/a.txt\n`,
+    )
+    expect((await reader.terminal('ws-git show v1:a.txt')).stdout).toBe('b')
+  })
+})

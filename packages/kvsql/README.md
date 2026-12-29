@@ -242,6 +242,10 @@ await db.close() // flushes first
   from being collected, so a checkpoint on an epoch since replaced keeps
   that epoch's snapshot and log, though not its branch, until it goes.
   Deleting a log deletes its checkpoints.
+- **Expiry:** a database is rebuilt from every commit of its log, so
+  never call kvgit's `repo.expire()` alone on a repository that holds
+  one: it removes what old entries held. `store.expire()` of
+  `@agex-ts/world` keeps logs and checkpoints whole.
 - **Restore.** `restore(id)` brings the database back to a checkpoint,
   everything written since gone, by moving the log forward, never by
   rewriting it. Within the current epoch, with no schema change since,

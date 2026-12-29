@@ -110,6 +110,9 @@ export interface TraceCommit {
   readonly added?: readonly string[]
   readonly modified?: readonly string[]
   readonly removed?: readonly string[]
+  /** What it changed can't be read any more (`store.expire`), so it
+   *  names no paths. */
+  readonly expired?: boolean
 }
 
 /**
@@ -282,7 +285,8 @@ export class NeutralTraces implements TraceSource {
   }
 }
 
-/** A commit from its corpus form (`{id, tool, added, modified, removed}`). */
+/** A commit from its corpus form (`{id, tool, added, modified, removed}`,
+ *  and `expired` when it is). */
 export function commitFromBody(data: unknown): TraceCommit {
   if (!isObject(data)) throw new WorldError(`a commit is an object, got ${shown(data)}`)
   const id = data.id
@@ -297,7 +301,11 @@ export function commitFromBody(data: unknown): TraceCommit {
     }
     paths[name] = value
   }
-  return { id, tool: strOrNull(data.tool, 'commit tool'), ...paths }
+  const expired = data.expired ?? false
+  if (typeof expired !== 'boolean') {
+    throw new WorldError(`commit expired: expected a boolean, got ${shown(expired)}`)
+  }
+  return { id, tool: strOrNull(data.tool, 'commit tool'), ...paths, ...(expired && { expired }) }
 }
 
 /** Whether a commit is where a fork starts its child's history: world
@@ -524,7 +532,8 @@ export interface TraceOptions {
   readonly harness: string
   /** By run id, the commits in each run's range that changed a file,
    *  oldest first (see {@link runRanges}); a run it doesn't name has no
-   *  known range, and its files read `-`. */
+   *  known range, and its files read `-`, as they do for a run with an
+   *  expired commit in its range. */
   readonly changes?: ReadonlyMap<string, readonly TraceCommit[]>
   /** A ref, printed as given: `index.md` marks the runs in `new` as
    *  new since it, with `+`. */
@@ -646,7 +655,7 @@ export class Trace {
   /** How many paths the run changed, or null if not known. */
   #filesChanged(run: TraceRun): number | null {
     const commits = this.changes.get(run.id)
-    if (commits === undefined) return null
+    if (commits === undefined || commits.some((c) => c.expired)) return null
     return new Set(commits.flatMap(commitPaths)).size
   }
 
@@ -755,17 +764,25 @@ export class Trace {
     ]
     if (commits === undefined) lines.push('Not known: this history holds no landing of the run.')
     else if (commits.length === 0) lines.push('None: the run changed no files.')
-    ;(commits ?? []).forEach((commit, k) => {
-      if (k) lines.push('')
-      lines.push(`## ${commit.id} ${commit.tool || '-'}`, '')
-      const marked: [string, string][] = [
-        ...(commit.added ?? []).map((p): [string, string] => [p, 'A']),
-        ...(commit.modified ?? []).map((p): [string, string] => [p, 'M']),
-        ...(commit.removed ?? []).map((p): [string, string] => [p, 'D']),
-      ]
-      marked.sort((a, b) => byCodePoint(a[0], b[0]) || byCodePoint(a[1], b[1]))
-      for (const [path, mark] of marked) lines.push(`- ${mark} ${path}`)
-    })
+    const gone = (commits ?? []).filter((c) => c.expired).length
+    if (gone > 0) {
+      lines.push(
+        `Not all known: ${gone} commit${gone === 1 ? '' : 's'} of the run can't be compared any more, since old files have expired.`,
+      )
+    }
+    ;(commits ?? [])
+      .filter((c) => !c.expired)
+      .forEach((commit, k) => {
+        if (k || gone > 0) lines.push('')
+        lines.push(`## ${commit.id} ${commit.tool || '-'}`, '')
+        const marked: [string, string][] = [
+          ...(commit.added ?? []).map((p): [string, string] => [p, 'A']),
+          ...(commit.modified ?? []).map((p): [string, string] => [p, 'M']),
+          ...(commit.removed ?? []).map((p): [string, string] => [p, 'D']),
+        ]
+        marked.sort((a, b) => byCodePoint(a[0], b[0]) || byCodePoint(a[1], b[1]))
+        for (const [path, mark] of marked) lines.push(`- ${mark} ${path}`)
+      })
     return `${lines.join('\n')}\n`
   }
 

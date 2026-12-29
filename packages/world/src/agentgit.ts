@@ -30,10 +30,12 @@ import {
   type Commit,
   type CommitInfo,
   ROOT_COMMIT,
+  type Repo,
   type Snapshot,
   type Worktree,
 } from '@agex-ts/kvgit'
-import { UnknownRefError, WorldError } from './errors'
+import { diffCommits, openCommit } from './commits'
+import { CommitExpiredError, UnknownRefError, WorldError } from './errors'
 import type { KeyReader, WorldFS } from './fs'
 import { FILE_PREFIX, GIT_KEY, VIEW_KEY, fileKey, metaKey } from './layout'
 import { dirname, resolve } from './path'
@@ -124,13 +126,15 @@ export function isBookkeepingCommit(info: CommitInfo | null): boolean {
 /**
  * The commit one commit's change is measured from: its parent in the
  * agent's graph for an agent commit (or, for its first, where its
- * session was forked, or nothing), else its first parent.
+ * session was forked, or nothing), else its first parent. Null too for
+ * an expired first commit, which no longer says where that was.
  */
-export async function changeBase(store: Store, entry: Commit): Promise<string | null> {
+export async function changeBase(repo: Repo<unknown>, entry: Commit): Promise<string | null> {
   if (!isAgentCommit(entry.info)) return entry.parents[0] ?? null
   const parent = virtualParents(entry.info)[0]
   if (parent !== undefined) return parent
-  const snapshot = await store.repo.snapshot({ commit: entry.hash })
+  if (entry.expired) return null
+  const snapshot = await repo.snapshot({ commit: entry.hash })
   return parseBlob(await snapshot.get(BLOB_KEY)).base
 }
 
@@ -426,7 +430,7 @@ export class WorkspaceIndex {
       return { modified: new Set(), added: new Set(), removed: new Set() }
     }
     const repo = this.#host.store.repo
-    const diff = ref === head ? null : await repo.diff(ref, head)
+    const diff = ref === head ? null : await diffCommits(repo, ref, head)
     const candidates = new Set<string>()
     for (const keys of diff === null ? [] : [diff.added, diff.removed, diff.modified]) {
       for (const k of keys)
@@ -434,7 +438,7 @@ export class WorkspaceIndex {
     }
     for (const k of pendingFiles) candidates.add(k.slice(FILE_PREFIX.length))
     const [then, now] = await Promise.all([
-      contents(await repo.snapshot({ commit: ref }), candidates),
+      contents(await openCommit(repo, ref), candidates),
       contents(reader, candidates),
     ])
     const modified = new Set<string>()
@@ -819,12 +823,12 @@ export class WorkspaceIndex {
   /** @internal The files of a commit (null: none), by path. */
   async filesAt(commit: string | null): Promise<Map<string, unknown>> {
     if (commit === null) return new Map()
-    return filesOf(await this.#host.store.repo.snapshot({ commit }))
+    return filesOf(await openCommit(this.#host.store.repo, commit))
   }
 
   /** @internal The paths of the files at a commit, none of them read. */
   async pathsAt(commit: string): Promise<Set<string>> {
-    return fileKeysAt(await this.#host.store.repo.snapshot({ commit }))
+    return fileKeysAt(await openCommit(this.#host.store.repo, commit))
   }
 
   /** @internal The live files, by path. */
@@ -893,6 +897,9 @@ export class WorkspaceIndex {
         if (had === undefined) throw new WorldError(`tag ${repr(name)} not found`)
         delete tags[name]
       } else {
+        if ((await this.#host.store.repo.getCommit(commit)).expired) {
+          throw new CommitExpiredError(commit)
+        }
         if (had !== undefined && !force) {
           throw new WorldError(`tag ${repr(name)} already exists — ws-git tag -f ${name} moves it.`)
         }
@@ -935,7 +942,7 @@ export class WorkspaceIndex {
     const changed = [...modified].filter((p) => !added.has(p)).sort()
     const live = await contents(wt, [...gone, ...changed])
     const pending = new Map([...gone, ...changed].map((p) => [p, live.get(p)] as const))
-    const targetTree = await repo.snapshot({ commit })
+    const targetTree = await openCommit(repo, commit)
     const target = await contents(targetTree, changed)
     const fs = this.#host.fs
     const next: GitState = {
@@ -1083,8 +1090,8 @@ export class WorkspaceIndex {
 /**
  * `ws.index.tags`: the names the agent gives its own commits. A name
  * in the agent's blob: it belongs to this session, a fork starts
- * without it and a merge doesn't bring it, and it pins nothing (the
- * session's history reaches every commit the agent made).
+ * without it and a merge doesn't bring it. The session's history reaches
+ * every commit the agent made, and `store.expire` spares those named.
  */
 export class WorkspaceIndexTags {
   readonly #index: WorkspaceIndex

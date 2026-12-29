@@ -14,7 +14,7 @@ import { NeutralTraces, Store, type Workspace, wsGit } from '../src/index'
 import { newKV } from './backends'
 
 interface Step {
-  readonly kind: 'run' | 'open' | 'write' | 'tag' | 'delete' | 'converse'
+  readonly kind: 'run' | 'open' | 'write' | 'tag' | 'delete' | 'converse' | 'expire'
   readonly session: string
   readonly command?: string
   readonly stdout?: string
@@ -165,6 +165,8 @@ async function replay(script: Script): Promise<Map<string, string>> {
           step.title === undefined ? {} : { info: { title: step.title } },
         )
         await names.learn(store)
+      } else if (step.kind === 'expire') {
+        await store.expire({ olderThan: 0, minAge: 0 })
       } else {
         await sessions.get(step.session)?.close()
         sessions.delete(step.session)

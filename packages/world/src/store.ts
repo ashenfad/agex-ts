@@ -66,14 +66,17 @@ export class Store {
    *  full images a run record refers to (see `media.ts`). */
   readonly media: MediaStore
   readonly #kv: KVStore
+  readonly #now: () => number
 
   private constructor(
     kv: KVStore,
     repo: Repo<unknown>,
     traces: ReadonlyMap<string, TraceSource>,
     media: MediaStore,
+    now: () => number,
   ) {
     this.#kv = kv
+    this.#now = now
     this.repo = repo
     this.tags = new StoreTags(this)
     this.traces = traces
@@ -81,14 +84,15 @@ export class Store {
   }
 
   static async open(kv: KVStore, opts: StoreOptions = {}): Promise<Store> {
+    const now = opts.now ?? (() => Date.now() / 1000)
     const repo = await Repo.open<unknown>(kv, {
       codec: 'cbor',
       mergeFns: WORLD_MERGE_FNS,
       mergePrefixes: WORLD_MERGE_PREFIXES,
-      ...(opts.now !== undefined && { now: opts.now }),
+      now,
     })
-    const media = new MediaStore(kv, opts.now)
-    return new Store(kv, repo, new Map(Object.entries(opts.traces ?? {})), media)
+    const media = new MediaStore(kv, now)
+    return new Store(kv, repo, new Map(Object.entries(opts.traces ?? {})), media, now)
   }
 
   /**
@@ -331,7 +335,8 @@ export class Store {
    *   them would merge from;
    * - what `ws-git` points at in each session: its tags, its last commit
    *   and the one before it, where a fork began (stashes included), and
-   *   where `merge --abort` goes back to;
+   *   where `merge --abort` goes back to. The same for every state that
+   *   stays, so restoring one leaves `ws-git` working;
    * - where a delegate was forked and what it last answered from, until
    *   its branch is swept;
    * - the whole history of every branch that isn't a session's, such as
@@ -372,7 +377,9 @@ export class Store {
       if (commit !== null) held.add(commit)
     }
     const sessions = await this.sessions()
-    for (const commit of await pointedAt(this.repo, this.#kv, sessions)) held.add(commit)
+    const cutoff = this.#now() - olderThan
+    const pointed = await pointedAt(this.repo, this.#kv, sessions, cutoff, held)
+    for (const commit of pointed) held.add(commit)
     for (const commit of await othersHistory(this.repo, new Set(sessions))) held.add(commit)
     return this.repo.expire({ olderThan, keep: held, minAge })
   }

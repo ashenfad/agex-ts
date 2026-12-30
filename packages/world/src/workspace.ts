@@ -805,6 +805,39 @@ export class Workspace {
     return { ...rest, commit, artifacts, uiNotes: notes, cwd: ended }
   }
 
+  /**
+   * @internal Run `fn` as one call of an embedder's tool, which commits
+   * as `{tool}` when it changed anything, whether or not it throws. It
+   * gets this workspace as part of the call, and a signal that a kill of
+   * its row or `interrupt()` aborts.
+   */
+  async _toolCall<T>(
+    tool: string,
+    fn: (ws: Workspace, signal: AbortSignal) => Promise<T>,
+    opts: CallMark = {},
+  ): Promise<T> {
+    return this.#queue.run(
+      async () =>
+        this.#marked(opts, async () => {
+          this.#checkOpen()
+          const token = this.#queue.active
+          const controller = new AbortController()
+          this.#shells.add(controller)
+          try {
+            const signals = opts.signal ? [controller.signal, opts.signal] : [controller.signal]
+            return await fn(
+              this.#asPartOf(() => token),
+              AbortSignal.any(signals),
+            )
+          } finally {
+            this.#shells.delete(controller)
+            if (this.#wt !== null) await this.autoCommit({ tool })
+          }
+        }),
+      this.#reentry,
+    )
+  }
+
   /** @internal Have the handler module at `path` answer a request, in a
    *  worker of its own that `signal` stops. */
   async _respond(

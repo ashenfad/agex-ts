@@ -918,6 +918,34 @@ describe("a host's own tool that writes", () => {
     await ws.close()
   })
 
+  it('is stopped with the code it runs', async () => {
+    const { ws } = await open()
+    const table = new CallTable({ inbox: new Inbox() })
+    ws.attachCalls(table)
+    let begun!: () => void
+    const runs: Work = async (on) => {
+      const code = on.runCode('await new Promise((r) => setTimeout(r, 20_000))')
+      begun()
+      return (await code).error?.name
+    }
+    const stops = [() => ws.interrupt(), () => table.kill('t2'), () => table.kill('t3')]
+    for (const [i, stop] of stops.entries()) {
+      const started = new Promise<void>((resolve) => {
+        begun = resolve
+      })
+      const calls = i === 2 ? 'fork' : 'in-place'
+      const [tool] = worldTools(ws, { calls, extra: [writing(runs)] }).slice(-1)
+      const running = tool?.call({ code: 'x' })
+      await started
+      await sleep(300)
+      const since = Date.now()
+      await stop()
+      expect((await running)?.text).toContain('CancelledError')
+      expect(Date.now() - since).toBeLessThan(3000)
+    }
+    await ws.close()
+  })
+
   it('needs a summary, since its calls are recorded', async () => {
     const { ws } = await open()
     const { summary: _none, ...tool } = writing(change)

@@ -29,6 +29,7 @@ import {
   type HandlerResponse,
   type Host2Worker,
   type Image,
+  MAX_SCRIPT_OUTPUT,
   type SerializedError,
   type Worker2Host,
   serializeError,
@@ -55,7 +56,8 @@ export interface KernelOutput {
   /** A top-level `return`'s value, shown as text; null for none. */
   readonly value: string | null
   readonly error: SerializedError | null
-  /** stdout or stderr was cut to `maxObservation`. */
+  /** stdout or stderr was cut to `maxObservation`, or a script's to
+   *  {@link MAX_SCRIPT_OUTPUT}. */
   readonly truncated: boolean
   /** Seconds the run took. */
   readonly duration: number
@@ -138,11 +140,13 @@ export class Kernel {
 
   async run(code: string, ctx: RunContext): Promise<KernelOutput> {
     const started = performance.now()
+    const limit = ctx.script
+      ? MAX_SCRIPT_OUTPUT
+      : (ctx.settings.maxObservation ?? DEFAULT_MAX_OBSERVATION)
     const finish = (
       out: Omit<KernelOutput, 'duration' | 'truncated' | 'ui'>,
       ui: UiHarvest | null = null,
-    ): KernelOutput =>
-      this.#render({ ...out, ui }, started, ctx.settings.maxObservation ?? DEFAULT_MAX_OBSERVATION)
+    ): KernelOutput => this.#render({ ...out, ui }, started, limit)
     const failed = (e: unknown, error = userStack(serializeError(e), 0)) =>
       finish({ stdout: '', stderr: '', images: [], value: null, error })
 
@@ -175,7 +179,7 @@ export class Kernel {
     const runId = this.#nextRun++
     const codeLines = prepared.code.split('\n').length
     const timeout = this.#settings.timeout ?? DEFAULT_TIMEOUT
-    const output = new Collected(ctx.settings.maxObservation ?? DEFAULT_MAX_OBSERVATION)
+    const output = new Collected(limit)
     const answering = new Set<Promise<void>>()
 
     return new Promise<KernelOutput>((resolve) => {
@@ -206,7 +210,8 @@ export class Kernel {
               },
               ui,
             ),
-            ...(output.truncated && { truncated: true }),
+            // A script's images go nowhere, so leaving some out cuts nothing.
+            ...((output.truncated || (output.leftImages && !ctx.script)) && { truncated: true }),
             ...(response !== undefined && { response }),
           }),
         )
@@ -576,7 +581,10 @@ export const MAX_IMAGES = 16
  */
 class Collected {
   readonly images: Image[] = []
+  /** Text was cut. */
   truncated = false
+  /** Images were left out. */
+  leftImages = false
   readonly #limit: number
   readonly #streams = {
     stdout: { parts: [] as string[], size: 0 },
@@ -591,7 +599,7 @@ class Collected {
     if (part.type === 'image') {
       if (this.images.length < MAX_IMAGES)
         this.images.push({ format: part.format, data: part.data })
-      else this.truncated = true
+      else this.leftImages = true
       return
     }
     const stream = this.#streams[part.stream]

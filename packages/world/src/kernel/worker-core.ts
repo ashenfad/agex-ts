@@ -36,6 +36,7 @@ import {
   type Host2Worker,
   type Image,
   MAX_RESPONSE,
+  MAX_SCRIPT_OUTPUT,
   type Worker2Host,
   serializeError,
 } from './messages'
@@ -156,17 +157,15 @@ function cloneError(e: unknown, what: string): Error {
 
 // ---------- console ----------
 
-/** The longest any one console argument prints, in characters. */
+/** The longest any one console argument prints, in characters. A
+ *  script's prints whole, so one value longer than the script may print
+ *  in all still passes the host's limit, and fails it. */
 const MAX_ARG_CHARS = 50_000
 
-function cap(s: string): string {
-  return s.length > MAX_ARG_CHARS
-    ? `${s.slice(0, MAX_ARG_CHARS)}…(truncated, original ${s.length} chars)`
-    : s
-}
-
 /** A value as console output shows it. */
-export function show(v: unknown): string {
+export function show(v: unknown, longest = MAX_ARG_CHARS): string {
+  const cap = (s: string): string =>
+    s.length > longest ? `${s.slice(0, longest)}…(truncated, original ${s.length} chars)` : s
   if (v === null) return 'null'
   if (v === undefined) return 'undefined'
   const t = typeof v
@@ -186,12 +185,16 @@ export function show(v: unknown): string {
   }
 }
 
-function makeConsole(runId: number): Console {
+function makeConsole(runId: number, longest?: number): Console {
   const emit = (stream: 'stdout' | 'stderr', args: unknown[]): void => {
     const buf: unknown[] = []
     const flush = (): void => {
       if (buf.length === 0) return
-      post({ type: 'output', runId, part: { type: 'text', stream, text: buf.map(show).join(' ') } })
+      post({
+        type: 'output',
+        runId,
+        part: { type: 'text', stream, text: buf.map((v) => show(v, longest)).join(' ') },
+      })
       buf.length = 0
     }
     for (const a of args) {
@@ -434,7 +437,7 @@ async function run(msg: RunMessage): Promise<void> {
     const fs = wrapAgentFs(bridge.stub('fs', FS_METHODS) as Parameters<typeof wrapAgentFs>[0])
     const cache = msg.hasCache ? bridge.stub('cache', CACHE_METHODS) : undefined
     const env = Object.freeze({ ...msg.env })
-    const runConsole = makeConsole(msg.runId)
+    const runConsole = makeConsole(msg.runId, msg.script && MAX_SCRIPT_OUTPUT)
     const bindings: Record<string, unknown> = {
       fs,
       cache,

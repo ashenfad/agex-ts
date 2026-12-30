@@ -810,3 +810,118 @@ describe('a result made elsewhere, published as a call’s', () => {
     await ws.close()
   })
 })
+
+describe("a host's own tool that writes", () => {
+  type Work = (ws: Workspace, signal: AbortSignal) => Promise<unknown>
+
+  const writing = (work: Work): Tool => ({
+    name: 'run_other',
+    description: 'Runs other code.',
+    parameters: { type: 'object', properties: { code: { type: 'string' } } },
+    summary: (args) => String(args.code),
+    writes: true,
+    async call(_args, opts = {}) {
+      const value = await work(opts.ws as Workspace, opts.signal as AbortSignal)
+      return { text: String(value), images: [], isError: false }
+    },
+  })
+
+  /** Two files by two ways and a cache entry, as one call. */
+  const change: Work = async (ws) => {
+    await ws.files.fs.write('/workspace/a.txt', enc.encode('a'))
+    ws.cache.set('n', { total: 3 })
+    await ws.terminal('echo b > b.txt')
+    return ws.session
+  }
+
+  const stopped = (signal: AbortSignal) =>
+    new Promise((_resolve, reject) => {
+      signal.throwIfAborted()
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+
+  it('works on a scratch session, and its change lands as one commit of its own', async () => {
+    const { store, ws } = await open()
+    const [tool] = worldTools(ws, { calls: 'fork', extra: [writing(change)] }).slice(-1)
+    const before = (await ws.log()).length
+    const out = await tool?.call({ code: 'x' })
+    expect(out?.text).toMatch(/^s\.call-/)
+    expect(await ws.files.readText('a.txt')).toBe('a')
+    expect(await ws.files.readText('b.txt')).toBe('b\n')
+    expect(await ws.cache.get('n')).toEqual({ total: 3 })
+    const log = await ws.log()
+    expect(log.length).toBe(before + 1)
+    expect(log[0]?.info?.tool).toBe('run_other')
+    expect(await scratches(store)).toEqual([])
+    await ws.close()
+  })
+
+  it('works on the session itself with calls in place, where an interrupt stops it', async () => {
+    const { ws } = await open()
+    let begun!: () => void
+    const started = new Promise<void>((resolve) => {
+      begun = resolve
+    })
+    let work: Work = async (on) => {
+      on.cache.set('n', 1)
+      return on.session
+    }
+    const [tool] = worldTools(ws, { extra: [writing((on, signal) => work(on, signal))] }).slice(-1)
+    expect((await tool?.call({ code: 'x' }))?.text).toBe('s')
+    expect((await ws.log({ limit: 1 }))[0]?.info?.tool).toBe('run_other')
+
+    // What it wrote before it was stopped is kept, as run_ts's is.
+    work = async (on, signal) => {
+      await on.files.fs.write('/workspace/c.txt', enc.encode('c'))
+      begun()
+      return stopped(signal)
+    }
+    const running = tool?.call({ code: 'x' })
+    await started
+    expect(ws.interrupt()).toBe(true)
+    await expect(running).rejects.toThrow()
+    expect(ws.uncommitted).toBe(false)
+    expect(await ws.files.readText('c.txt')).toBe('c')
+    await ws.close()
+  })
+
+  it('comes back early once the person speaks, outlives its turn, and is stopped by its row', async () => {
+    const { store, ws } = await open({ profile: { commands: { 'ws-ps': wsPs } } })
+    const inbox = new Inbox()
+    const table = new CallTable({ inbox })
+    ws.attachCalls(table)
+    let begun!: () => void
+    const started = new Promise<void>((resolve) => {
+      begun = resolve
+    })
+    const waits: Work = async (on, signal) => {
+      await on.files.fs.write('/workspace/a.txt', enc.encode('a'))
+      begun()
+      return stopped(signal)
+    }
+    const set = new Toolset(ws, { calls: 'fork', detach: GRACE, inbox, extra: [writing(waits)] })
+    const tool = set.tools.at(-1)
+    expect(tool?.description).toBe(`Runs other code.${detachNote({ wsps: true })}`)
+    const turn = new AbortController()
+    const out = tool?.call({ code: 'x' }, { signal: turn.signal })
+    await started
+    await inbox.put('look at this')
+    expect((await out)?.text).toMatch(/^\[call t1 \(run_other: x\) is still running/)
+    turn.abort()
+    await sleep(20)
+    expect((await table.get('t1')).state).toBe('running')
+    expect(await table.kill('t1')).toBe(true)
+    await set.settle()
+    expect((await table.get('t1')).state).toBe('killed')
+    expect(await ws.files.exists('a.txt')).toBe(false)
+    expect(await scratches(store)).toEqual([])
+    await ws.close()
+  })
+
+  it('needs a summary, since its calls are recorded', async () => {
+    const { ws } = await open()
+    const { summary: _none, ...tool } = writing(change)
+    expect(() => new Toolset(ws, { extra: [tool] })).toThrow(/needs a summary/)
+    await ws.close()
+  })
+})

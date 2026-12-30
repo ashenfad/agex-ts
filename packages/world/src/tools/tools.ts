@@ -17,7 +17,8 @@
  * **Detaching.** With `detach` (and an inbox), a call that holds no
  * workspace listens to the inbox while it runs: a call of an embedder's
  * tool that says so ({@link Tool.detachable}), and, with `calls: 'fork'`,
- * a `terminal` or `run_ts` call on a scratch session, which holds the
+ * a `terminal` or `run_ts` call on a scratch session (or one of an
+ * embedder's tool that {@link Tool.writes}), which holds the
  * workspace only to start and to land. Once a note from the person the
  * agent works for (a `principal` note) has waited a grace window
  * ({@link DETACH_GRACE}), the call returns a stand-in that says it
@@ -117,6 +118,16 @@ export interface Tool {
    * runs on. Its description then says so.
    */
   readonly detachable?: boolean
+  /**
+   * Its calls work on the session's files or cache, as `run_ts`'s do
+   * (code in another language, say). A {@link Toolset} hands each one the
+   * workspace to work on ({@link CallOptions.ws}) and runs it where
+   * `terminal` and `run_ts` calls run ({@link ToolOptions.calls}): in
+   * place, or on a scratch session, landed when it ends, from where it
+   * can come back still running. Either way, what it changed is one
+   * commit under the tool's name. It needs a {@link summary}.
+   */
+  readonly writes?: boolean
 }
 
 /** What a harness hands a tool call beside its arguments. */
@@ -125,6 +136,11 @@ export interface CallOptions {
    *  outside the workspace (a delegate, say) stops waiting. Code and
    *  commands are stopped through the workspace (`ws.interrupt()`). */
   readonly signal?: AbortSignal
+  /** From a {@link Toolset}, for a tool that {@link Tool.writes}: the
+   *  workspace this call works on, which may be a scratch session's. It
+   *  is part of the call, so its own methods don't wait for the call to
+   *  end. One that commits (`terminal`, say) does so there and then. */
+  readonly ws?: Workspace
   /** From a {@link Toolset}: what ends a wait on a delegate early (a
    *  `sessions` ask with `wait`), the toolset's own rule, for an
    *  embedder's tool that asks as the world's `sessions` does. */
@@ -534,6 +550,7 @@ export class Toolset {
       until: (signal) => this.#waitStop(signal),
       wakes: this.wakes,
     })
+    if (tool.writes === true) return this.#writing(tool, given)
     if (summary === undefined) {
       return {
         name: tool.name,
@@ -567,6 +584,48 @@ export class Toolset {
           },
           detaches ? { turn: opts.signal } : null,
         ),
+    }
+  }
+
+  /** An embedder's tool that works on the session, run as `run_ts` is. */
+  #writing(tool: Tool, given: (opts: CallOptions) => CallOptions): Tool {
+    const summary = tool.summary
+    if (summary === undefined)
+      throw new TypeError(
+        `the tool '${tool.name}' writes, so it needs a summary: calls are recorded`,
+      )
+    const toolset = this
+    return {
+      name: tool.name,
+      get description() {
+        return tool.description + toolset.#forkedDetachNote
+      },
+      parameters: tool.parameters,
+      summary: (args) => summary.call(tool, args),
+      writes: true,
+      call: (args, opts = {}) => {
+        const command = summary.call(tool, args ?? {})
+        const holds = this.#forks(tool.name, command)
+        return this.#record(
+          tool.name,
+          command,
+          holds,
+          (recorded, on) => {
+            // One on a scratch session can outlive its turn: only its row
+            // stops it.
+            const turn = holds === 'fork' ? undefined : opts.signal
+            return on._toolCall(
+              tool.name,
+              (ws, stop) => {
+                const signal = turn === undefined ? stop : AbortSignal.any([turn, stop])
+                return tool.call(args, { ...given(opts), signal, ws })
+              },
+              mark(recorded),
+            )
+          },
+          holds === 'fork' ? { turn: opts.signal } : null,
+        )
+      },
     }
   }
 
@@ -668,7 +727,7 @@ export class Toolset {
   /** Whether a call of `tool` running `command` runs on a scratch
    *  session: with `calls: 'fork'`, unless the workspace can't fork, or
    *  the command is the agent's git, which runs on the session itself. */
-  #forks(tool: 'terminal' | 'run_ts', command: string): Holds {
+  #forks(tool: string, command: string): Holds {
     if (this.calls !== 'fork' || unforkable(this.ws) !== null) return 'workspace'
     if (
       tool === 'terminal' &&

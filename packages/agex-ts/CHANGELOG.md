@@ -1,5 +1,12 @@
 # agex-ts
 
+## 0.26.2
+
+### Patch Changes
+
+- Updated dependencies [f67cefe]
+  - @agex-ts/world@0.23.0
+
 ## 0.26.1
 
 ### Patch Changes

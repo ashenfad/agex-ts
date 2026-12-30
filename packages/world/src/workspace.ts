@@ -993,11 +993,11 @@ export class Workspace {
    */
   interrupt(opts: CallMark = {}): boolean {
     if (opts.call !== undefined && opts.call !== this.#callId) return false
-    if (this.#shells.size > 0) {
-      for (const shell of this.#shells) shell.abort()
-      return true
-    }
-    return this.#kernel?.interrupt() ?? false
+    const calls = this.#shells.size > 0
+    for (const shell of this.#shells) shell.abort()
+    // A command or a host's tool can be running code there as part of its call.
+    const code = this.#kernel?.interrupt() ?? false
+    return calls || code
   }
 
   // ---------- turns ----------

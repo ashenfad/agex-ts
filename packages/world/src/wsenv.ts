@@ -222,6 +222,7 @@ export function environmentCommand(
               hostObjects: opts.hostObjects({ runner, scope }),
               runTs: opts.runTs,
               signal: stop,
+              _whole: true, // the outer shell pipes it on, or cuts it
             })
             stdout.write(out.stdout)
             return { exitCode: out.exitCode, stderr: out.stderr }

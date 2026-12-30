@@ -1,5 +1,6 @@
 import type { CommandHandler } from '@agex-ts/termish'
 import type { KernelOutput, ScriptInput } from './kernel/kernel'
+import { MAX_SCRIPT_OUTPUT } from './kernel/messages'
 import { dirname, resolve } from './path'
 
 /** Source travels separately
@@ -40,9 +41,16 @@ echo hello | run-ts -e 'console.log(argv[0], stdin.trim())' greeting
     const out = await evaluate(code, cwd, { base, stdin: input, argv: rest, signal })
     stdout.write(out.stdout)
     if (signal.aborted) return { exitCode: 130, stderr: 'cancelled' }
+    // Never a quiet cut: what reads this next can't tell part of a table
+    // from all of it.
+    const cut = out.truncated
+      ? `printed more than ${MAX_SCRIPT_OUTPUT.toLocaleString('en')} characters, so its output is incomplete. Write large results with fs.write`
+      : null
     if (out.error !== null) {
-      return { exitCode: 1, stderr: out.stderr + (out.error.message || out.error.name) }
+      const failed = out.error.message || out.error.name
+      return { exitCode: 1, stderr: out.stderr + failed + (cut === null ? '' : `\n${cut}`) }
     }
+    if (cut !== null) return { exitCode: 1, stderr: out.stderr + cut }
     // A script's worker validates the return before rendering it.
     return { exitCode: Number(out.value), stderr: out.stderr }
   }

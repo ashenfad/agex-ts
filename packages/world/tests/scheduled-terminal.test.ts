@@ -172,7 +172,7 @@ describe('scheduled terminal', () => {
     expect(await view.files.exists('forbidden')).toBe(false)
   })
 
-  it('enforces the kernel timeout and the output limit', async () => {
+  it('enforces the kernel timeout, and cuts output only where it is read', async () => {
     const { ws } = await open({ code: { timeout: 0.5, maxObservation: 32 } })
     expect(await ws.terminal("run-ts -e 'while(true) {}'", scheduled)).toMatchObject({
       exitCode: 1,
@@ -180,7 +180,73 @@ describe('scheduled terminal', () => {
     })
     expect(
       await ws.terminal(`run-ts -e 'console.log("a".repeat(100))' | head -c 2`, scheduled),
-    ).toMatchObject({ exitCode: 0, stdout: 'aa', truncated: true })
+    ).toMatchObject({ exitCode: 0, stdout: 'aa', truncated: false })
+    expect(await ws.terminal(`run-ts -e 'console.log("a".repeat(100))'`, scheduled)).toMatchObject({
+      exitCode: 0,
+      stdout: 'a'.repeat(32),
+      truncated: true,
+    })
+  })
+
+  describe('gives a pipe or a file the whole output', () => {
+    const LINES = 50_000
+    const print = `run-ts -e 'for (let i = 1; i <= ${LINES}; i++) console.log(i)'`
+    const warn = `run-ts -e 'for (let i = 1; i <= ${LINES}; i++) console.error(i)'`
+    it.each([
+      ['a pipe', `${print} | wc -l`],
+      ['a file', `${print} > out.txt; cat out.txt | wc -l`],
+      ['an appended file', `${print} >> out.txt; cat out.txt | wc -l`],
+      ['another script', `${print} | run-ts -e 'console.log(stdin.trim().split("\\n").length)'`],
+      ['a substitution', `echo "$(${print})" | wc -l`],
+      ['stderr to a file', `${warn} 2> err.txt; cat err.txt | wc -l`],
+      ['stderr to a pipe', `${warn} 2>&1 | wc -l`],
+    ])('%s', async (_, command) => {
+      const { ws } = await open()
+      const out = await ws.terminal(command, scheduled)
+      expect(out).toMatchObject({ exitCode: 0, stderr: '', truncated: false })
+      expect(out.stdout.trim()).toBe(String(LINES))
+    })
+  })
+
+  it('fails a script that prints more than a pipe may hold', async () => {
+    const { ws } = await open()
+    const big = (n: number) =>
+      `run-ts -e 'const mb = "a".repeat(999_999); for (let i = 0; i < ${n}; i++) console.log(mb)'`
+    expect(await ws.terminal(`${big(31)} | wc -c`, { runTs: true })).toMatchObject({
+      exitCode: 0,
+      stdout: expect.stringContaining('31000000'),
+    })
+    for (const command of [`${big(33)} | wc -c`, `${big(33)} > out.txt && echo fine`]) {
+      const out = await ws.terminal(command, { runTs: true })
+      expect(out.exitCode).toBe(1)
+      expect(out.stderr).toMatch(/^run-ts: printed more than 32,000,000 characters/)
+      expect(out.stdout).not.toContain('fine')
+    }
+  })
+
+  it('prints one long value whole', async () => {
+    const { ws } = await open()
+    const rows = '[...Array(20_000).keys()].map((n) => ({ n, name: "row " + n }))'
+    const read = 'const rows = JSON.parse(stdin); console.log(rows.length, rows.at(-1).name)'
+    for (const value of [rows, `JSON.stringify(${rows})`]) {
+      const out = await ws.terminal(`run-ts -e 'console.log(${value})' | run-ts -e '${read}'`, {
+        runTs: true,
+      })
+      expect(out).toMatchObject({ exitCode: 0, stdout: '20000 row 19999\n' })
+    }
+    const over = await ws.terminal(`run-ts -e 'console.log("a".repeat(33e6))' | wc -c`, {
+      runTs: true,
+    })
+    expect(over).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('32,000,000') })
+  })
+
+  it('counts no image a script showed as cut output', async () => {
+    const { ws } = await open()
+    const png = 'data:image/png;base64,iVBORw0KGgo='
+    const command = `run-ts -e 'for (let i = 0; i < 20; i++) console.log("${png}"); console.log("done")'`
+    const out = await ws.terminal(command, { runTs: true })
+    expect(out).toMatchObject({ exitCode: 0, truncated: false })
+    expect(out.stdout).toContain('done')
   })
 
   it.each(['interrupt', 'signal'])(

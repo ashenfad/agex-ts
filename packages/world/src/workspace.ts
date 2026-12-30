@@ -240,6 +240,8 @@ export interface TerminalOptions extends ExecOptions {
   readonly runTs?: boolean
   /** Enable both run-ts and pipefail for a schedule. */
   readonly scheduled?: boolean
+  /** @internal Give the output whole, for a shell that passes it on. */
+  readonly _whole?: boolean
 }
 
 export interface CodeResult {
@@ -1130,6 +1132,7 @@ export class Workspace {
       signal,
       commands: extra,
       hostObjects,
+      _whole: whole = false,
     }: TerminalOptions,
   ): Promise<TerminalResult> {
     this.#checkOpen()
@@ -1157,7 +1160,6 @@ export class Workspace {
     let stdout = ''
     let stderr = ''
     let exitCode = 0
-    let truncated = false
     if ((scheduled || scripts) && !commands.has('run-ts')) {
       commands = new Map(commands)
       commands.set(
@@ -1166,9 +1168,7 @@ export class Workspace {
           const fs = await this.#enterCwd(cwd)
           if (typeof fs === 'string') throw new TerminalError(fs)
           try {
-            const out = await this.#evaluate(code, fs, script, hostObjects)
-            truncated ||= out.truncated
-            return out
+            return await this.#evaluate(code, fs, script, hostObjects)
           } finally {
             await this.#leaveCwd(fs)
           }
@@ -1206,8 +1206,11 @@ export class Workspace {
       if (this.#shells.size === 0) this.#shellCall = null
     }
     const ended = await this.#leaveCwd(entered)
-    const limit = this.#settings.profile.code?.maxObservation ?? DEFAULT_MAX_OBSERVATION
-    const cut = truncated || stdout.length > limit || stderr.length > limit
+    // Cut for whoever reads it here, once the script is done with it.
+    const limit = whole
+      ? Number.POSITIVE_INFINITY
+      : (this.#settings.profile.code?.maxObservation ?? DEFAULT_MAX_OBSERVATION)
+    const cut = stdout.length > limit || stderr.length > limit
     const commit = this.#wt === null ? null : await this.autoCommit({ tool: 'terminal' })
     return {
       stdout: stdout.slice(0, limit),

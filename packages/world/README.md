@@ -166,8 +166,10 @@ const result = await ws.terminal('echo blue | run-ts check.ts red 2>&1 | cat', {
   or returning an invalid status exits 1 with a diagnostic on stderr.
 - Each command starts a fresh kernel worker using the workspace's
   filesystem, cache, host objects, variables and import policy. It uses
-  the kernel timeout and output limits even inside a pipe. The terminal
-  owns the commit. UI artifacts and images are outside this text bridge.
+  the kernel timeout even inside a pipe. A pipe or a file gets everything
+  the script prints, and only what `terminal` returns is cut to
+  `maxObservation`. Printing more than 32 million characters fails the
+  script. The terminal owns the commit. UI artifacts and images are outside this text bridge.
   `ws.interrupt()` or aborting the call's signal stops a
   running script with status 130.
 

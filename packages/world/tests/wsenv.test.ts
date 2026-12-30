@@ -151,6 +151,12 @@ for (const mode of ['in-place', 'fork'] as const) {
       expect(await home.files.exists('made.txt')).toBe(false)
     })
 
+    it('passes on everything a command prints', async () => {
+      const print = `run-ts -e 'for (let i = 0; i < 50000; i++) console.log(i)'`
+      expect((await sh(`ws-env run ${print} | wc -l`)).text.trim()).toBe('50000')
+      expect((await sh(`ws-env run ${print}`)).text).toContain('[output truncated]')
+    })
+
     it('says how sh is used, and leaves a host its own', async () => {
       for (const args of ['', '-c', '-x steps.sh', '-c true more']) {
         expect((await sh(`ws-env run sh ${args}`)).text, args).toContain("sh takes -c 'COMMANDS'")

@@ -9,6 +9,12 @@
 
 import type { UiHarvest } from './ui-values'
 
+/** The most characters a script may print to stdout, or to stderr. Its
+ *  output goes on to a pipe or a file, so it's never cut to what an
+ *  agent reads: this only bounds what the host holds, and a script that
+ *  passes it fails. */
+export const MAX_SCRIPT_OUTPUT = 32_000_000
+
 /** An error as it crosses the worker boundary. */
 export interface SerializedError {
   readonly name: string

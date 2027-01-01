@@ -489,13 +489,13 @@ describe('the tools', () => {
       '[error]\nFsError: No such file or directory: nope.txt (resolved to /workspace/nope.txt; cwd /workspace)\n    at line 1',
     )
     const required = await run.call({ code: "const _ = require('lodash')" })
-    expect(required.text).toMatch(/\[hint: code here is an ES module body/)
+    expect(required.text).toMatch(/\[hint: use import instead of require/)
     const pkg = await run.call({ code: "import _ from 'lodash'" })
     expect(pkg.text).toMatch(/\[hint: packages are not available here/)
     await ws.files.write('reads.ts', "export const read = () => fs.read('lib.ts')\n")
     const unbound = await run.call({ code: "import { read } from './reads'\nawait read()" })
     expect(unbound.text).toMatch(
-      /ReferenceError: fs is not defined[\s\S]*\[hint: a module imports fs, cache and env from 'host'/,
+      /ReferenceError: fs is not defined[\s\S]*\[hint: a module needs import \{ fs, env \} from 'host'/,
     )
     await ws.close()
   })
@@ -510,6 +510,39 @@ describe('the tools', () => {
 })
 
 describe('descriptions', () => {
+  it('runs the suggested search and reads just the matching range', async () => {
+    const ws = await open()
+    const terminal = tool(worldTools(ws), 'terminal')
+    const command = "grep -rn 'name' src --include='*.ts' --include='*.js'"
+    expect(terminal.description).toContain(command)
+    for (const ext of ['ts', 'js', 'md'])
+      await ws.files.write(`src/a.${ext}`, 'before\nname\nafter\n')
+    const result = await terminal.call({ command })
+    expect(result.text.split('\n').sort()).toEqual(['src/a.js:2:name', 'src/a.ts:2:name'])
+    expect((await terminal.call({ command: "sed -n '2,2p' src/a.ts" })).text).toBe('name')
+    await ws.close()
+  })
+
+  it('teaches a module check that works without a cache', async () => {
+    const store = await Store.open(await newKV())
+    const ws = await store.open('s', {
+      cache: false,
+      profile: { code: { worker: { target: 'node', url: WORKER } } },
+    })
+    const run = tool(worldTools(ws), 'run_ts')
+    expect(run.description).not.toContain('cache')
+    await ws.files.write(
+      'lib/stats.ts',
+      'export const summarize = (xs: number[]) => ({ count: xs.length })',
+    )
+    const check = "if (summarize([2]).count !== 1) throw new Error('wrong count')"
+    expect(run.description).toContain(check)
+    const code = `import { summarize } from './lib/stats.ts'\n${check}`
+    expect((await run.call({ code })).isError).toBe(false)
+    expect((await run.call({ code: code.replace('[2]', '[]') })).isError).toBe(true)
+    await ws.close()
+  })
+
   it('name what the world grants', async () => {
     const ws = await open({
       variables: { API_URL: 'u' },
@@ -532,12 +565,11 @@ describe('descriptions', () => {
     const code = tool(list, 'run_ts').description
     expect(code).toContain('host objects available by name: db')
     expect(code).toContain("import { db } from 'host'")
-    expect(code).toContain(
-      "gets `fs`, `env` and `cache` from\n  'host' (`import { fs, env } from 'host'`)",
-    )
+    expect(code).toContain("import { fs, env } from 'host'")
+    expect(code).toContain("import { cache } from 'host'")
     expect(code).toContain('env.API_URL')
     expect(code).toContain('packages: import them by name')
-    expect(code).toContain('stops after 12s')
+    expect(code).toContain('Code budget per call: 12s')
     expect(code).toContain("secret('TOKEN')")
     expect(code.endsWith('CODE PRIMER.')).toBe(true)
     const instructions = await toolInstructions(ws)
@@ -545,7 +577,8 @@ describe('descriptions', () => {
     expect(instructions).toContain('Wait for terminal and run_ts results')
     expect(terminal).toContain('Batch independent commands')
     expect(terminal).toContain('focused search')
-    expect(terminal).toContain('After a fold')
+    expect(instructions).toContain('They run in order')
+    expect(tool(list, 'file_edit').description).toContain('Check each result')
     for (const text of [instructions, terminal, code]) {
       expect(text).not.toMatch(/call per turn/i)
     }

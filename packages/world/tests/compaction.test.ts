@@ -225,6 +225,7 @@ describe('the texts', () => {
     const text = summaryMessage('we built a game')
     expect(text.endsWith('we built a game')).toBe(true)
     expect(text).toContain('The person still sees the whole conversation')
+    expect(text).toContain('Verify details you rely on against their current contents')
   })
 
   it('recognises marked ids', () => {

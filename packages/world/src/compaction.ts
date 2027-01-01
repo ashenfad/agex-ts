@@ -278,7 +278,7 @@ export function summaryRequest(
 
 /** What the model is sent in place of the turns a fold covers. */
 export function summaryMessage(summary: string): string {
-  return `[The conversation before this point was compacted to fit the context window. This is the summary you wrote then. The person still sees the whole conversation.]\n\n${summary}`
+  return `[The conversation before this point was compacted to fit the context window. This is the summary you wrote then. The person still sees the whole conversation. Use the summary to locate relevant files. Verify details you rely on against their current contents.]\n\n${summary}`
 }
 
 // ---------------------------------------------------------------------------

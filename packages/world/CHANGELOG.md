@@ -1,5 +1,11 @@
 # @agex-ts/world
 
+## 0.23.1
+
+### Patch Changes
+
+- 88e4546: Fixed workspace imports and service checks missing later names in declarations such as `export const a = 1, b = 2`.
+
 ## 0.23.0
 
 ### Minor Changes

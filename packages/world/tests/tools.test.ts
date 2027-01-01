@@ -539,8 +539,16 @@ describe('descriptions', () => {
     expect(code).toContain('packages: import them by name')
     expect(code).toContain('stops after 12s')
     expect(code).toContain("secret('TOKEN')")
-    expect(code).toContain('CODE PRIMER.\n\nMake ONE call per turn')
-    expect(await toolInstructions(ws)).toContain('every mutating call is committed')
+    expect(code.endsWith('CODE PRIMER.')).toBe(true)
+    const instructions = await toolInstructions(ws)
+    expect(instructions).toContain('every mutating call is committed')
+    expect(instructions).toContain('Wait for terminal and run_ts results')
+    expect(terminal).toContain('Batch independent commands')
+    expect(terminal).toContain('focused search')
+    expect(terminal).toContain('After a fold')
+    for (const text of [instructions, terminal, code]) {
+      expect(text).not.toMatch(/call per turn/i)
+    }
     await ws.close()
   })
 })

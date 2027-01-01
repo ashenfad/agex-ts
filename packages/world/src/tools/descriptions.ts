@@ -32,16 +32,14 @@ Braces expand ({a,b}, {1..3}). $HOME is the workspace root and $PWD the
 cwd; an unset variable is an error that stops the call (\${NAME:-default}
 gives a default).
 
-READING AND SEARCHING FILES IS THIS TOOL'S JOB. To find something:
-\`grep -n 'name' file\` (add -A/-B for context, -r to search a tree). To
-see a region: \`sed -n '120,160p' file\`, or \`cat -n file\` for the whole
-thing with line numbers. One call each — do NOT read a file into
-run_ts and loop over its lines to search it, which costs several calls
-and a lot of context to answer what grep answers in one. Line numbers
-make the next file_edit far likelier to land.
+Batch independent commands when you know what you need. Use && to
+run the next step only on success.
 
-Make ONE terminal call per turn: batch related commands into a single
-multiline script with ; or &&.
+For unfamiliar code, start with a focused search like \`grep -n 'name' file\`
+(-A/-B for context, -r for a tree). Use the matches to choose which lines
+to read next with \`sed -n '120,160p' file\`. Keep output focused so large
+reads don't force an early fold. After a fold, use the summary to locate files
+and verify the details you need against their current contents.
 
 There is no node, npm or npx: run TypeScript with run_ts.`
 
@@ -268,7 +266,7 @@ export function codeDescription(
   let out = `${CODE_CORE}\n${notes.join('\n')}`
   if (code.ui === true) out += `\n\n${uiDescription(ws.root)}`
   if (primer !== undefined && primer !== '') out += `\n\n${primer}`
-  return `${out}\n\nMake ONE call per turn; put all the code for a step in a single call.`
+  return out
 }
 
 /** Instructions to give with the tools: how to pace calls, when work
@@ -282,10 +280,8 @@ export async function toolInstructions(ws: Workspace): Promise<string> {
 
 function instructionsText(commits: string): string {
   return `\
-You have a persistent workspace (files, shell, and TypeScript). Make ONE
-terminal / run_ts call per turn, batching related commands/code within
-it. file_write/file_edit are different: issue as many in one turn as
-the step needs. A turn's calls run one after another, in the order you
-give them, so several edits to the SAME file are fine: each sees the
-one before. The workspace persists across the whole session${commits}.`
+You have a persistent workspace (files, shell, and TypeScript)${commits}.
+Wait for terminal and run_ts results before issuing calls that depend
+on them. You can issue several file_write or file_edit calls together,
+even on the same file. Edits run in order, each seeing the one before.`
 }

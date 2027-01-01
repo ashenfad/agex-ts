@@ -45,7 +45,7 @@
   },
   "dependencies": {
     "@agex-ts/kvgit": "^0.7.0",
-    "@agex-ts/termish": "^0.10.0",
+    "@agex-ts/termish": "^0.10.1",
     "@standard-schema/spec": "^1.1.0",
     "smol-toml": "^1.9.1",
     "ts-blank-space": "^0.6.2",

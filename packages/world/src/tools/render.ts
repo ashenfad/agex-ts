@@ -62,13 +62,15 @@ export interface HintContext {
 export function errorHint(e: SerializedError, ctx: HintContext = {}): string | null {
   const text = `${e.name}: ${e.message}`
   if (/\brequire is not defined\b/.test(text)) {
-    return 'code here is an ES module body: import instead of require (import { x } from "pkg")'
+    return 'use import instead of require, e.g. import { x } from "./lib.ts"'
   }
   if (/\b(process|Buffer|__dirname|__filename) is not defined\b/.test(text)) {
     return 'this is a sandboxed worker, not Node: there is no process, Buffer or __dirname; use fs, env and Uint8Array'
   }
   if (/\b(fs|cache|env) is not defined\b/.test(text)) {
-    return "a module imports fs, cache and env from 'host': import { fs, cache, env } from 'host'"
+    return text.includes('cache is not defined')
+      ? "if cache is available, a module needs import { cache } from 'host'"
+      : "a module needs import { fs, env } from 'host' to use workspace files and variables"
   }
   const missing = /Cannot find module '([^']+)'/.exec(text)
   if (missing !== null && !/^[./]/.test(missing[1] as string)) {
@@ -77,7 +79,7 @@ export function errorHint(e: SerializedError, ctx: HintContext = {}): string | n
       : 'packages are not available here: import your own modules by path (./lib/x.ts), or write what you need'
   }
   if (e.name === 'TimeoutError') {
-    return 'do less in one call: split the work across calls, keeping intermediate results in files or the cache'
+    return 'do less in one call: split the work across calls, keeping intermediate results in files'
   }
   return null
 }

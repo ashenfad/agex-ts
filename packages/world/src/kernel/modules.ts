@@ -28,11 +28,14 @@
  * Top-level `await` works in modules, and re-exports (`export { x }
  * from`, `export * from`, `export * as ns from`) do. The emulation has
  * no live bindings (a module's exports are copied when it finishes),
- * no `import.meta`, and refuses cyclic imports. The rewriting is by
- * pattern, not a parser: imports inside template literals and comments
+ * no `import.meta`, and refuses cyclic imports. Except for variable
+ * exports, rewriting uses patterns. Imports in templates and comments
  * are left alone, and a multi-line `export default` expression is cut
  * at its first line.
  */
+
+import type { BindingName } from 'typescript'
+import type { CodeSettings } from '../profile'
 
 /** The reads the loader needs from the world's filesystem. */
 export interface ModuleSource {
@@ -104,7 +107,7 @@ export async function prepareCode(
   source: string,
   fs: ModuleSource,
   cwd: string,
-  transform: (src: string) => string | Promise<string>,
+  transform: CodeSettings['transform'],
   host: HostModule,
 ): Promise<PreparedCode> {
   const imports = parseImports(source)
@@ -142,7 +145,7 @@ export async function prepareCode(
 export async function prepareModule(
   path: string,
   fs: ModuleSource,
-  transform: (src: string) => string | Promise<string>,
+  transform: CodeSettings['transform'],
   host: HostModule,
 ): Promise<PreparedCode['modules']> {
   const { modules, walk } = moduleWalker(fs, transform, host)
@@ -154,7 +157,7 @@ export async function prepareModule(
  *  first. */
 function moduleWalker(
   fs: ModuleSource,
-  transform: (src: string) => string | Promise<string>,
+  transform: CodeSettings['transform'],
   host: HostModule,
 ): {
   modules: Array<{ path: string; body: string }>
@@ -178,7 +181,7 @@ function moduleWalker(
       }
       inFlight.add(sourcePath)
       const raw = new TextDecoder('utf-8', { fatal: false }).decode(await fs.read(sourcePath))
-      const stripped = await transform(raw)
+      const { code: stripped, names } = await variableExports(raw, transform)
       // A module's own imports load first, so its lookups find them.
       const dirOfHelper = dirname(sourcePath)
       for (const sub of parseImports(stripped)) {
@@ -186,7 +189,7 @@ function moduleWalker(
       }
       modules.push({
         path: sourcePath,
-        body: compileHelperBody(stripped, sourcePath, dirOfHelper, host),
+        body: compileHelperBody(stripped, names, sourcePath, dirOfHelper, host),
       })
       compiled.add(sourcePath)
       inFlight.delete(sourcePath)
@@ -220,6 +223,7 @@ function aliasBody(primaryPath: string): string {
  *  `__import` from its own directory. */
 function compileHelperBody(
   stripped: string,
+  variables: string[],
   sourcePath: string,
   dirOfHelper: string,
   host: HostModule,
@@ -231,7 +235,7 @@ function compileHelperBody(
   const reexported = rewriteHelperReexports(stripped, sourcePath, dirOfHelper, host)
   // Pass 2: rewrite `export ...` declarations, tracking exported
   // names for the trailing assignment block.
-  const { code, exportNames } = rewriteHelperExports(reexported)
+  const { code, exportNames } = rewriteHelperExports(reexported, variables)
   // Pass 3: rewrite plain `import` statements (non-reexport) — VFS
   // paths to `__modules` lookups, registered names to `__registered`
   // lookups.
@@ -309,6 +313,45 @@ function isMethodDefinition(masked: string, from: number): boolean {
 // Export-statement rewriting
 // ---------------------------------------------------------------------------
 
+/** Only a top-level declaration's commas separate exported bindings.
+ *  Use the same parse as the default type stripper so that nested expressions,
+ *  patterns, comments and semicolon insertion all have their usual meaning.
+ *  With a custom transform, inspect the JavaScript it actually produced. */
+async function variableExports(source: string, transform: CodeSettings['transform']) {
+  const input = transform ? await transform(source) : source
+  const names: string[] = []
+  if (transform && (!input.includes('export') || !/\b(?:const|let|var)\b/.test(input))) {
+    return { code: input, names }
+  }
+  const { default: ts } = await import('typescript')
+  const file = ts.createSourceFile('input.ts', input, {
+    languageVersion: ts.ScriptTarget.ESNext,
+    impliedNodeFormat: ts.ModuleKind.ESNext,
+    jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
+  })
+  const code = transform ? input : (await import('ts-blank-space')).blankSourceFile(file)
+  function collect(name: BindingName) {
+    if (ts.isIdentifier(name)) names.push(name.text)
+    else
+      for (const element of name.elements) {
+        if (ts.isBindingElement(element)) collect(element.name)
+      }
+  }
+  // Blank just the keyword so source positions and declaration order survive.
+  let out = ''
+  let last = 0
+  for (const statement of file.statements) {
+    if (!ts.isVariableStatement(statement)) continue
+    const modifiers = statement.modifiers
+    const keyword = modifiers?.find((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+    if (!keyword || modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) continue
+    out += `${code.slice(last, keyword.getStart(file))}      `
+    last = keyword.end
+    for (const declaration of statement.declarationList.declarations) collect(declaration.name)
+  }
+  return { code: out + code.slice(last), names }
+}
+
 /** Rewrite `export { a, b } from '/path'` and `export * from '/path'`
  *  into `__exports.X = __modules['/path'].X` assignments. The
  *  pre-loaded module cache (assigned to `__modules` in the helper's
@@ -376,7 +419,7 @@ function rewriteHelperReexports(
 /** Rewrite `export ...` declarations to plain ones; track exported
  *  names for the trailing `__exports.X = X` block.
  *
- *  All four patterns use lookbehind `(?<=^|[\n;])` so the boundary
+ *  The patterns use lookbehind `(?<=^|[\n;])` so the boundary
  *  char (semicolon / newline / start-of-source) isn't consumed —
  *  this lets multi-statement-per-line forms like
  *  `const x = 1; export const y = 2;` work, since after replacing
@@ -390,8 +433,10 @@ function rewriteHelperReexports(
  *  IIFEs and inline objects) work fine. Agent helpers
  *  overwhelmingly use single-line defaults; if we hit the limit
  *  in practice we'd switch to a real expression parser. */
-function rewriteHelperExports(code: string): { code: string; exportNames: string[] } {
-  const exportNames: string[] = []
+function rewriteHelperExports(
+  code: string,
+  exportNames: string[],
+): { code: string; exportNames: string[] } {
   let out = code
 
   // export default <expr> — captures to the next newline or
@@ -410,15 +455,6 @@ function rewriteHelperExports(code: string): { code: string; exportNames: string
   // export function NAME / export async function NAME / export class NAME.
   out = out.replace(
     /(?<=^|[\n;])[ \t]*export\s+(async\s+function\b|function\b|class\b)\s+([A-Za-z_$][\w$]*)/gm,
-    (_m, kind: string, name: string) => {
-      if (!exportNames.includes(name)) exportNames.push(name)
-      return `${kind} ${name}`
-    },
-  )
-
-  // export const NAME = ... / export let NAME / export var NAME.
-  out = out.replace(
-    /(?<=^|[\n;])[ \t]*export\s+(const|let|var)\s+([A-Za-z_$][\w$]*)/gm,
     (_m, kind: string, name: string) => {
       if (!exportNames.includes(name)) exportNames.push(name)
       return `${kind} ${name}`
@@ -454,11 +490,12 @@ function rewriteHelperExports(code: string): { code: string; exportNames: string
 
 /** The names a module exports, read from its source without running it.
  *  What `export *` brings isn't known, so it isn't among them. */
-export function exportedNames(source: string): Set<string> {
-  const code = maskTemplatesAndComments(source, true)
-  const names = new Set<string>()
+export async function exportedNames(source: string): Promise<Set<string>> {
+  const variables = await variableExports(source, (s) => s)
+  const code = maskTemplatesAndComments(variables.code, true)
+  const names = new Set(variables.names)
   const declared =
-    /(?<=^|[\n;])[ \t]*export\s+(?:(?:async\s+)?function\s*\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm
+    /(?<=^|[\n;])[ \t]*export\s+(?:(?:async\s+)?function\s*\*?|class)\s+([A-Za-z_$][\w$]*)/gm
   for (const [, name] of code.matchAll(declared)) names.add(name as string)
   for (const [, inside] of code.matchAll(/(?<=^|[\n;])[ \t]*export\s*\{([^}]*)\}/gm)) {
     for (const part of (inside as string).split(',')) {

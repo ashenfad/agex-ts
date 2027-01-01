@@ -649,6 +649,27 @@ describe('values', () => {
 })
 
 describe('imports', () => {
+  it('exports every binding in a variable declaration', async () => {
+    const ws = await open()
+    await ws.files.write(
+      'vars.ts',
+      `export const a = 1, b = 2; export let c, d = 4
+       export var e = Math.max(3, 5),
+         // Commas in the initializer don't start another declaration.
+         f: [number, number] = [6, 7], g = { x: 'a, b', y: /,fake=/.source }
+       const privateValue = 8, hidden = 9
+       c = 3`,
+    )
+    const out = await ws.runCode(`
+      import { b, d, f } from './vars'
+      import * as vars from './vars'
+      return [b, d, f, vars.c, vars.g.y, Object.keys(vars).sort()]
+    `)
+    expect(out.error).toBeNull()
+    expect(out.value).toBe('[2,4,[6,7],3,",fake=",["a","b","c","d","e","f","g"]]')
+    await ws.close()
+  })
+
   it("loads the world's modules relative to the cwd and to each other", async () => {
     const ws = await open()
     await ws.files.write('lib/math.ts', 'export const double = (x: number): number => x * 2\n')
@@ -663,6 +684,18 @@ describe('imports', () => {
     `)
     expect(out.error).toBeNull()
     expect(out.value).toBe('["lib",8,10]')
+    await ws.close()
+  })
+
+  it('reads destructuring and later bindings from a custom transform', async () => {
+    const ws = await open({ code: { transform: (s) => s.replace('PLACEHOLDER', 'export const') } })
+    await ws.files.write(
+      'vars.js',
+      "PLACEHOLDER { x: [a, , ...rest] } = { x: [1, 2, 3] }, b = a + 1; const secret = 'no'",
+    )
+    const out = await ws.runCode("return await import('./vars.js')")
+    expect(out.error).toBeNull()
+    expect(JSON.parse(out.value as string)).toEqual({ a: 1, rest: [3], b: 2 })
     await ws.close()
   })
 

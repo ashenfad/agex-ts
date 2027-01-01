@@ -37,9 +37,7 @@ import {
 import { type HostModule, prepareCode, prepareModule } from './modules'
 import type { UiHarvest } from './ui-values'
 
-/** ts-blank-space, loaded by the first run that needs it: it brings the
- *  TypeScript compiler, which a host that imports the world without
- *  running code (or that brings its own transform) shouldn't load. */
+/** Load the type stripper only on the first run that needs it. */
 let blankSpace: Promise<(code: string) => string> | null = null
 
 /** TypeScript to JavaScript, types blanked out (the default transform). */
@@ -155,9 +153,9 @@ export class Kernel {
 
     let prepared: Awaited<ReturnType<typeof prepareCode>>
     try {
-      const transform = this.#transform
+      const transform = this.#settings.transform
       prepared = await prepareCode(
-        await transform(code),
+        await (transform ?? stripTypes)(code),
         ctx.fs,
         ctx.script?.base ?? ctx.fs.getcwd(),
         transform,
@@ -320,10 +318,6 @@ export class Kernel {
 
   // ---------- internals ----------
 
-  get #transform(): (code: string) => string | Promise<string> {
-    return this.#settings.transform ?? stripTypes
-  }
-
   #render(
     out: Omit<KernelOutput, 'duration' | 'truncated'>,
     started: number,
@@ -458,7 +452,7 @@ export class Kernel {
       return resolve === undefined ? null : await resolve(String(args[0]))
     }
     if (target === 'import') {
-      return await prepareModule(String(args[0]), ctx.fs, this.#transform, hostModule(ctx))
+      return await prepareModule(String(args[0]), ctx.fs, this.#settings.transform, hostModule(ctx))
     }
     const name = msg.subject as string
     const entry = ctx.hostObjects.get(name)

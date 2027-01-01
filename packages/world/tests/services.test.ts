@@ -337,8 +337,8 @@ describe('ws-service check', () => {
     expect((await sh('ws-service check other')).stderr).toContain('Missing service.toml')
   })
 
-  it('reads the exports a module names', () => {
-    const names = exportedNames(`
+  it('reads the exports a module names', async () => {
+    const names = await exportedNames(`
 export async function GET() {}
 export const POST = 1; export let other
 export { a as PUT, DELETE }
@@ -349,6 +349,15 @@ export function OPTIONS() {}
 \`
 `)
     expect([...names].sort()).toEqual(['DELETE', 'GET', 'PATCH', 'POST', 'PUT', 'other'])
+  })
+
+  it('recognizes later routes in one variable declaration', async () => {
+    const names = await exportedNames(`
+export const GET: Handler<A, B> = make('a', 'b'),
+  /* route two */ POST = (req, context) => ({ req, context })
+const other = 1, DELETE = 2
+`)
+    expect([...names].sort()).toEqual(['GET', 'POST'])
   })
 })
 

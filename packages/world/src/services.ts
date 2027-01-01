@@ -221,7 +221,7 @@ async function readService(fs: FileSystem, root: string, name: string): Promise<
     if (handler === null) problems.push(`${route}: missing handler module`)
     else if (handler.source.length > MAX_HANDLER) {
       problems.push(`${route}: handler exceeds 256 KiB`)
-    } else if (!exportedNames(new TextDecoder().decode(handler.source)).has(method)) {
+    } else if (!(await exportedNames(new TextDecoder().decode(handler.source))).has(method)) {
       problems.push(`${route}: missing export ${method}`)
     }
   }

@@ -292,6 +292,9 @@ export class AiSdkProvider implements Provider {
             break
           case 'finish':
             usage = usageOf(part.usage)
+            if (this.key === 'openrouter') {
+              finishOpenRouterReasoning(parts, part.providerMetadata?.openrouter?.reasoning_details)
+            }
             break
           case 'error':
             throw streamError(part.error)
@@ -538,6 +541,35 @@ function merge(
     }
   }
   return out as SharedV4ProviderOptions
+}
+
+// OpenRouter can finish a signature or supply encrypted reasoning after
+// the tool call has streamed. Its SDK reads the first tool call's details
+// in preference to a reasoning part's. Keep one complete copy in the
+// record, without the unrelated usage and routing metadata on finish.
+function finishOpenRouterReasoning(parts: Part[], reasoning: unknown): void {
+  if (!Array.isArray(reasoning) || !reasoning.length) return
+  const final = { openrouter: { reasoning_details: reasoning } }
+  let target = parts.findIndex((p) => p.kind === 'tool_call')
+  if (target < 0) target = parts.findIndex((p) => p.kind === 'thinking')
+  if (target < 0) {
+    // Encrypted-only reasoning produces no visible reasoning deltas.
+    parts.unshift({ kind: 'thinking', text: '', provider: 'openrouter', details: detailsOf(final) })
+    return
+  }
+  for (const [i, part] of parts.entries()) {
+    if (part.kind !== 'thinking' && part.kind !== 'tool_call') continue
+    if (i === target) {
+      parts[i] = { ...part, details: mergeDetails(part.details, final) }
+      continue
+    }
+    const router = part.details?.openrouter
+    if (router && typeof router === 'object' && 'reasoning_details' in router) {
+      const { reasoning_details: _, ...rest } = router
+      const details = { ...part.details, openrouter: rest }
+      parts[i] = { ...part, details }
+    }
+  }
 }
 
 function detailsOf(metadata: unknown): Details | null {

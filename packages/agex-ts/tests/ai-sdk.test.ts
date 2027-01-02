@@ -33,7 +33,11 @@ const usage = (input: number, output: number, cacheRead = 0) => ({
   outputTokens: { total: output, text: undefined, reasoning: undefined },
 })
 
-const finish = (input = 10, output = 5, cacheRead = 0): LanguageModelV4StreamPart => ({
+const finish = (
+  input = 10,
+  output = 5,
+  cacheRead = 0,
+): Extract<LanguageModelV4StreamPart, { type: 'finish' }> => ({
   type: 'finish',
   usage: usage(input, output, cacheRead),
   finishReason: { unified: 'stop', raw: 'stop' },
@@ -197,6 +201,55 @@ describe('an AI SDK model as a provider', () => {
         details: { openai: { itemId: 'rs_1', reasoningEncryptedContent: 'enc' } },
       },
     ])
+  })
+
+  it('keeps one finalized OpenRouter list alongside part-specific metadata', async () => {
+    const early = { reasoning_details: [{ type: 'reasoning.summary', summary: 'partial' }] }
+    const complete = [{ type: 'reasoning.encrypted', data: 'opaque' }]
+    const model = new Fake('openrouter.chat', 'model', [
+      [
+        { type: 'reasoning-start', id: 'r' },
+        { type: 'reasoning-end', id: 'r', providerMetadata: { openrouter: { ...early, id: 'r' } } },
+        ...['a', 'b'].map((id) => ({
+          type: 'tool-call' as const,
+          toolCallId: id,
+          toolName: 'lookup',
+          input: '{}',
+          providerMetadata: { openrouter: { ...early, id } },
+        })),
+        {
+          ...finish(),
+          providerMetadata: { openrouter: { reasoning_details: complete, provider: 'route' } },
+        },
+      ],
+    ])
+    const reply = replyOf(await collect(new AiSdkProvider(model).stream([user('hi')], [], {})))
+    expect(reply.parts.map((p) => 'details' in p && p.details)).toEqual([
+      { openrouter: { id: 'r' } },
+      { openrouter: { id: 'a', reasoning_details: complete } },
+      { openrouter: { id: 'b' } },
+    ])
+    expect(JSON.stringify(toPrompt([reply], 'anthropic'))).not.toContain('opaque')
+  })
+
+  it('leaves part metadata alone without final OpenRouter reasoning', async () => {
+    const details = {
+      openrouter: { reasoning_details: [{ type: 'reasoning.encrypted', data: 'enc' }] },
+    }
+    const model = new Fake('openrouter.chat', 'model', [
+      [
+        {
+          type: 'tool-call',
+          toolCallId: 'a',
+          toolName: 'read',
+          input: '{}',
+          providerMetadata: details,
+        },
+        { ...finish(), providerMetadata: { openrouter: { reasoning_details: [] } } },
+      ],
+    ])
+    const reply = replyOf(await collect(new AiSdkProvider(model).stream([user('hi')], [], {})))
+    expect(reply.parts).toMatchObject([{ kind: 'tool_call', details }])
   })
 
   it('rejects with an error the stream carries, and closes the stream', async () => {

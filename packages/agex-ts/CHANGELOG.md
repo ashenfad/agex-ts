@@ -1,5 +1,11 @@
 # agex-ts
 
+## 0.26.3
+
+### Patch Changes
+
+- a9db274: Preserve OpenRouter reasoning signatures and encrypted details that arrive after a tool call or without a visible reasoning delta, so follow-up requests replay the complete reasoning.
+
 ## 0.26.2
 
 ### Patch Changes

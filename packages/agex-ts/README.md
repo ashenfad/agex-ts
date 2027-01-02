@@ -169,6 +169,42 @@ chat.cancel('stopped by the user') // the turn ends cancelled, its work kept
 - **`say` and `stream`** take `{ onEvent }` too; `chat.last` is the
   latest outcome, and `chat.running` whether a turn runs.
 
+### Observations before inference
+
+Use `beforeInference` to sample a changing source after any fold, immediately
+before each ordinary request. A wake and the follow-up to a complete round
+of tool results and notes each get a fresh read. Summary calls and other
+sessions, including tasks and delegates, do not inherit the hook.
+
+```ts
+const session = agent.session(ws, {
+  toolOptions: { vision: true },
+  beforeInference: async ({ runId, step, vision, signal }) => {
+    const sample = await source.read({ runId, step, vision, signal })
+    if (!sample) return null
+    return { text: sample.label, images: sample.images }
+  },
+})
+```
+
+The zero-based step counts assistant replies. Label the observation for the
+model. The session preserves the prompt and appends a separate user-role
+message with `message.observation.step` in history. Check that field before
+quoting user messages. A null result adds nothing. A hook error fails the
+turn. Respect cancellation and return null for expected gaps.
+
+Supply up to 4,096 UTF-16 code units of text and one base64 image of at most
+2 MiB decoded. Vision disabled keeps only text. Images follow the same
+`media` policy as tool results. The fold decision reserves 1,028 estimated
+tokens for text and another 2,048 with vision. Image costs vary by model.
+Size images for the provider and leave room in the context window.
+
+With checkpointing enabled, a completed read, even null, gets a save before
+dispatch. Recovery from an earlier checkpoint samples on resume. A saved
+read or an interrupted provider request reuses the same observation and
+fold. Use `runId` and `step` to deduplicate source work across a crash during
+the read itself or before its checkpoint becomes durable.
+
 ### Recovering after a process exit
 
 A host can keep the latest `RunCheckpoint` for an admitted turn in its

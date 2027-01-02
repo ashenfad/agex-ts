@@ -102,6 +102,8 @@ function events(messages: readonly Message[]): TraceEvent[] {
     const message = messages[i] as Message
     i++
     if (message.role === 'user') {
+      // The neutral trace has no observation role. Never quote one as a prompt.
+      if (message.observation) continue
       const text = messageText(message)
       if (text) out.push({ kind: 'user', text })
     } else if (message.role === 'assistant') {

@@ -149,6 +149,8 @@ export function addUsage(a: Usage, b: Usage): Usage {
 export interface Message {
   readonly id: string
   readonly role: Role
+  /** A session observation in a user-role message, never a prompt. */
+  readonly observation?: { readonly step: number }
   readonly parts: readonly Part[]
   readonly model?: string | null
   readonly provider?: string | null
@@ -176,6 +178,9 @@ export interface Run {
   readonly endedAt?: number | null
   readonly compaction?: Usage | null
   readonly compactionCalls?: number | null
+  /** The next request has already sampled, including a null result.
+   * Only present while awaiting a reply or interrupted there. */
+  readonly inferenceReady?: true
 }
 
 /** What a run's model calls cost, summed: its replies' and its summary
@@ -310,7 +315,15 @@ export function loadRun(data: unknown): Run {
     const m = obj(v, path)
     const role = str(m.role, `${path}.role`)
     if (!ROLES.includes(role)) at(`${path}.role`, `unknown role ${JSON.stringify(role)}`)
+    let observation: Message['observation']
+    if (m.observation !== undefined) {
+      if (role !== 'user') at(path, 'an observation needs the user role')
+      const step = num(obj(m.observation, `${path}.observation`).step, `${path}.observation.step`)
+      if (!Number.isSafeInteger(step) || step < 0) at(path, 'invalid observation step')
+      observation = { step }
+    }
     return {
+      ...(observation && { observation }),
       id: str(m.id, `${path}.id`),
       role: role as Role,
       parts: arr(m.parts, `${path}.parts`).map((x, i) => part(x, `${path}.parts[${i}]`)),
@@ -328,7 +341,10 @@ export function loadRun(data: unknown): Run {
   const status = r.status ?? null
   const STATUSES: readonly unknown[] = [null, 'completed', 'cancelled', 'interrupted', 'failed']
   if (!STATUSES.includes(status)) at('.status', `unknown status ${JSON.stringify(status)}`)
+  if (r.inferenceReady !== undefined && r.inferenceReady !== true)
+    at('.inferenceReady', 'expected true')
   return {
+    ...(r.inferenceReady === true && { inferenceReady: true }),
     format: FORMAT,
     runId: str(r.runId, '.runId'),
     status: status as RunStatus | null,

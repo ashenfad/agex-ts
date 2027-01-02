@@ -130,6 +130,7 @@ export { AgexTraces } from './traces'
 export {
   Agent,
   type AgentOptions,
+  type BeforeInference,
   CLOSING_NOTE,
   HARNESS,
   MAX_STEPS,

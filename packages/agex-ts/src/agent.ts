@@ -49,7 +49,7 @@ import { cancelTasks } from './code-tasks'
 import { measureContext, prepare } from './compaction'
 import { Runner } from './delegation'
 import { type MediaOptions, byReference, toBase64, withFullImages } from './media'
-import { type Provider, type Settings, type ToolSpec, toolSpec } from './provider'
+import { type Provider, type Settings, type ToolSpec, toolSpec, untilAborted } from './provider'
 import {
   type Image,
   type Message,
@@ -252,11 +252,36 @@ export interface RunCheckpoint {
   readonly head: string
   readonly runId: string
   readonly run: Run
+  /** The latest fold made before sampling. It may still be waiting
+   * for the turn's commit when a process exits. */
+  readonly fold?: Fold
   /** A call that may have started but has no known result. */
   readonly pending: readonly Pick<ToolCall, 'callId' | 'name'>[]
 }
 
+/** One observation for an ordinary model request after folding. The
+ * zero-based step counts assistant replies. Return null to skip, or
+ * up to 4096 characters and one base64 image of at most 2 MiB. */
+export type BeforeInference = (context: {
+  readonly runId: string
+  readonly step: number
+  readonly signal: AbortSignal
+  readonly vision: boolean
+}) => Promise<{
+  readonly text: string
+  readonly images?: readonly Pick<Image, 'data' | 'mediaType'>[]
+} | null>
+
+const OBSERVATION_CHARS = 4096
+const OBSERVATION_BYTES = 2 * 1024 * 1024
+// A token estimate, like the rest of the fold decision. Providers price
+// images differently. The actual input usage supersedes it on reply.
+const IMAGE_TOKENS = 2048
+
 export interface SessionOptions {
+  /** Session-local, including wakes and tool follow-ups. The completed
+   * read is checkpointed and reused on a retry, even when null. */
+  readonly beforeInference?: BeforeInference
   /** Persist the latest snapshot for this admission before the first
    *  model request, before each tool dispatch and after each round.
    *  Awaited before proceeding. A rejection stops the turn. Keep the
@@ -352,6 +377,7 @@ export class Session {
   readonly #toolset: Toolset
   #helper: Sessions | null = null
   readonly #hooks: Hooks
+  readonly #beforeInference: BeforeInference | undefined
   readonly #checkpoint: SessionOptions['checkpoint']
   #turn: TurnState | null = null
   /** The tool call running now, settling when it's done. */
@@ -365,6 +391,7 @@ export class Session {
     this.#media = opts.media ?? null
     this.#mediaStore = opts.media?.store ?? ws.store.media
     this.#hooks = opts.hooks ?? {}
+    this.#beforeInference = opts.beforeInference
     this.#checkpoint = opts.checkpoint
     this.#terminalSessions = opts.toolOptions?.sessionsInterface === 'terminal'
     if (opts.sessions === true)
@@ -563,6 +590,41 @@ export class Session {
       : byReference(images, this.#mediaStore, this.#media.thumbnail)
   }
 
+  async #observe(
+    hook: BeforeInference,
+    runId: string,
+    step: number,
+    signal: AbortSignal,
+  ): Promise<Message | null> {
+    signal.throwIfAborted()
+    const observation = await hook({ runId, step, signal, vision: this.#vision })
+    signal.throwIfAborted()
+    if (observation === null) return null
+    const { text } = observation
+    const images = this.#vision ? (observation.images ?? []) : []
+    if (!this.#vision && text === '' && observation.images?.length) return null
+    if (typeof text !== 'string' || text.length > OBSERVATION_CHARS || (!text && !images.length)) {
+      throw new RangeError('beforeInference needs text up to 4096 characters or an image')
+    }
+    if (images.length > 1) throw new RangeError('beforeInference allows one image')
+    const kept = await this.#kept(
+      images.map(({ data, mediaType }) => {
+        if (!data || !/^image\/[a-z0-9.+-]{1,64}$/i.test(mediaType)) {
+          throw new TypeError('beforeInference requires image data and an image media type')
+        }
+        if (
+          data.length > 4 * Math.ceil(OBSERVATION_BYTES / 3) ||
+          atob(data).length > OBSERVATION_BYTES
+        ) {
+          throw new RangeError('beforeInference image exceeds 2 MiB')
+        }
+        return { kind: 'image', data, mediaType }
+      }),
+    )
+    signal.throwIfAborted()
+    return { ...notesMessage([{ text, images: kept }]), observation: { step } }
+  }
+
   /** The images notes carry, as the run record keeps them; none for a
    *  model that doesn't see them (the notes' text says they were left
    *  out). */
@@ -636,6 +698,17 @@ export class Session {
         if (prior) return prior
         throw new Error('stale checkpoint for a different workspace history')
       }
+      const fold = checkpoint.fold
+      if (fold && !(await ws.compaction.folds()).some((f) => f.through === fold.through)) {
+        const covers = (m: Message) => m.id === fold.through
+        if (
+          typeof fold.summary !== 'string' ||
+          !(saved.messages.some(covers) || runs.some((r) => r.messages.some(covers)))
+        ) {
+          throw new Error('checkpoint fold does not match this history')
+        }
+        await ws.compaction.record(fold)
+      }
       const interrupted: Run = { ...saved, status: 'interrupted', endedAt: Date.now() }
       const turn = await ws.turn(runId, { harness: HARNESS, resume: prior !== undefined })
       await turn.interrupt(
@@ -678,8 +751,9 @@ export class Session {
       )
     }
     const prior = await this.#lastInterrupted()
+    const { inferenceReady: _, ...abandoned } = prior
     const run: Run = {
-      ...prior,
+      ...abandoned,
       status,
       messages: [...prior.messages, closingNote(reason)],
       endedAt: Date.now(),
@@ -762,6 +836,8 @@ export class Session {
     // the summary calls this run made, a resumed run's before it stopped
     // among them
     let summaries = 0
+    let inferenceReady = false
+    let sampledFold: Fold | undefined
     let earlier: (readonly Message[])[]
     const runs = await this.runs()
     if (opts.resume === true) {
@@ -771,6 +847,7 @@ export class Session {
       messages = [...prior.messages]
       compaction = prior.compaction ?? null
       summaries = prior.compactionCalls ?? 0
+      inferenceReady = prior.inferenceReady === true
       earlier = runs.slice(0, -1).map((r) => r.messages)
     } else {
       runId = newId()
@@ -806,8 +883,9 @@ export class Session {
     // Keep a provider-valid transcript even mid-round. Already returned
     // results stand. Only the call about to cross the dispatch boundary
     // might have run. Later calls in the same reply were never dispatched.
-    const save = async (next?: ToolCall) => {
+    const save = async (next?: ToolCall, observation?: Message | null) => {
       const snapshot = [...messages]
+      if (observation) snapshot.push(observation)
       if (next) {
         const missing: ToolResult[] = calls.slice(results.length).map((call) => ({
           kind: 'tool_result',
@@ -827,6 +905,7 @@ export class Session {
         runId,
         status: null,
         messages: snapshot,
+        ...(inferenceReady && { inferenceReady: true }),
         startedAt: started,
         compaction,
         ...(summaries > 0 && { compactionCalls: summaries }),
@@ -836,6 +915,7 @@ export class Session {
         head: this.ws.head,
         runId,
         run: loadRun(dumpRun(run)),
+        ...(sampledFold && { fold: { ...sampledFold } }),
         pending: next ? [{ callId: next.callId, name: next.name }] : [],
       })
     }
@@ -861,12 +941,15 @@ export class Session {
       // every model call counts against maxSteps, summaries too; a
       // resumed run's replies and summaries were calls of this run, made
       // before it stopped
-      let made = messages.filter((m) => m.role === 'assistant').length + summaries
+      let step = messages.filter((m) => m.role === 'assistant').length
+      let made = step + summaries
       const limit = this.agent.maxToolCalls
       spent = messages.reduce((n, m) => n + m.parts.filter((p) => p.kind === 'tool_call').length, 0)
       let told =
         limit !== null &&
-        messages.some((m) => m.role === 'user' && messageText(m) === notice(limit))
+        messages.some(
+          (m) => m.role === 'user' && !m.observation && messageText(m) === notice(limit),
+        )
       let finished = false
       while (made < this.agent.maxSteps) {
         checkCancel()
@@ -877,7 +960,12 @@ export class Session {
         const specs = this.#specs
         const prepared = await prepare({
           ws: this.ws,
-          policy: this.agent.compaction,
+          // A retry already has its sample and fold. A fresh step
+          // reserves room for its sample before we know what it is.
+          policy: inferenceReady ? null : this.agent.compaction,
+          reserve: this.#beforeInference
+            ? OBSERVATION_CHARS / 4 + 4 + (this.#vision ? IMAGE_TOKENS : 0)
+            : 0,
           provider: this.agent.provider,
           specs,
           settings: this.agent.settings,
@@ -893,13 +981,32 @@ export class Session {
         if (prepared.usage !== null) {
           compaction = compaction === null ? prepared.usage : addUsage(compaction, prepared.usage)
         }
+        inRequest = false
+        let added: Message | null = null
+        if (this.#beforeInference && !inferenceReady) {
+          added = await untilAborted(
+            this.#observe(this.#beforeInference, runId, step, signal),
+            signal,
+          )
+          sampledFold = prepared.newFold ?? sampledFold
+          checkCancel()
+          inferenceReady = true
+          if (this.#checkpoint) await save(undefined, added)
+        }
+        checkCancel()
+        const input = added ? [...prepared.messages, added] : prepared.messages
         const request = this.#vision
-          ? await withFullImages(prepared.messages, this.#mediaStore, fullImages)
-          : prepared.messages
+          ? await withFullImages(input, this.#mediaStore, fullImages)
+          : input
+        checkCancel()
+        // A cancellation during storage or image resolution must not
+        // retain an unsent observation in the completed history.
+        if (added) messages.push(added)
         const afterNotice = told
         // every note delivered so far goes out with this request: none
         // keeps a call detaching for it any more
         turn.sending()
+        inRequest = true
         for await (const event of this.agent.provider.stream(request, specs, this.agent.settings, {
           signal,
         })) {
@@ -911,6 +1018,8 @@ export class Session {
         if (reply === null) throw new Error("the provider's stream ended without a reply")
         if (prepared.fold !== null) reply = { ...reply, fold: prepared.fold }
         messages.push(reply)
+        inferenceReady = false
+        step++
         if (reply.usage) {
           push({
             kind: 'Usage',
@@ -1073,6 +1182,7 @@ export class Session {
           format: 1,
           runId,
           status,
+          ...(status === 'interrupted' && inferenceReady && { inferenceReady: true }),
           messages,
           startedAt: started,
           endedAt: Date.now(),

@@ -95,3 +95,27 @@ export function aborted(signal: AbortSignal): Error {
   error.name = 'AbortError'
   return error
 }
+
+/** `value`, unless `signal` aborts first: then the abort's error. */
+export function untilAborted<T>(
+  value: T | Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  if (signal === undefined) return Promise.resolve(value)
+
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(aborted(signal))
+    if (signal.aborted) stop()
+    else signal.addEventListener('abort', stop, { once: true })
+    Promise.resolve(value).then(
+      (v) => {
+        signal.removeEventListener('abort', stop)
+        resolve(v)
+      },
+      (e) => {
+        signal.removeEventListener('abort', stop)
+        reject(e)
+      },
+    )
+  })
+}

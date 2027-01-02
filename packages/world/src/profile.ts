@@ -102,9 +102,21 @@ export function withStub(host: object | HostFactory | TypedHost, stub: string): 
  *  any of them {@link withStub}. */
 export type HostObject = object | HostFactory | TypedHost | StubbedHost
 
+// Internal wrapper for one invocation. Leave factories, contracts and
+// stubs intact and enforce revocation on the host side of the bridge.
+const GRANT = Symbol('world.grant')
+interface Grant {
+  readonly [GRANT]: { readonly host: HostObject; readonly signal: AbortSignal }
+}
+
+export function grantedHost(host: HostObject, signal: AbortSignal): Grant {
+  return { [GRANT]: { host, signal } }
+}
+
 /** A host object as one workspace holds it: the object, and its
  *  contract when it is typed. */
 export interface HostEntry {
+  readonly signal?: AbortSignal
   readonly obj: object
   readonly contract: HostContract | null
   /** The methods code may call, sorted. */
@@ -477,13 +489,20 @@ export function makeHostObjects(
 ): Map<string, HostEntry> {
   const out = new Map<string, HostEntry>()
   for (const [name, given] of Object.entries(profile.hostObjects ?? {})) {
-    const stubbed = (given as Partial<StubbedHost>)[STUB]
-    const entry = stubbed?.host ?? given
+    const grant = (given as Partial<Grant>)[GRANT]
+    if (grant?.signal.aborted) continue
+    const source = grant?.host ?? given
+    const stubbed = (source as Partial<StubbedHost>)[STUB]
+    const entry = stubbed?.host ?? source
     const typed = (entry as Partial<TypedHost>)[TYPED]
     const host = typed === undefined ? entry : typed.host
     const factory = (host as Partial<HostFactory>)[FACTORY]
     const obj = factory === undefined ? host : factory(ws, world)
-    out.set(name, { ...hostEntry(name, obj, typed?.methods ?? null), stub: stubbed?.stub ?? null })
+    out.set(name, {
+      ...hostEntry(name, obj, typed?.methods ?? null),
+      stub: stubbed?.stub ?? null,
+      ...(grant && { signal: grant.signal }),
+    })
   }
   return out
 }

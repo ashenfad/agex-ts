@@ -545,6 +545,33 @@ descriptions name what the world grants (variables, secrets, commands,
 host objects, packages), and `toolInstructions(ws)` says how to pace
 calls.
 
+Use `runTsHosts` for host objects available only to the direct `run_ts` tool
+of a particular toolset. For example, give one agent session a sensor.
+
+```ts
+const grant = new AbortController()
+const tools = new Toolset(ws, {
+  calls: 'fork',
+  runTsHosts: { sensor },
+  runTsHostSignal: grant.signal,
+})
+// When the session loses permission, including during a call
+grant.abort()
+```
+
+The same options work in an agent session's `toolOptions`. The host is
+available in scratch calls and imports from `'host'` in the same execution.
+It stays out of the workspace profile, other toolsets, delegates, terminal
+scripts, scheduled commands and service handlers. Names must be distinct
+from profile hosts, values and built-ins, including `services`.
+
+Access ends on return, detachment or cancellation of the direct call.
+Aborting the optional grant signal also revokes current and future calls.
+Make a fresh toolset for a new grant. The bridge withholds late replies.
+Use `withCall` to stop pending work on its signal and check permission
+before side effects. Revocation cannot undo actions or recall data already
+given to code.
+
 `new Toolset(ws, opts)` is the same set as an object (`toolset.tools`),
 with the embedder's own tools after the world's (`extra`; one named like
 a world tool replaces it). Its long calls are rows in the call table

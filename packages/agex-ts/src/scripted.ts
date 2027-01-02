@@ -26,6 +26,7 @@ import {
   type StreamOptions,
   type ToolSpec,
   aborted,
+  untilAborted,
 } from './provider'
 import { type Message, type Part, newId } from './record'
 
@@ -132,26 +133,6 @@ export class ScriptedProvider implements Provider {
   transient(error: unknown): boolean {
     return error instanceof ScriptOverloaded
   }
-}
-
-/** `value`, unless `signal` aborts first: then the abort's error. */
-function untilAborted<T>(value: T | Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (signal === undefined) return Promise.resolve(value)
-  if (signal.aborted) return Promise.reject(aborted(signal))
-  return new Promise<T>((resolve, reject) => {
-    const stop = () => reject(aborted(signal))
-    signal.addEventListener('abort', stop, { once: true })
-    Promise.resolve(value).then(
-      (v) => {
-        signal.removeEventListener('abort', stop)
-        resolve(v)
-      },
-      (e) => {
-        signal.removeEventListener('abort', stop)
-        reject(e)
-      },
-    )
-  })
 }
 
 /** Each part a request carried, in order, as a script's `clock.next`

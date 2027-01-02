@@ -424,6 +424,7 @@ async function summarize(
 export interface Prepared {
   readonly messages: Message[]
   readonly fold: string | null
+  readonly newFold?: Fold
   readonly calls: number
   readonly usage: Usage | null
 }
@@ -442,6 +443,8 @@ export interface PrepareOptions {
   readonly emit: (event: TurnEvent) => void
   /** The model calls a fold may make for its summary. */
   readonly spare: number
+  /** Estimated headroom for a fresh observation added after folding. */
+  readonly reserve?: number
   readonly signal?: AbortSignal
   /** Fold now, whatever the budget (and with no policy): a fold the
    *  embedder asked for between turns. */
@@ -500,11 +503,12 @@ export async function prepare(opts: PrepareOptions): Promise<Prepared> {
     recorded,
     seq.messages.map((m) => m.id),
   )
+  let newFold: Fold | undefined
   if (policy !== null || opts.force === true) {
     const tokens = measure(seq, fold, recorded, system, specs)
     const end = seq.cut()
     const start = fold === null ? null : seq.index(fold.through)
-    const due = opts.force === true || (policy as Policy).due(tokens)
+    const due = opts.force === true || (policy as Policy).due(tokens + (opts.reserve ?? 0))
     if (due && end !== null && (start === null || end > start)) {
       const prefix = view(seq, fold, end)
       // a forced fold with no policy summarizes as one whose budget it reached
@@ -538,12 +542,14 @@ export async function prepare(opts: PrepareOptions): Promise<Prepared> {
           tokensAfter: next.tokensAfter,
         })
         fold = next
+        newFold = next
       }
     }
   }
   return {
     messages: [system, ...view(seq, fold)],
     fold: fold?.through ?? null,
+    ...(newFold && { newFold }),
     calls: calls.made,
     usage: calls.usage,
   }

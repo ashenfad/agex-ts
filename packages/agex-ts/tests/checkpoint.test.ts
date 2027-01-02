@@ -2,7 +2,7 @@ import { Memory } from '@agex-ts/kvgit/backends/memory'
 import { Store, type Tool } from '@agex-ts/world'
 import type { ModelStep } from '@agex-ts/world/conformance'
 import { expect, it } from 'vitest'
-import { Agent, type RunCheckpoint, ScriptedProvider } from '../src/index'
+import { Agent, Policy, type RunCheckpoint, ScriptedProvider, messageText } from '../src/index'
 
 const reply = (fields: Partial<ModelStep>): ModelStep => ({
   kind: 'model',
@@ -139,3 +139,67 @@ it('stops before dispatch on a failed save and refuses stale or foreign recovery
   expect(await session.runs()).toEqual([])
   await session.close()
 })
+
+it.each([true, false])(
+  'recovers before or after a sample, including a pending fold (sample present %s)',
+  async (present) => {
+    const kv = new Memory()
+    const ws = await (await Store.open(kv)).open('home')
+    const snapshots: Awaited<ReturnType<typeof capture>>[] = []
+    const model = new ScriptedProvider([
+      reply({ text: 'first', input_tokens: 4000 }),
+      reply({ text: 'summary' }),
+      finish,
+    ])
+    const compaction = new Policy(6000)
+    const agent = new Agent({ model, compaction })
+    await agent.session(ws).say('first')
+    const session = agent.session(ws, {
+      checkpoint: async (cp) => {
+        snapshots.push(await capture(kv, cp))
+      },
+      toolOptions: { vision: true },
+      beforeInference: async () =>
+        present
+          ? { text: 'recorded', images: [{ data: 'AQIDBA==', mediaType: 'image/png' }] }
+          : null,
+      media: { thumbnail: async () => ({ data: 'AA==', mediaType: 'image/png' }) },
+    })
+    const out = await session.say('inspect')
+    expect(out.status).toBe('completed')
+    expect(model.seen).toHaveLength(3)
+    expect(snapshots.map(({ saved }) => saved.run.inferenceReady)).toEqual([undefined, true])
+    for (const { image, saved } of snapshots) {
+      const reopened = await (await Store.open(image)).open('home')
+      const ready = saved.run.inferenceReady === true
+      const provider = new ScriptedProvider(ready ? [finish] : [reply({ text: 'summary' }), finish])
+      const samples: string[] = []
+      const after = new Agent({ model: provider, compaction }).session(reopened, {
+        toolOptions: { vision: true },
+        beforeInference: async ({ runId, step }) => {
+          samples.push(`${runId}/${step}`)
+          return { text: 'new' }
+        },
+      })
+      await after.recover(saved)
+      expect((await after.resume()).status).toBe('completed')
+      expect(samples).toEqual(ready ? [] : [`${out.runId}/0`])
+      expect(provider.seen).toHaveLength(ready ? 1 : 2)
+      expect((await reopened.compaction.folds()).map((f) => f.summary)).toEqual(['summary'])
+      const input = provider.seen.at(-1) ?? []
+      expect(input.map(messageText).join(' ')).toContain('summary')
+      expect(input.filter((m) => m.observation).map(messageText)).toEqual(
+        ready ? (present ? ['recorded'] : []) : ['new'],
+      )
+      if (ready && present) {
+        expect(input.at(-1)?.parts[1]).toMatchObject({ data: 'AQIDBA==' })
+        expect(saved.run.messages.at(-1)?.parts[1]).toMatchObject({
+          data: 'AA==',
+          ref: { bytes: 4 },
+        })
+      }
+      await after.close()
+    }
+    await session.close()
+  },
+)

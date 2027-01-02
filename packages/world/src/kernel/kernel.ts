@@ -418,6 +418,17 @@ export class Kernel {
       }
     }
     if (this.#worker !== worker) return
+    // Revocation may race the method, validation of its return value,
+    // or a rejection carrying sensitive details. Suppress both outcomes.
+    if (msg.target === 'host' && msg.subject && ctx.hostObjects.get(msg.subject)?.signal?.aborted) {
+      reply = {
+        type: 'reply',
+        runId: msg.runId,
+        callId: msg.callId,
+        ok: false,
+        error: { name: 'Error', message: 'host access revoked' },
+      }
+    }
     try {
       worker.postMessage(reply)
     } catch (e) {
@@ -459,15 +470,22 @@ export class Kernel {
     if (entry === undefined || !entry.methods.includes(method)) {
       throw new TypeError(`${name}.${method} is not a function`)
     }
-    const { obj } = entry
+    const { obj, signal } = entry
+    signal?.throwIfAborted()
     const contract = entry.contract?.[method]
     const where = `${name}.${method}`
     const given = contract === undefined ? [...args] : await checkArgs(where, contract, args)
+    // Argument validation can await a schema.
+    signal?.throwIfAborted()
     const fn = (obj as Record<string, unknown>)[method] as (...a: unknown[]) => unknown
     const aware = callAware(fn)
+    const call = signal
+      ? { ws: ctx.call.ws, signal: AbortSignal.any([ctx.call.signal, signal]) }
+      : ctx.call
     const result = await (aware === undefined
       ? fn.apply(obj, given)
-      : aware.call(obj, ctx.call, ...given))
+      : aware.call(obj, call, ...given))
+    signal?.throwIfAborted()
     if (contract?.returns === undefined) return result
     try {
       return await check(result, contract.returns)

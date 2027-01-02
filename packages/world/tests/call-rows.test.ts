@@ -17,7 +17,10 @@ import {
   type ToolOutput,
   Toolset,
   type Workspace,
+  hostFactory,
   stoppedLine,
+  typedHost,
+  withCall,
   wsPs,
 } from '../src/index'
 import { newKV } from './backends'
@@ -365,5 +368,140 @@ describe('ws-ps', () => {
     const help = await ws.terminal('ws-ps --help')
     expect(help.stdout).toContain('usage: ws-ps')
     await ws.close()
+  })
+})
+
+describe('toolset-scoped run_ts hosts', () => {
+  function run(set: Toolset, code: string) {
+    const direct = set.tools.find((tool) => tool.name === 'run_ts')
+    if (!direct) throw new Error('missing run_ts')
+    return direct.call({ code })
+  }
+
+  it.each(['fork', 'in-place'] as const)(
+    'grants only direct %s calls, preserving factory and method contracts',
+    async (calls) => {
+      const { ws } = await open()
+      const owners: string[] = []
+      const source = typedHost(
+        hostFactory((on) => {
+          owners.push(on.session)
+          return { read: () => 'granted', hidden: () => 'private' }
+        }),
+        { read: {} },
+      )
+      const owner = new Toolset(ws, { calls, runTs: true, runTsHosts: { source } })
+      try {
+        expect(
+          await run(
+            owner,
+            "import {source} from 'host'; return [await source.read(), typeof source.hidden]",
+          ),
+        ).toMatchObject({
+          isError: false,
+          text: expect.stringMatching(/granted.*undefined/s),
+        })
+        expect(owners).toHaveLength(1)
+        expect(owners[0] === ws.session).toBe(calls === 'in-place')
+        expect(ws.settings.profile.hostObjects).toBeUndefined()
+        expect((await run(new Toolset(ws), 'return typeof source')).text).toContain('undefined')
+        expect((await ws.runCode('return typeof source')).value).toContain('undefined')
+
+        const command = "run-ts -e 'console.log(typeof source)'"
+        const terminal = owner.tools.find((tool) => tool.name === 'terminal')
+        expect(await terminal?.call({ command })).toMatchObject({
+          isError: false,
+          text: expect.stringContaining('undefined'),
+        })
+        expect(await ws.terminal(command, { scheduled: true })).toMatchObject({
+          exitCode: 0,
+          stdout: 'undefined\n',
+        })
+        await ws.files.write('handler.js', 'export const GET = () => new Response(typeof source)')
+        const response = await ws._respond(
+          '/workspace/handler.js',
+          { url: 'https://example.org/', method: 'GET', headers: {}, body: null },
+          new AbortController().signal,
+        )
+        expect(response).toMatchObject({ status: 200, body: new TextEncoder().encode('undefined') })
+        expect(owners).toHaveLength(1)
+      } finally {
+        await ws.close()
+      }
+    },
+  )
+
+  it('rejects collisions before dispatch', async () => {
+    const { ws } = await open({ hostObjects: { own: {} }, values: { key: 'value' } })
+    for (const name of [
+      'own',
+      'key',
+      'services',
+      'fs',
+      'cache',
+      'ui',
+      '__import',
+      '__proto__',
+      'invalid-name',
+    ]) {
+      expect(() => new Toolset(ws, { runTsHosts: { [name]: {} } })).toThrow()
+    }
+    await ws.close()
+  })
+
+  it.each(['detach', 'revoke'])('blocks late answers and further reads after %s', async (mode) => {
+    const { ws } = await open()
+    const grant = new AbortController()
+    const started = later<AbortSignal>()
+    const release = later()
+    let reads = 0
+    const source = {
+      read: withCall(async (call) => {
+        if (!call) throw new Error('missing call')
+        reads++
+        started.settle(call.signal)
+        await release.promise
+        return 'private'
+      }),
+    }
+    const owner = new Toolset(ws, {
+      calls: 'fork',
+      detach: 0,
+      runTsHosts: { source },
+      runTsHostSignal: grant.signal,
+    })
+    try {
+      const running = run(
+        owner,
+        `
+        for(let i=0; i<2; i++) {
+          try { console.log(await source.read()) }
+          catch (err) { console.log(err.message) }
+        }`,
+      )
+      const signal = await started.promise
+      if (mode === 'detach') {
+        await owner.inbox?.put('one more thing')
+        expect((await running).text).toContain('still running')
+      } else {
+        grant.abort()
+      }
+      expect(signal.aborted).toBe(true)
+      release.settle()
+      await owner.settle()
+      const text =
+        mode === 'detach'
+          ? (await owner.inbox?.pending())?.find((n) => n.call)?.text
+          : (await running).text
+      expect(text).toMatch(/host access revoked.*host access revoked/s)
+      expect(text).not.toContain('private')
+      expect(reads).toBe(1)
+      if (mode === 'revoke') {
+        expect((await run(owner, 'return typeof source')).text).toContain('undefined')
+      }
+    } finally {
+      release.settle()
+      await ws.close()
+    }
   })
 })

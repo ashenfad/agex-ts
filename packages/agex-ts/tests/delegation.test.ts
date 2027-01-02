@@ -122,6 +122,50 @@ async function until(check: () => Promise<boolean>): Promise<void> {
 }
 
 describe('delegation', () => {
+  it('a delegate has no access to the parent’s direct run_ts hosts', async () => {
+    const lead = await store.open('owner', {
+      profile: {
+        code: {
+          worker: {
+            target: 'node',
+            url: new URL('../../world/dist/worker.node.js', import.meta.url),
+          },
+        },
+      },
+    })
+    const probe = calls('run_ts', {
+      code: "return typeof sensor === 'undefined' ? 'unavailable' : await sensor.read()",
+    })
+    const { agent } = routed({
+      LEAD: [probe, ask('scout', 'SCOUT check', { wait: true }), says('done')],
+      SCOUT: [probe, says('checked')],
+    })
+    const chat = agent.session(lead, {
+      sessions: true,
+      toolOptions: { calls: 'fork', runTsHosts: { sensor: { read: () => 'available to owner' } } },
+    })
+    try {
+      const outcome = await chat.say('LEAD')
+      expect(outcome.status).toBe('completed')
+      expect(outcome.events.find((e) => e.kind === 'ToolEnded')).toMatchObject({
+        result: expect.stringContaining('available to owner'),
+      })
+      const child = await store.open('owner.scout')
+      try {
+        const [run] = await agent.session(child).runs()
+        expect(run?.messages.find((m) => m.role === 'tool')?.parts[0]).toMatchObject({
+          content: expect.stringContaining('unavailable'),
+          isError: false,
+        })
+      } finally {
+        await child.close()
+      }
+    } finally {
+      await chat.close()
+      await lead.close()
+    }
+  })
+
   it('offers ws-sessions recursively with sessions: true', async () => {
     const { agent } = routed({
       LEAD: [shell('ws-sessions ask --wait --name scout SCOUT'), says('done')],

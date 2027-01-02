@@ -57,7 +57,13 @@ import {
   directoryReader,
   noteSender,
 } from '../peers'
-import type { CommandFactory, HostCommand, Profile } from '../profile'
+import {
+  type CommandFactory,
+  type HostCommand,
+  type Profile,
+  checkProfile,
+  grantedHost,
+} from '../profile'
 import { SERVICES_NOTE, type ServiceOptions, serviceCommand, servicesHost } from '../services'
 import { type SessionRunner, type Sessions, sessionsTool } from '../sessions'
 import type { CallMark, Workspace } from '../workspace'
@@ -204,6 +210,11 @@ export interface ToolOptions {
   readonly environment?: EnvironmentRunner
   /** Additional terminal commands scoped to these tools. Never inherited by forks or schedules. */
   readonly terminalCommands?: Readonly<Record<string, HostCommand>>
+  /** Host objects for this toolset's direct run_ts calls, including
+   * scratch calls. Access ends when the call returns or detaches. */
+  readonly runTsHosts?: NonNullable<Profile['hostObjects']>
+  /** Abort to revoke these hosts across all current and future calls. */
+  readonly runTsHostSignal?: AbortSignal
   /** What runs the delegates `sessions` asks for, over the helper's
    *  own (see `ActionOptions.runner`). */
   readonly runner?: SessionRunner
@@ -1013,6 +1024,24 @@ export class Toolset {
     const hostObjects = opts.services && {
       services: servicesHost(ws, opts.services, { testable: opts.environment !== undefined }),
     }
+    // Snapshot the names once. No subsequent change to the options
+    // can shadow services or inject new authority into this toolset.
+    const scoped = { ...opts.runTsHosts }
+    const names = Object.keys(scoped).sort()
+    const grant = opts.runTsHostSignal
+    if (names.length) {
+      checkProfile({ hostObjects: scoped })
+      const profile = ws.settings.profile
+      for (const name of names) {
+        if (
+          ['services', 'ui', '__ui', '__import', '__proto__'].includes(name) ||
+          Object.hasOwn(profile.hostObjects ?? {}, name) ||
+          Object.hasOwn(profile.values ?? {}, name)
+        ) {
+          throw new TypeError(`runTsHosts: ${name} is already reserved or in use`)
+        }
+      }
+    }
     const local = (signal?: AbortSignal) =>
       this.#delegate ? { ...peers(signal), 'ws-sessions': this.#delegate(signal) } : peers(signal)
     const tools: Tool[] = [
@@ -1152,8 +1181,14 @@ export class Toolset {
       name: 'run_ts',
       get description() {
         return (
-          codeDescription(ws, opts.codePrimer, opts.services ? [SERVICES_NOTE] : []) +
-          toolset.#forkedDetachNote
+          codeDescription(ws, opts.codePrimer, [
+            ...(opts.services ? [SERVICES_NOTE] : []),
+            ...(names.length && !grant?.aborted
+              ? [
+                  `- extra host objects for this run_ts tool only (await their methods): ${names.join(', ')}`,
+                ]
+              : []),
+          ]) + toolset.#forkedDetachNote
         )
       },
       parameters: object({ code: { type: 'string' }, cwd: { type: 'string' } }, ['code']),
@@ -1161,26 +1196,47 @@ export class Toolset {
         const code = str(args, 'code')
         const cwd = optStr(args, 'cwd')
         const holds = this.#forks('run_ts', code)
-        return this.#record(
-          'run_ts',
-          code,
-          holds,
-          async (recorded, on) => {
-            const result = await on.runCode(code, {
-              ...mark(recorded),
-              ...(hostObjects && { hostObjects }),
-              ...(cwd !== undefined && { cwd }),
-            })
-            return {
-              text:
-                renderCode(result, { resolver: ws.settings.profile.code?.resolve !== undefined }) +
-                cwdNote(result.cwd, cwd, ws.root),
-              images: result.images,
-              isError: result.error !== null,
-            }
-          },
-          holds === 'fork' ? { turn: call.signal } : null,
-        )
+        const untilReturn = names.length ? new AbortController() : null
+        try {
+          return await this.#record(
+            'run_ts',
+            code,
+            holds,
+            async (recorded, on) => {
+              let hosts: Profile['hostObjects'] = hostObjects
+              if (untilReturn) {
+                const signals = [untilReturn.signal]
+                if (grant) signals.push(grant)
+                if (call.signal) signals.push(call.signal)
+                if (recorded.signal) signals.push(recorded.signal)
+                const signal = AbortSignal.any(signals)
+                hosts = {
+                  ...hostObjects,
+                  ...Object.fromEntries(
+                    Object.entries(scoped).map(([name, host]) => [name, grantedHost(host, signal)]),
+                  ),
+                }
+              }
+              const result = await on.runCode(code, {
+                ...mark(recorded),
+                ...(hosts && { hostObjects: hosts }),
+                ...(cwd !== undefined && { cwd }),
+              })
+              return {
+                text:
+                  renderCode(result, {
+                    resolver: ws.settings.profile.code?.resolve !== undefined,
+                  }) + cwdNote(result.cwd, cwd, ws.root),
+                images: result.images,
+                isError: result.error !== null,
+              }
+            },
+            holds === 'fork' ? { turn: call.signal } : null,
+          )
+        } finally {
+          // A detached scratch worker outlives the direct tool call.
+          untilReturn?.abort()
+        }
       }),
     })
     if (opts.sessions && opts.sessionsInterface === 'terminal') {

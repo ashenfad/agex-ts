@@ -1,5 +1,11 @@
 # @agex-ts/world
 
+## 0.23.3
+
+### Patch Changes
+
+- 802ff19: Added revocable `runTsHosts` for direct `run_ts` calls, including scratch calls, scoped to one toolset.
+
 ## 0.23.2
 
 ### Patch Changes

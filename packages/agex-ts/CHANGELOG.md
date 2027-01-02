@@ -1,5 +1,13 @@
 # agex-ts
 
+## 0.26.4
+
+### Patch Changes
+
+- ce272d4: Added a session-local `beforeInference` hook with durable observation provenance, image references and replay across interrupted requests.
+- Updated dependencies [802ff19]
+  - @agex-ts/world@0.23.3
+
 ## 0.26.3
 
 ### Patch Changes
